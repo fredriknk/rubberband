@@ -22,11 +22,11 @@ FAULT_MM, VIA_MM = 200, 5
 KICAD_CLI = Path(sys.executable).with_name("kicad-cli.exe" if os.name == "nt" else "kicad-cli")
 
 
-def run(cmd, timeout, log, cwd=None):
+def run(cmd, timeout, log, cwd=None, env=None):
     with open(log, "w", encoding="utf-8", errors="replace") as fh:
         try:
             return subprocess.run([str(c) for c in cmd], stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                  timeout=timeout, cwd=cwd, env={**os.environ, "PYTHONUTF8": "1"}).returncode
+                                  timeout=timeout, cwd=cwd, env={**os.environ, "PYTHONUTF8": "1", **(env or {})}).returncode
         except subprocess.TimeoutExpired:
             return "timeout"
 
@@ -124,7 +124,12 @@ def fill(path):
 
 def drc(path, work):
     out = work / (path.stem + "-drc.json")
-    code = run([KICAD_CLI, "pcb", "drc", "--format", "json", "--severity-error", "--severity-warning", "-o", out, path], 180, work / "drc.log")
+    # With the user's own settings every check spent ten seconds of processor time before starting.
+    # Copper rules do not depend on them, so use an empty settings folder.
+    config = work / "kicad-config"
+    config.mkdir(exist_ok=True)
+    code = run([KICAD_CLI, "pcb", "drc", "--format", "json", "--severity-error", "--severity-warning", "-o", out, path], 180, work / "drc.log",
+               env={"KICAD_CONFIG_HOME": str(config)})
     if code != 0 or not out.exists():
         raise ValueError("KiCad rule check failed: " + (work / "drc.log").read_text(errors="replace")[-400:])
     d = json.loads(out.read_text(encoding="utf-8"))

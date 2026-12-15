@@ -78,3 +78,18 @@ test('search tries the original size twice and stops if neither placement is acc
   assert.equal(best, null);
   assert.deepEqual(retries, [0, 1]);
 });
+
+test('search judges several sizes at once and finds the same smallest size', async () => {
+  for (const probes of [1, 2, 4, 9]) {
+    let running = 0, most = 0;
+    const best = await searchSizes({ width: 20, height: 16, minWidth: 8, minHeight: 8, step: 0.5, axis: 'both', probes },
+      async ({ dx, dy }) => {
+        most = Math.max(most, ++running);
+        await new Promise(done => setImmediate(done));
+        running--;
+        return { result: dx <= 6 && dy <= 4.5 ? 'good' : null, retry: false };
+      });
+    assert.deepEqual(best?.reduction, { dx: 6, dy: 4.5 });
+    assert.ok(probes === 1 || most >= Math.min(probes, 3));
+  }
+});

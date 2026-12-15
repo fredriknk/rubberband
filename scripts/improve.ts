@@ -4,6 +4,7 @@ import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { RUN_TICKS, Sim } from '../src/engine/sim.ts';
+import { CORES } from './pool.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose, Pt } from '../src/engine/types.ts';
 
@@ -162,8 +163,8 @@ function placementProposer(board: Board, pinned: boolean[], params: Partial<SimP
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
     from: { type: 'string' }, start: { type: 'string' },
-    rounds: { type: 'string', default: '6' }, children: { type: 'string', default: '4' },
-    beam: { type: 'string', default: '2' }, jobs: { type: 'string', default: '1' },
+    rounds: { type: 'string', default: '6' }, children: { type: 'string', default: '10' },
+    beam: { type: 'string', default: '2' }, jobs: { type: 'string', default: String(CORES) },
     pin: { type: 'string', default: '' }, set: { type: 'string', default: '' },
   } });
   const [json, pcb, directory] = positionals;
@@ -236,7 +237,7 @@ async function main() {
     }
     const timeout = Math.max(1, Math.min(240, Math.floor((deadline - Date.now()) / 1000) - 5));
     const result = await run([kicad('route.py'), placed, file(candidate.id, `-${mode}.kicad_pcb`),
-      '--tool', freerouting, '--reference', reference, '--timeout', String(timeout), '--json',
+      '--tool', freerouting, '--reference', reference, '--timeout', String(timeout), '--json', '--threads', mode === 'fast' ? '1' : '4',
       ...(mode === 'fast' ? ['--fast'] : [])]);
     const line = result.stdout.split('\n').reverse().find(l => l.startsWith('{'));
     if (line) {

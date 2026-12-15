@@ -161,6 +161,8 @@ export interface SearchOptions {
   minHeight: number;
   step: number;
   axis: 'both' | 'x' | 'y';
+  /** Sizes to judge at the same time, default 1. */
+  probes?: number;
 }
 export interface Accepted<T> { reduction: Reduction; result: T }
 export interface Judgement<T> { result: T | null; retry?: boolean }
@@ -172,20 +174,23 @@ export async function searchSizes<T>(options: SearchOptions, judge: (
   const { width, height, minWidth, minHeight, step, axis } = options;
   const nx = axis === 'y' ? 0 : Math.max(0, Math.floor((width - minWidth + EPS) / step));
   const ny = axis === 'x' ? 0 : Math.max(0, Math.floor((height - minHeight + EPS) / step));
-  const seen = new Map<string, Accepted<T> | null>();
-  let best: Accepted<T> | null = null;
-  const ask = async (x: number, y: number) => {
+  const probes = Math.max(1, options.probes ?? 1);
+  const seen = new Map<string, Promise<Accepted<T> | null>>();
+  const ask = (x: number, y: number, warm: Accepted<T> | null) => {
     const key = `${x},${y}`;
-    if (seen.has(key)) return seen.get(key)!;
-    const reduction = { dx: x * step, dy: y * step };
-    let attempt = await judge(reduction, 0, best);
-    if (attempt.result === null && attempt.retry !== false) attempt = await judge(reduction, 1, best);
-    const accepted = attempt.result === null ? null : { reduction, result: attempt.result };
-    seen.set(key, accepted);
-    if (accepted) best = accepted;
-    return accepted;
+    const known = seen.get(key);
+    if (known) return known;
+    const judged = (async () => {
+      const reduction = { dx: x * step, dy: y * step };
+      let attempt = await judge(reduction, 0, warm);
+      if (attempt.result === null && attempt.retry !== false) attempt = await judge(reduction, 1, warm);
+      return attempt.result === null ? null : { reduction, result: attempt.result };
+    })();
+    seen.set(key, judged);
+    return judged;
   };
-  if (!await ask(0, 0)) return null;
+  const original = await ask(0, 0, null);
+  if (!original) return null;
 
   // Long dimension sets the diagonal grid. Each step reduces its dimension
   // by step and shrinks the other by about the same fraction of its width.
@@ -194,32 +199,39 @@ export async function searchSizes<T>(options: SearchOptions, judge: (
       Math.min(ny, Math.round(i * height / Math.max(width, height)))];
   const maxDiagonal = Math.max(Math.ceil(nx * Math.max(width, height) / width),
     Math.ceil(ny * Math.max(width, height) / height));
-  const line = async (limit: number, point: (i: number) => [number, number]) => {
-    if (!limit) return 0;
-    let low = 0, high = Math.min(limit, Math.max(2, Math.ceil(limit * 0.12)));
-    while (await ask(...point(high))) {
-      low = high;
-      if (high === limit) return low;
-      high = Math.min(limit, high * 2);
-    }
+  /** Largest accepted index and its result. Every round judges several sizes between the best pass and the nearest failure. */
+  const line = async (limit: number, from: Accepted<T>, point: (i: number) => [number, number]) => {
+    let low = 0, high = limit + 1, found = from;
+    let reach = Math.min(limit, Math.max(2, Math.ceil(limit * 0.12)));
     while (high - low > 1) {
-      const mid = Math.floor((high + low) / 2);
-      if (await ask(...point(mid))) low = mid;
-      else high = mid;
+      // Until something fails, look ahead from small steps to large; then split the remaining gap evenly.
+      const tries = new Set<number>();
+      for (let k = 0; k < probes; k++) {
+        if (high > limit) { tries.add(Math.min(limit, reach)); reach *= 2; }
+        else tries.add(low + Math.round((high - low) * (k + 1) / (probes + 1)));
+      }
+      const indexes = [...tries].filter(n => n > low && n < high);
+      if (!indexes.length) indexes.push((low + high) >> 1);
+      const warm = found;
+      const results = await Promise.all(indexes.map(async n => ({ n, accepted: await ask(...point(n), warm) })));
+      // A failure below a pass was bad luck: a smaller board did work.
+      const pass = results.filter(r => r.accepted).at(-1);
+      if (pass) { low = pass.n; found = pass.accepted!; }
+      high = Math.min(high, ...results.filter(r => !r.accepted && r.n > low).map(r => r.n));
     }
-    return low;
+    return { index: low, found };
   };
-  const [x, y] = diagonal(await line(maxDiagonal, diagonal));
+  const { index, found: anchor } = await line(maxDiagonal, original, diagonal);
+  const [x, y] = diagonal(index);
   // Explore both ways around the diagonal endpoint. Each probe grows only
   // one reduction, and the final choice uses the actual remaining area.
-  const anchor = seen.get(`${x},${y}`)!;
-  const xx = x + await line(nx - x, i => [x + i, y]);
-  const xy = y + await line(ny - y, i => [xx, y + i]);
-  const xFirst = seen.get(`${xx},${xy}`)!;
-  best = anchor;
-  const yy = y + await line(ny - y, i => [x, y + i]);
-  const yx = x + await line(nx - x, i => [x + i, yy]);
-  const yFirst = seen.get(`${yx},${yy}`)!;
+  const [xFirst, yFirst] = await Promise.all([(async () => {
+    const wide = await line(nx - x, anchor, i => [x + i, y]);
+    return (await line(ny - y, wide.found, i => [x + wide.index, y + i])).found;
+  })(), (async () => {
+    const tall = await line(ny - y, anchor, i => [x, y + i]);
+    return (await line(nx - x, tall.found, i => [x + i, y + tall.index])).found;
+  })()]);
   const area = remainingArea ?? ((entry: Accepted<T>) =>
     (width - entry.reduction.dx) * (height - entry.reduction.dy));
   return area(xFirst) <= area(yFirst) ? xFirst : yFirst;

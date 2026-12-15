@@ -54,7 +54,7 @@ node scripts/improve.ts board.json my.kicad_pcb improved --from scores/NAME.json
 node scripts/shrink.ts board.json my.kicad_pcb smaller --goal unrouted=0,violations=0,vias=30
 ```
 
-Every attempt is placed, routed and checked from scratch, so expect an hour or more. The search is heuristic: a smaller board may exist.
+Every attempt is placed, routed and checked from scratch, several at a time. A small board takes minutes, a dense one longer. The search is heuristic: a smaller board may exist.
 
 ## How it works
 
