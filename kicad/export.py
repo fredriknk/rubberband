@@ -10,6 +10,7 @@ from connectors import detect
 
 MM = 1e6
 MARGIN = 0.15  # added around parts that have no courtyard
+COURTYARD_AIR = 0.25  # same as in geometry.ts
 
 
 def r(v):
@@ -70,6 +71,22 @@ def outline(b):
     return ring(s.Outline(k)), [ring(s.Hole(k, i)) for i in range(s.HoleCount(k))]
 
 
+def overhangs(b, body, at):
+    """Whether the part's body, without the usual courtyard air, leaves the board or covers a cutout."""
+    board = pcbnew.SHAPE_POLY_SET()
+    b.GetBoardPolygonOutlines(board, True)
+    a = radians(at["rot"])
+    x0, y0, x1, y1 = (body[k] + d for k, d in zip(("x0", "y0", "x1", "y1"), (COURTYARD_AIR,) * 2 + (-COURTYARD_AIR,) * 2))
+    if x0 >= x1 or y0 >= y1:
+        return False
+    quad = pcbnew.SHAPE_POLY_SET()
+    quad.NewOutline()
+    for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+        quad.Append(round((at["x"] + x * cos(a) + y * sin(a)) * 1e6), round((at["y"] - x * sin(a) + y * cos(a)) * 1e6))
+    quad.BooleanSubtract(board)
+    return quad.Area() > 0.01e12  # mm2; less is rounding
+
+
 def main(name, out, src, *extra):
     b = pcbnew.LoadBoard(src)
     edge, holes = outline(b)
@@ -87,6 +104,8 @@ def main(name, out, src, *extra):
             part["through"] = through
         if connector:
             part["connector"] = connector
+        elif pads and overhangs(b, body, ps):
+            part["mayOverhang"] = True
         parts.append(part)
     starts = {"human": human}
     for e in extra:

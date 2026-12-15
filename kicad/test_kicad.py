@@ -112,6 +112,13 @@ class KiCadTests(unittest.TestCase):
                     self.assertLessEqual(math.hypot(position.x / 1e6 - expected_x,
                                                    position.y / 1e6 - expected_y), 0.01)
 
+    def test_export_marks_parts_that_hang_over_an_edge(self):
+        export = self.temp / "export.json"
+        for name, expected in (("aipin", ["LED1"]), ("esp32", [])):  # LED1 shines through a cutout
+            self.assert_success(run_script("export.py", name, export, self.source(name)))
+            parts = json.loads(export.read_text(encoding="utf-8"))["parts"]
+            self.assertEqual([p["ref"] for p in parts if p.get("mayOverhang")], expected)
+
     def test_scramble_round_trips(self):
         for name in BOARDS:
             with self.subTest(board=name):

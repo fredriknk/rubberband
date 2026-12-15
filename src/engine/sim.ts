@@ -1,5 +1,5 @@
 import type { Band, Board, Box, Pose, Pt } from './types.ts';
-import { MAX_SIGNAL_PADS, OCT, boxCorners, inside, mst, netPads, octLength, quadInside, quadOverlap, segmentsCross } from './geometry.ts';
+import { MAX_SIGNAL_PADS, OCT, boxCorners, edgeBox, inside, mst, netPads, octLength, quadInside, quadOverlap, segmentsCross } from './geometry.ts';
 import type { PadRef } from './geometry.ts';
 import { CongestionGrid } from './congestion.ts';
 import { connectorRails, edgeRuns, nearestRail, railDistance, railPadInside, railPose } from './rails.ts';
@@ -50,7 +50,7 @@ interface Body {
   bx: number; by: number; hw: number; hh: number; area: number; gyr: number;
   side: 'F' | 'B';
   px: Float64Array; py: Float64Array;     // pads relative to the centre
-  ex: number; ey: number; fx: number; fy: number; // pad extents relative to the centre
+  ex: number; ey: number; fx: number; fy: number; // what must stay on the board, relative to the centre
   through?: { boxes: Box[]; radius: number };
 }
 type Position = Pick<Body, 'cx' | 'cy' | 'rot'>;
@@ -118,12 +118,11 @@ export class Sim {
       const q = p.pads;
       const boxes = p.through?.map(({ x0, y0, x1, y1 }) =>
         ({ x0: x0 - bx, x1: x1 - bx, y0: y0 - by, y1: y1 - by }));
-      const ext = (f: (i: number) => number, z: number) => q.length ? f(0) : z;
+      const keep = edgeBox(p, (board.edgeClearance ?? 0) + 0.01);
       return {
         cx: 0, cy: 0, rot: 0, bx, by, hw, hh, area: 4 * hw * hh, gyr: Math.max(0.3, (hw * hw + hh * hh) / 2), side: p.side,
         px: Float64Array.from(q, d => d.x - bx), py: Float64Array.from(q, d => d.y - by),
-        ex: ext(() => Math.min(...q.map(d => d.x - d.w / 2)) - bx, -hw), ey: ext(() => Math.min(...q.map(d => d.y - d.h / 2)) - by, -hh),
-        fx: ext(() => Math.max(...q.map(d => d.x + d.w / 2)) - bx, hw), fy: ext(() => Math.max(...q.map(d => d.y + d.h / 2)) - by, hh),
+        ex: keep.x0 - bx, ey: keep.y0 - by, fx: keep.x1 - bx, fy: keep.y1 - by,
         through: boxes?.length ? {
           boxes,
           radius: Math.max(...boxes.map(b => Math.hypot(Math.max(Math.abs(b.x0), Math.abs(b.x1)), Math.max(Math.abs(b.y0), Math.abs(b.y1))))),
@@ -281,10 +280,9 @@ export class Sim {
   private margin(i: number): number {
     return this.params.gap / 2 + this.params.halo * this.haloFactors[i];
   }
-  /** Rectangle around the pads, grown by the clearance copper needs to the board edge. */
-  private padQuad(b: Body): Pt[] {
-    const e = (this.board.edgeClearance ?? 0) + 0.01;
-    return boxCorners({ x: b.cx, y: b.cy, rot: b.rot }, { x0: b.ex - e, y0: b.ey - e, x1: b.fx + e, y1: b.fy + e });
+  /** Rectangle that must stay on the board, see edgeBox. */
+  private edgeQuad(b: Body): Pt[] {
+    return boxCorners({ x: b.cx, y: b.cy, rot: b.rot }, { x0: b.ex, y0: b.ey, x1: b.fx, y1: b.fy });
   }
   private pinQuads(b: Body, scale: number, grow: number): Pt[][] | undefined {
     if (!b.through) return;
@@ -352,7 +350,7 @@ export class Sim {
         rail = nearest.rail;
       }
     }
-    const standard = quadInside(this.board.outline, this.padQuad(b), this.board.holes);
+    const standard = quadInside(this.board.outline, this.edgeQuad(b), this.board.holes);
     if (standard || !rail) return standard;
     const part = this.board.parts[i], pose = this.toPose(b, b);
     const e = (this.board.edgeClearance ?? 0) + 0.01, overhang = part.connector!.overhang;
@@ -520,7 +518,7 @@ export class Sim {
     this.b.forEach((b, i) => {
       if (this.pinned[i] || this.availableRails(i)) return;
       let mx = 0, my = 0, worst = 0;
-      for (const c of this.padQuad(b)) {
+      for (const c of this.edgeQuad(b)) {
         if (inside(o, c.x, c.y) === keepIn) continue;
         let bd = Infinity, bx = 0, by = 0;
         for (let k = 0, j = o.length - 1; k < o.length; j = k++) {
@@ -662,7 +660,7 @@ export class Sim {
     };
     for (let turn = 0; turn < 360; turn += 45) {
       b.rot = (at.rot + turn) % 360; b.cx = 0; b.cy = 0;
-      const offsets = this.padQuad(b), p = this.toPose(b, b);
+      const offsets = this.edgeQuad(b), p = this.toPose(b, b);
       const dx = offsets.map(v => v.x - p.x), dy = offsets.map(v => v.y - p.y);
       const x = axis(Math.min(...xs) - Math.min(...dx), Math.max(...xs) - Math.max(...dx), at.cx + p.x);
       const y = axis(Math.min(...ys) - Math.min(...dy), Math.max(...ys) - Math.max(...dy), at.cy + p.y);

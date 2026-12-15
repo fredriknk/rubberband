@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { CongestionGrid } from '../src/engine/congestion.ts';
-import { boxCorners, quadOverlap, score } from '../src/engine/geometry.ts';
+import { COURTYARD_AIR, boxCorners, quadOverlap, score } from '../src/engine/geometry.ts';
 import { RUN_TICKS, Sim } from '../src/engine/sim.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 
@@ -20,7 +20,7 @@ for (const start of ['scramble1', 'scramble2']) for (const gap of [0, 0.3]) {
       assert.ok(sim.done);
       if (start === 'scramble1' && gap === 0 && seed === 1) {
         const hash = createHash('sha256').update(JSON.stringify(sim.poses)).digest('hex');
-        assert.equal(hash, '8dfacfb60f526d64f51753126a1b23da7bba3f669ac3ad354dccc88ca03acf7f');
+        assert.equal(hash, 'b87f94e90ea4b489010b442da2a81e40006ed4a70af73f5740a5f8824dae004e');
       }
       if (!sim.legal) failed.push(seed);
       sim.poses.forEach((p, i) => {
@@ -173,4 +173,26 @@ test('refine animates deterministically and preserves legality, pinned poses, an
     return sim.poses;
   };
   assert.deepEqual(run(), run());
+});
+
+test('part bodies stay on the board unless the part may overhang', () => {
+  const pads = [{ num: '1', net: 'a', x: 0, y: 0, w: 1, h: 1 }];
+  // A module whose far end reaches well past its pins, pulled toward the top edge.
+  const module = { id: 'm', ref: 'U1', value: '', side: 'F' as const, locked: false, body: { x0: -2, y0: -6, x1: 2, y1: 1 }, pads };
+  const anchor = { ...module, id: 'a', ref: 'J1', side: 'B' as const, locked: true, body: { x0: -0.75, y0: -0.75, x1: 0.75, y1: 0.75 } };
+  const start = [{ x: 10, y: 12, rot: 0 }, { x: 10, y: 1, rot: 0 }];
+  const top = (mayOverhang: boolean) => {
+    const board: Board = {
+      name: 'overhang', outline: [{ x: 0, y: 0 }, { x: 20, y: 0 }, { x: 20, y: 20 }, { x: 0, y: 20 }],
+      parts: [{ ...module, mayOverhang }, anchor], starts: { human: start },
+    };
+    const sim = new Sim(board, start);
+    sim.step(RUN_TICKS);
+    assert.ok(sim.legal);
+    assert.equal(score(board, sim.poses).outside, 0);
+    const body = boxCorners(sim.poses[0], module.body);
+    return Math.min(...body.flatMap(p => [p.x, p.y, 20 - p.x, 20 - p.y]));
+  };
+  assert.ok(top(false) >= -COURTYARD_AIR - 1e-9);
+  assert.ok(top(true) < -1);
 });

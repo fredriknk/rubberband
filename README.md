@@ -46,6 +46,16 @@ Add `--screen` to give every legal layout a quick routing pass and fully route o
 node scripts/improve.ts board.json my.kicad_pcb improved --from scores/NAME.json --rounds 6
 ```
 
+## Shrink a board
+
+`scripts/shrink.ts` looks for the smallest outline that still meets simple goals, by default no missing connections and no new rule violations. It removes strips from the middle of the board, so corners, cutouts and mounting holes keep their shape.
+
+```powershell
+node scripts/shrink.ts board.json my.kicad_pcb smaller --goal unrouted=0,violations=0,vias=30
+```
+
+Every attempt is placed, routed and checked from scratch, so expect an hour or more. The search is heuristic: a smaller board may exist.
+
 ## How it works
 
 1. **Bands (0 to 60 %)**: constant tension between pads, measured as the length of a 45° trace. Pulling off-centre turns the part; notches hold it at 45° steps. Parts start as ghosts and grow solid.

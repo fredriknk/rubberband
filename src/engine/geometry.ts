@@ -99,14 +99,31 @@ const orient = (a: Pt, b: Pt, c: Pt) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) 
 export const segmentsCross = (a: Pt, b: Pt, c: Pt, d: Pt) =>
   orient(a, b, c) * orient(a, b, d) < 0 && orient(c, d, a) * orient(c, d, b) < 0;
 
-/** Rectangle around all pads, turned with the part. */
-export function padQuad(part: Part, pose: Pose): Pt[] {
+/** Courtyards include about this much air around the part itself, mm. */
+export const COURTYARD_AIR = 0.25;
+
+/**
+ * What must stay on the board: the pads plus the copper clearance, and the part's body. Without the
+ * body, a module could save space by hanging over the edge. Connectors follow their own edge rule.
+ */
+export function edgeBox(part: Part, clearance = 0): Box {
   const r = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
   for (const q of part.pads) {
     r.x0 = Math.min(r.x0, q.x - q.w / 2); r.x1 = Math.max(r.x1, q.x + q.w / 2);
     r.y0 = Math.min(r.y0, q.y - q.h / 2); r.y1 = Math.max(r.y1, q.y + q.h / 2);
   }
-  return part.pads.length ? boxCorners(pose, r) : [];
+  if (!part.pads.length) return { x0: part.body.x0 - clearance, y0: part.body.y0 - clearance, x1: part.body.x1 + clearance, y1: part.body.y1 + clearance };
+  r.x0 -= clearance; r.y0 -= clearance; r.x1 += clearance; r.y1 += clearance;
+  if (part.connector || part.mayOverhang) return r;
+  return {
+    x0: Math.min(r.x0, part.body.x0 + COURTYARD_AIR), x1: Math.max(r.x1, part.body.x1 - COURTYARD_AIR),
+    y0: Math.min(r.y0, part.body.y0 + COURTYARD_AIR), y1: Math.max(r.y1, part.body.y1 - COURTYARD_AIR),
+  };
+}
+
+/** Rectangle around all pads, turned with the part. */
+export function padQuad(part: Part, pose: Pose): Pt[] {
+  return part.pads.length ? boxCorners(pose, edgeBox({ ...part, mayOverhang: true })) : [];
 }
 
 export function score(board: Board, poses: Pose[]): Score {
@@ -124,7 +141,7 @@ export function score(board: Board, poses: Pose[]): Score {
   let padOverlaps = 0, bodyOverlaps = 0, outside = 0;
   for (let i = 0; i < pb.length; i++) {
     const a = pb[i];
-    if (a.length && !quadInside(board.outline, a, board.holes)) outside++;
+    if (a.length && !quadInside(board.outline, boxCorners(poses[i], edgeBox(board.parts[i])), board.holes)) outside++;
     for (let j = i + 1; j < pb.length; j++) {
       if (board.parts[i].side !== board.parts[j].side) continue;
       const b = pb[j];

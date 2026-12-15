@@ -39,6 +39,8 @@ export interface Part {
     /** Distance from the part's origin to its front face along `facing`, mm. */
     front: number;
   };
+  /** The original layout already hangs this part's body over a board edge or cutout, so it may do so again. */
+  mayOverhang?: boolean;
   pads: Pad[];
 }
 
@@ -74,6 +76,6 @@ export interface Score {
   padOverlaps: number;
   /** Pairs of same-side parts whose (rotated) bodies overlap by more than 0.02 mm. */
   bodyOverlaps: number;
-  /** Parts with a pad box corner outside the board outline. */
+  /** Parts whose pads, or body where it may not overhang, leave the board outline. */
   outside: number;
 }
