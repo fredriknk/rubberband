@@ -7,7 +7,8 @@ import { boxCorners, quadOverlap, score } from '../src/engine/geometry.ts';
 import { RUN_TICKS, Sim } from '../src/engine/sim.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 
-const esp32: Board = JSON.parse(readFileSync(new URL('../boards/esp32.json', import.meta.url), 'utf8'));
+const esp32: Board = JSON.parse(readFileSync(new URL('../boards/esp32.json', import.meta.url), 'utf8'), (key, value) =>
+  ['through', 'connector', 'layers'].includes(key) ? undefined : value);
 
 for (const start of ['scramble1', 'scramble2']) for (const gap of [0, 0.3]) {
   test(`ESP32 legalizes ${start} at gap ${gap}`, () => {
@@ -55,6 +56,31 @@ test('a seeded run and a drag preserve the pinned pose', () => {
   a.step(RUN_TICKS);
   assert.ok(a.done && a.legal);
   assert.deepEqual(a.poses[0], poses[0]);
+});
+
+test('opposite-side pins block bodies and other through pins', () => {
+  const body = { x0: -0.4, y0: -0.4, x1: 0.4, y1: 0.4 };
+  const pins = { x0: 2.5, y0: -0.8, x1: 3.5, y1: 0.8 };
+  const outline = [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 8 }, { x: 0, y: 8 }];
+  for (const frontPins of [false, true]) {
+    const start = [{ x: 3, y: 4, rot: 0 }, { x: frontPins ? 9 : 6, y: 4, rot: frontPins ? 180 : 0 }];
+    const parts: Board['parts'] = [
+      { id: 'back', ref: 'J1', value: '', side: 'B', locked: true, body, through: [pins], pads: [] },
+      { id: 'front', ref: 'R1', value: '', side: 'F', locked: false, body, through: frontPins ? [pins] : undefined, pads: [] },
+    ];
+    const board: Board = { name: 'Through-hole pins', outline, parts, starts: { human: start } };
+    const sim = new Sim(board, start);
+    sim.params.shake = 0;
+    const backPins = boxCorners(start[0], pins);
+    const overlap = () => quadOverlap(backPins, boxCorners(sim.poses[1], frontPins ? pins : body)).depth;
+    assert.ok(overlap() > 0.1);
+    sim.step(899);
+    assert.ok(overlap() <= 0.001);
+    sim.step(RUN_TICKS - 899);
+    assert.ok(sim.legal);
+    assert.ok(overlap() <= 0.001);
+    assert.deepEqual(sim.poses[0], start[0]);
+  }
 });
 
 const fixture: Board = {

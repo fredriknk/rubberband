@@ -1,7 +1,7 @@
 import { boxCorners, octLength, octPath, score, toWorld } from '../engine/geometry.ts';
 import { Sim } from '../engine/sim.ts';
 import type { SimParams } from '../engine/sim.ts';
-import type { Board, Box, Pose, Pt } from '../engine/types.ts';
+import type { Board, Box, Part, Pose, Pt } from '../engine/types.ts';
 
 declare const BOARDS: Board[];
 
@@ -14,12 +14,14 @@ const startSelect = control<HTMLSelectElement>('start');
 const speedSelect = control<HTMLSelectElement>('speed');
 const play = control<HTMLButtonElement>('play');
 const connectors = control<HTMLInputElement>('connectors');
+const rails = control<HTMLInputElement>('rails');
 const view = control<HTMLCanvasElement>('view');
 const plot = control<HTMLCanvasElement>('plot');
 const ctx = view.getContext('2d')!;
 const chart = plot.getContext('2d')!;
 const edit = control('edit');
 const pin = control<HTMLButtonElement>('pin');
+const rotateButton = control<HTMLButtonElement>('rotate');
 const partLabel = control('part');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -29,7 +31,7 @@ const crossings = control('crossings');
 const overlaps = control('overlaps');
 const outside = control('outside');
 const history: number[] = [];
-const isConnector = (ref: string) => /^(J|USB|CN)/i.test(ref);
+const isConnector = (part: Part) => !!part.connector || /^(J|USB|CN)/i.test(part.ref);
 
 let board = BOARDS.find(board => /^esp32/i.test(board.name)) ?? BOARDS[0];
 let sim: Sim;
@@ -114,6 +116,17 @@ function drawView() {
     ctx.globalCompositeOperation = 'source-over';
     ctx.stroke();
   }
+  const rail = drag?.moved ? sim.railFor(drag.part) : undefined;
+  if (rail) {
+    ctx.save();
+    ctx.strokeStyle = colors.accent;
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = 7 / scale;
+    ctx.lineCap = 'round';
+    path([rail.a, rail.b]);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   const ghost = 0.3 + 0.64 * Math.min(1, Math.max(0, sim.progress / 0.55));
   for (const index of order) {
@@ -128,8 +141,6 @@ function drawView() {
     ctx.fillStyle = part.side === 'B' ? colors.back : colors.chip;
     ctx.globalAlpha = (part.side === 'B' ? 0.8 : 1) * ghost;
     ctx.fillRect(x0, y0, bodyWidth, bodyHeight);
-    ctx.fillStyle = colors.pad;
-    for (const pad of part.pads) ctx.fillRect(pad.x - pad.w / 2, pad.y - pad.h / 2, pad.w, pad.h);
     if (index === hovered || index === selected || sim.pinned[index]) {
       ctx.globalAlpha = 1;
       ctx.strokeStyle = index === hovered || index === selected ? colors.accent : colors.pad;
@@ -137,6 +148,17 @@ function drawView() {
       if (sim.pinned[index]) ctx.setLineDash([3 / scale, 2 / scale]);
       ctx.strokeRect(x0, y0, bodyWidth, bodyHeight);
     }
+    ctx.restore();
+  }
+
+  for (const index of order) {
+    const part = board.parts[index], pose = sim.poses[index];
+    ctx.save();
+    ctx.translate(pose.x, pose.y);
+    ctx.rotate(-pose.rot * Math.PI / 180);
+    ctx.fillStyle = colors.pad;
+    ctx.globalAlpha = (part.side === 'B' ? 0.8 : 1) * ghost;
+    for (const pad of part.pads) ctx.fillRect(pad.x - pad.w / 2, pad.y - pad.h / 2, pad.w, pad.h);
     ctx.restore();
   }
 
@@ -160,6 +182,17 @@ function drawView() {
 
   for (const index of order) {
     const part = board.parts[index], pose = sim.poses[index];
+    if (part.connector) {
+      const { facing: { x, y }, front } = part.connector;
+      const size = 4 / scale;
+      const tip = toWorld(pose, (front + size * 0.5) * x, (front + size * 0.5) * y);
+      const base = front - size * 0.5;
+      path([toWorld(pose, base * x + size * y, base * y - size * x), tip,
+        toWorld(pose, base * x - size * y, base * y + size * x)]);
+      ctx.lineWidth = 1.8 / scale;
+      ctx.strokeStyle = colors.mark;
+      ctx.stroke();
+    }
     const { x0, y0, x1, y1 } = part.body;
     const bodyWidth = x1 - x0, bodyHeight = y1 - y0, angle = pose.rot * Math.PI / 180;
     const cosine = Math.abs(Math.cos(angle)), sine = Math.abs(Math.sin(angle));
@@ -273,7 +306,8 @@ function syncSelection() {
   partLabel.textContent = part.ref;
   pin.textContent = sim.pinned[selected] ? 'Unpin' : 'Pin';
   pin.setAttribute('aria-pressed', String(sim.pinned[selected]));
-  pin.disabled = connectors.checked && isConnector(part.ref);
+  pin.disabled = connectors.checked && isConnector(part);
+  rotateButton.disabled = !!part.connector && (sim.pinned[selected] || !!sim.railFor(selected));
 }
 
 function endDrag() {
@@ -288,7 +322,7 @@ function endDrag() {
 function restart() {
   endDrag();
   const start = board.starts[startSelect.value].map((pose, index) =>
-    connectors.checked && isConnector(board.parts[index].ref) ? board.starts.human[index] : pose);
+    connectors.checked && isConnector(board.parts[index]) ? board.starts.human[index] : pose);
   sim.restart(start, 1);
   syncSelection();
   const points = board.outline.concat(board.parts.flatMap((part, index) => boxCorners(start[index], part.body)));
@@ -316,8 +350,9 @@ function loadBoard() {
   startSelect.value = 'scramble1' in board.starts ? 'scramble1' : Object.keys(board.starts)[0];
   sim = new Sim(board, board.starts[startSelect.value], 1);
   if (params) Object.assign(sim.params, params);
+  sim.params.rails = rails.checked;
   board.parts.forEach((part, index) => {
-    if (connectors.checked && isConnector(part.ref)) sim.pinned[index] = true;
+    if (connectors.checked && isConnector(part)) sim.pinned[index] = true;
   });
   selected = hovered = -1;
   touchTap = undefined;
@@ -471,7 +506,7 @@ boardSelect.value = String(BOARDS.indexOf(board));
 boardSelect.addEventListener('change', loadBoard);
 startSelect.addEventListener('change', restart);
 control('restart').addEventListener('click', restart);
-control('rotate').addEventListener('click', () => rotate(selected));
+rotateButton.addEventListener('click', () => rotate(selected));
 pin.addEventListener('click', togglePin);
 play.addEventListener('click', () => {
   if (sim.done) restart();
@@ -479,8 +514,12 @@ play.addEventListener('click', () => {
 });
 connectors.addEventListener('change', () => {
   board.parts.forEach((part, index) => {
-    if (isConnector(part.ref)) sim.pinned[index] = part.locked || connectors.checked;
+    if (isConnector(part)) sim.pinned[index] = part.locked || connectors.checked;
   });
+  restart();
+});
+rails.addEventListener('change', () => {
+  sim.params.rails = rails.checked;
   restart();
 });
 document.addEventListener('visibilitychange', () => {

@@ -1,7 +1,9 @@
-import type { Band, Board, Pose, Pt } from './types.ts';
+import type { Band, Board, Box, Pose, Pt } from './types.ts';
 import { MAX_SIGNAL_PADS, OCT, boxCorners, inside, mst, netPads, octLength, quadInside, quadOverlap, segmentsCross } from './geometry.ts';
 import type { PadRef } from './geometry.ts';
 import { CongestionGrid } from './congestion.ts';
+import { connectorRails, edgeRuns, nearestRail, railDistance, railPadInside, railPose } from './rails.ts';
+import type { Rail } from './rails.ts';
 
 export interface SimParams {
   /** Band pull multiplier, 0..3, default 1. */
@@ -20,6 +22,8 @@ export interface SimParams {
   congestion: number;
   /** Number of routing layers, default 2. */
   layers?: number;
+  /** Constrain eligible unpinned connectors to the board edge. */
+  rails: boolean;
 }
 
 export interface RefineOptions {
@@ -47,7 +51,10 @@ interface Body {
   side: 'F' | 'B';
   px: Float64Array; py: Float64Array;     // pads relative to the centre
   ex: number; ey: number; fx: number; fy: number; // pad extents relative to the centre
+  through?: { boxes: Box[]; radius: number };
 }
+type Position = Pick<Body, 'cx' | 'cy' | 'rot'>;
+type Spot = Position & { cost: number; quad: Pt[]; pins?: Pt[][] };
 interface Link { net: string; a: PadRef; b: PadRef; kind: 'signal' | 'decap' }
 interface Seg { net: string; a: Pt; b: Pt }
 
@@ -59,7 +66,9 @@ export class Sim {
   readonly board: Board;
   /** Live poses, parallel to board.parts. Read-only for callers. */
   poses: Pose[];
-  params: SimParams = { tension: 1, detent: 1, gap: 0, shake: 1, crossCost: 1.5, halo: 0, congestion: 0, layers: 2 };
+  params: SimParams = { tension: 1, detent: 1, gap: 0, shake: 1, crossCost: 1.5, halo: 0, congestion: 0, layers: 2, rails: true };
+  /** Connector indices with no sufficiently long straight edge. */
+  readonly unrailed: number[] = [];
   /** Parts that may not move. Callers may toggle entries at any time. */
   pinned: boolean[];
   /** 0 = ghosts (parts pass through each other) .. 1 = solid and settled. */
@@ -70,6 +79,8 @@ export class Sim {
   legal = false;
 
   private b: Body[];
+  private rails?: (Rail[] | undefined)[];
+  private railAngles?: number[];
   private nets: { net: string; pads: PadRef[] }[] = [];
   private partNets: number[][];
   private haloFactors: number[];
@@ -91,17 +102,32 @@ export class Sim {
 
   constructor(board: Board, start: Pose[], seed = 1) {
     this.board = board;
+    if (board.parts.some(p => p.connector)) {
+      const runs = edgeRuns(board.outline);
+      this.rails = board.parts.map((part, i) => {
+        if (!part.connector) return;
+        const rails = connectorRails(runs, part);
+        if (rails.length) return rails;
+        this.unrailed.push(i);
+      });
+    }
     this.pinned = board.parts.map(p => p.locked);
     this.b = board.parts.map(p => {
       const bx = (p.body.x0 + p.body.x1) / 2, by = (p.body.y0 + p.body.y1) / 2;
       const hw = (p.body.x1 - p.body.x0) / 2, hh = (p.body.y1 - p.body.y0) / 2;
       const q = p.pads;
+      const boxes = p.through?.map(({ x0, y0, x1, y1 }) =>
+        ({ x0: x0 - bx, x1: x1 - bx, y0: y0 - by, y1: y1 - by }));
       const ext = (f: (i: number) => number, z: number) => q.length ? f(0) : z;
       return {
         cx: 0, cy: 0, rot: 0, bx, by, hw, hh, area: 4 * hw * hh, gyr: Math.max(0.3, (hw * hw + hh * hh) / 2), side: p.side,
         px: Float64Array.from(q, d => d.x - bx), py: Float64Array.from(q, d => d.y - by),
         ex: ext(() => Math.min(...q.map(d => d.x - d.w / 2)) - bx, -hw), ey: ext(() => Math.min(...q.map(d => d.y - d.h / 2)) - by, -hh),
         fx: ext(() => Math.max(...q.map(d => d.x + d.w / 2)) - bx, hw), fy: ext(() => Math.max(...q.map(d => d.y + d.h / 2)) - by, hh),
+        through: boxes?.length ? {
+          boxes,
+          radius: Math.max(...boxes.map(b => Math.hypot(Math.max(Math.abs(b.x0), Math.abs(b.x1)), Math.max(Math.abs(b.y0), Math.abs(b.y1))))),
+        } : undefined,
       };
     });
     const xs = board.outline.map(p => p.x), ys = board.outline.map(p => p.y);
@@ -127,6 +153,7 @@ export class Sim {
     let s = (seed * 0x9e3779b1) >>> 0;
     this.rnd = () => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
     this.poses.forEach((p, i) => this.load(i, p));
+    if (this.rails) this.railAngles = this.poses.map(p => p.rot);
     this.tick = 0; this.progress = 0; this.done = false; this.settling = false; this.legal = false; this.best = null;
     this.refineRun = null; this.congestionGrid = null; this.congestionWeight = 0;
     this.relink();
@@ -138,6 +165,10 @@ export class Sim {
     this.restart(start, seed);
     this.refineRun = { seed, ticks, heat, hot: hot.map(p => ({ ...p })), hotRadius };
     this.progress = PHYSICS;
+    if (this.params.rails && this.rails?.some((_, i) => this.availableRails(i))) {
+      this.snapRails();
+      if (!this.b.every((_, i) => this.fits(i))) this.legalize();
+    }
     this.prepareSettle();
     if (ticks <= 0) { this.progress = 1; this.finish(); }
   }
@@ -145,7 +176,7 @@ export class Sim {
   step(n = 1): void {
     for (let k = 0; k < n; k++) {
       if (this.done && this.held < 0) return;
-      if (this.held >= 0) { this.physics(0.8); this.publish(); continue; }
+      if (this.held >= 0) { this.physics(0.8); this.publish(true); continue; }
       this.tick++;
       if (this.refineRun) {
         const p = Math.min(1, this.tick / this.refineRun.ticks);
@@ -156,7 +187,7 @@ export class Sim {
         continue;
       }
       this.progress = Math.min(1, this.tick / RUN_TICKS);
-      if (this.progress < PHYSICS) { this.physics(this.progress / PHYSICS); this.publish(); }
+      if (this.progress < PHYSICS) { this.physics(this.progress / PHYSICS); this.publish(true); }
       else {
         if (!this.settling) this.beginSettle();
         this.settle((this.progress - PHYSICS) / (1 - PHYSICS));
@@ -177,9 +208,17 @@ export class Sim {
 
   /** Drag: the held part is pulled to (x, y), which is its origin; others react. Wakes a finished sim. */
   grab(part: number, x: number, y: number): void {
-    if (this.held !== part) { this.held = part; this.done = false; this.settling = false; this.poses.forEach((p, i) => this.load(i, p)); }
+    if (this.pinned[part] && this.board.parts[part].connector) return;
+    if (this.held !== part) {
+      this.held = part; this.done = false; this.settling = false;
+      this.poses.forEach((p, i) => {
+        if (!this.availableRails(i)) this.load(i, p);
+        if (this.railAngles) this.railAngles[i] = p.rot;
+      });
+    }
     const b = this.b[part], c = Math.cos(b.rot * D2R), s = Math.sin(b.rot * D2R);
-    this.hx = x + b.bx * c + b.by * s; this.hy = y - b.bx * s + b.by * c;
+    if (this.availableRails(part)) { this.hx = x; this.hy = y; }
+    else { this.hx = x + b.bx * c + b.by * s; this.hy = y - b.bx * s + b.by * c; }
   }
   release(): void {
     if (this.held < 0) return;
@@ -187,9 +226,10 @@ export class Sim {
   }
   /** Rotate a part by 45-degree steps. */
   rotate(part: number, steps: number): void {
-    this.poses.forEach((p, i) => this.load(i, p));
+    if (this.board.parts[part].connector && (this.pinned[part] || this.availableRails(part))) return;
+    this.poses.forEach((p, i) => { if (!this.availableRails(i)) this.load(i, p); });
     this.b[part].rot = Math.round(this.b[part].rot / 45 + steps) * 45;
-    this.publish(); this.wake();
+    this.publish(true); this.wake();
   }
 
   /** Resume solid, near the end of the physics phase, so a nudge does not reshuffle the whole board. */
@@ -208,10 +248,23 @@ export class Sim {
     const c = Math.cos(at.rot * D2R), s = Math.sin(at.rot * D2R);
     return { x: at.cx - b.bx * c - b.by * s, y: at.cy + b.bx * s - b.by * c, rot: at.rot };
   }
-  private publish() { this.b.forEach((b, i) => { if (!this.pinned[i]) this.poses[i] = this.toPose(b, b); }); }
+  private publish(animateRails = false) {
+    this.b.forEach((b, i) => {
+      if (this.pinned[i]) return;
+      const pose = this.toPose(b, b);
+      if (this.railAngles && this.availableRails(i)) {
+        const angle = this.railAngles[i];
+        const turn = ((pose.rot - angle + 540) % 360 + 360) % 360 - 180;
+        if (animateRails && Math.abs(turn) > 0.01) pose.rot = angle + turn * 0.18;
+        this.railAngles[i] = pose.rot;
+      }
+      this.poses[i] = pose;
+    });
+  }
   private publishEased() {
     this.b.forEach((b, i) => {
       if (this.pinned[i]) return;
+      if (this.availableRails(i)) { this.poses[i] = this.toPose(b, b); return; }
       const v = this.shown[i]; v.cx += (b.cx - v.cx) * 0.12; v.cy += (b.cy - v.cy) * 0.12;
       v.rot += (((b.rot - v.rot + 540) % 360 + 360) % 360 - 180) * 0.12;
       this.poses[i] = this.toPose(b, v);
@@ -232,6 +285,81 @@ export class Sim {
   private padQuad(b: Body): Pt[] {
     const e = (this.board.edgeClearance ?? 0) + 0.01;
     return boxCorners({ x: b.cx, y: b.cy, rot: b.rot }, { x0: b.ex - e, y0: b.ey - e, x1: b.fx + e, y1: b.fy + e });
+  }
+  private pinQuads(b: Body, scale: number, grow: number): Pt[][] | undefined {
+    if (!b.through) return;
+    const pose = { x: b.cx, y: b.cy, rot: b.rot };
+    return b.through.boxes.map(({ x0, x1, y0, y1 }) => boxCorners(pose, {
+      x0: x0 * scale - grow, x1: x1 * scale + grow,
+      y0: y0 * scale - grow, y1: y1 * scale + grow,
+    }));
+  }
+
+  private oppositeOverlap(a: Pt[], b: Pt[], aPins?: Pt[][], bPins?: Pt[][]) {
+    let best = { depth: 0, nx: 0, ny: 0, a, b };
+    const consider = (u: Pt[], v: Pt[]) => {
+      const overlap = quadOverlap(u, v);
+      if (overlap.depth > best.depth) best = { ...overlap, a: u, b: v };
+    };
+    for (const pin of aPins ?? []) {
+      consider(pin, b);
+      for (const other of bPins ?? []) consider(pin, other);
+    }
+    for (const pin of bPins ?? []) consider(a, pin);
+    return best;
+  }
+
+  private pairRadius(a: Body, b: Body, ga: number, gb: number): number {
+    const r = (body: Body, grow: number) => Math.max(
+      Math.hypot(body.hw + grow, body.hh + grow),
+      (body.through?.radius ?? 0) + Math.SQRT2 * grow,
+    );
+    return r(a, ga) + r(b, gb);
+  }
+
+  private availableRails(i: number): Rail[] | undefined {
+    return this.rails && this.params.rails && !this.pinned[i] ? this.rails[i] : undefined;
+  }
+
+  /** The active edge of a constrained part, also used to highlight it during dragging. */
+  railFor(i: number): Rail | undefined {
+    const rails = this.availableRails(i);
+    if (!rails) return;
+    const b = this.b[i], p = this.toPose(b, b);
+    for (const rail of rails) {
+      if (rail.rot !== b.rot) continue;
+      const spot = railPose(rail, railDistance(rail, p));
+      if (Math.hypot(spot.x - p.x, spot.y - p.y) < 1e-7) return rail;
+    }
+    return nearestRail(rails, p)?.rail;
+  }
+
+  private snapRails() {
+    this.rails?.forEach((_, i) => {
+      const rail = this.railFor(i);
+      if (rail) this.load(i, railPose(rail, railDistance(rail, this.toPose(this.b[i], this.b[i])), GRID));
+    });
+  }
+
+  private padsFit(i: number): boolean {
+    const b = this.b[i];
+    let rail = this.railFor(i);
+    // Pinned parts retain their pose, including connectors already installed on an edge.
+    const pinnedRails = this.pinned[i] && this.params.rails ? this.rails?.[i] : undefined;
+    if (pinnedRails) {
+      const pose = this.toPose(b, b), nearest = nearestRail(pinnedRails, pose);
+      if (nearest && nearest.distance < 1e-7 && Math.abs(Math.sin((nearest.pose.rot - pose.rot) * D2R / 2)) < 1e-8) {
+        rail = nearest.rail;
+      }
+    }
+    const standard = quadInside(this.board.outline, this.padQuad(b), this.board.holes);
+    if (standard || !rail) return standard;
+    const part = this.board.parts[i], pose = this.toPose(b, b);
+    const e = (this.board.edgeClearance ?? 0) + 0.01, overhang = part.connector!.overhang;
+    return part.pads.every(pad => railPadInside(this.board, rail, boxCorners(pose, {
+      x0: pad.x - pad.w / 2 - e, x1: pad.x + pad.w / 2 + e,
+      y0: pad.y - pad.h / 2 - e, y1: pad.y + pad.h / 2 + e,
+    }), overhang > 0 ? overhang + e * Math.SQRT2 : 0));
   }
 
   // --- bands ----------------------------------------------------------------------------------
@@ -270,6 +398,8 @@ export class Sim {
     const B = this.b, n = B.length, held = this.held >= 0;
     if (this.tick % 4 === 0 || held) this.relink();
     const fx = new Float64Array(n), fy = new Float64Array(n), tq = new Float64Array(n), cnt = new Float64Array(n);
+    const rails = this.params.rails ? this.rails : undefined;
+    const targets = rails?.map((_, i) => this.availableRails(i) ? { x: 0, y: 0, weight: 0 } : undefined);
     for (const set of [this.links, this.decaps]) for (const l of set) {
       if (l.a.part === l.b.part) continue;
       const a = this.pad(l.a), b = this.pad(l.b), dx = b.x - a.x, dy = b.y - a.y, ax = Math.abs(dx), ay = Math.abs(dy);
@@ -280,11 +410,40 @@ export class Sim {
       const A = B[l.a.part], C = B[l.b.part];
       fx[l.a.part] += gx; fy[l.a.part] += gy; tq[l.a.part] += gx * (a.y - A.cy) - gy * (a.x - A.cx); cnt[l.a.part] += w;
       fx[l.b.part] -= gx; fy[l.b.part] -= gy; tq[l.b.part] += -gx * (b.y - C.cy) + gy * (b.x - C.cx); cnt[l.b.part] += w;
+      if (targets) {
+        const weight = l.kind === 'decap' ? DECAP_WEIGHT : 1;
+        const u = targets[l.a.part], v = targets[l.b.part];
+        if (u) { u.x += weight * b.x; u.y += weight * b.y; u.weight += weight; }
+        if (v) { v.x += weight * a.x; v.y += weight * a.y; v.weight += weight; }
+      }
     }
     const pull = this.params.tension * this.diag * 0.004 * (1 - 0.7 * p), shake = this.params.shake * this.diag * 0.004 * (1 - smooth(p / 0.8));
     for (let i = 0; i < n; i++) {
       if (this.pinned[i]) continue;
       const b = B[i];
+      const spans = rails?.[i];
+      if (spans) {
+        const current = this.toPose(b, b);
+        if (i === this.held) {
+          this.load(i, nearestRail(spans, { x: this.hx, y: this.hy })!.pose);
+        } else {
+          let rail = this.railFor(i)!;
+          const target = targets![i];
+          let position = railDistance(rail, current);
+          if (target?.weight && pull > 0) {
+            const point = { x: target.x / target.weight, y: target.y / target.weight };
+            const here = nearestRail([rail], point)!, next = nearestRail(spans, point)!;
+            if (next.distance + 0.6 + 3 * p * p < here.distance) {
+              rail = next.rail;
+              position = railDistance(rail, point);
+            }
+          }
+          const { x, y } = rail.tangent;
+          const slide = (x * fx[i] + y * fy[i]) * pull / Math.max(1, Math.sqrt(cnt[i]) * 1.2);
+          this.load(i, railPose(rail, position + slide + (this.rnd() - 0.5) * shake));
+        }
+        continue;
+      }
       if (i === this.held) {
         const dx = this.hx - b.cx, dy = this.hy - b.cy, d = Math.hypot(dx, dy), m = Math.min(1, 1.2 / (d || 1));
         b.cx += dx * m; b.cy += dy * m; continue;
@@ -306,18 +465,49 @@ export class Sim {
   private separate(scale: number, stiff: number) {
     const B = this.b, grow = B.map((_, i) => this.margin(i) * scale);
     const q = B.map((b, i) => this.quad(b, scale, grow[i]));
+    const rails = this.params.rails ? this.rails?.map((_, i) => this.railFor(i)) : undefined;
     for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) {
       const a = B[i], b = B[j];
-      if (a.side !== b.side) continue;
-      const r = Math.hypot(a.hw + grow[i], a.hh + grow[i]) + Math.hypot(b.hw + grow[j], b.hh + grow[j]);
+      const opposite = a.side !== b.side;
+      if (opposite && !a.through && !b.through) continue;
+      const r = opposite ? this.pairRadius(a, b, grow[i], grow[j]) :
+        Math.hypot(a.hw + grow[i], a.hh + grow[i]) + Math.hypot(b.hw + grow[j], b.hh + grow[j]);
       if (Math.abs(a.cx - b.cx) > r || Math.abs(a.cy - b.cy) > r) continue;
-      const o = quadOverlap(q[i], q[j]);
+      const pins = opposite ? this.oppositeOverlap(q[i], q[j], this.pinQuads(a, scale, grow[i]), this.pinQuads(b, scale, grow[j])) : undefined;
+      let o = pins ??
+        quadOverlap(q[i], q[j]);
       if (o.depth <= 0) continue;
       let wi = this.pinned[i] || i === this.held ? 0 : 1 / a.area, wj = this.pinned[j] || j === this.held ? 0 : 1 / b.area;
-      const t = wi + wj; if (!t) continue; wi /= t; wj /= t;
+      const railA = rails?.[i], railB = rails?.[j];
+      const alignment = (rail?: Rail) => rail ? o.nx * rail.tangent.x + o.ny * rail.tangent.y : 1;
+      let ai = alignment(railA), aj = alignment(railB);
+      let t = wi * ai * ai + wj * aj * aj;
+      // A shallow overlap across a rail must still slide apart when neither body can move across it.
+      const tangent = (wi && railA ? railA : wj ? railB : undefined)?.tangent;
+      if (t < 1e-8 && tangent) {
+        const dot = (p: Pt) => p.x * tangent.x + p.y * tangent.y;
+        const u = (pins?.a ?? q[i]).map(dot), v = (pins?.b ?? q[j]).map(dot);
+        const pos = Math.max(...u) - Math.min(...v), neg = Math.max(...v) - Math.min(...u);
+        const sign = pos < neg ? 1 : -1;
+        o = { depth: Math.min(pos, neg), nx: sign * tangent.x, ny: sign * tangent.y };
+        ai = alignment(railA); aj = alignment(railB);
+        t = wi * ai * ai + wj * aj * aj;
+      }
+      if (t < 1e-8) continue;
+      wi /= t; wj /= t;
       const d = o.depth * stiff;
-      const move = (c: Body, quad: Pt[], k: number) => { const dx = o.nx * d * k, dy = o.ny * d * k; c.cx += dx; c.cy += dy; for (const v of quad) { v.x += dx; v.y += dy; } };
-      move(a, q[i], -wi); move(b, q[j], wj);
+      const move = (index: number, k: number, rail: Rail | undefined, align: number) => {
+        if (!k) return;
+        const c = B[index], ox = c.cx, oy = c.cy;
+        let dx = o.nx * d * k, dy = o.ny * d * k;
+        if (rail) {
+          const origin = this.toPose(c, c);
+          this.load(index, railPose(rail, railDistance(rail, origin) + d * k * align));
+          dx = c.cx - ox; dy = c.cy - oy;
+        } else { c.cx += dx; c.cy += dy; }
+        for (const v of q[index]) { v.x += dx; v.y += dy; }
+      };
+      move(i, -wi, railA, ai); move(j, wj, railB, aj);
     }
   }
 
@@ -328,7 +518,7 @@ export class Sim {
   /** Push pad corners back to the allowed side of a board edge or cutout. */
   private edge(stiff: number, o: Pt[], keepIn: boolean) {
     this.b.forEach((b, i) => {
-      if (this.pinned[i]) return;
+      if (this.pinned[i] || this.availableRails(i)) return;
       let mx = 0, my = 0, worst = 0;
       for (const c of this.padQuad(b)) {
         if (inside(o, c.x, c.y) === keepIn) continue;
@@ -347,7 +537,8 @@ export class Sim {
   // --- phase 2: settle on the grid while the bands keep pulling ---------------------------------
   private beginSettle() {
     const shown = this.bodyPositions();
-    this.b.forEach((b, i) => { if (!this.pinned[i]) { b.rot = ((Math.round(b.rot / 45) * 45) % 360 + 360) % 360; this.snap(b); } });
+    this.b.forEach((b, i) => { if (!this.pinned[i] && !this.availableRails(i)) { b.rot = ((Math.round(b.rot / 45) * 45) % 360 + 360) % 360; this.snap(b); } });
+    this.snapRails();
     this.legalize();
     this.prepareSettle(shown);
   }
@@ -366,28 +557,32 @@ export class Sim {
   }
   private fits(i: number, others?: boolean[]): boolean {
     const b = this.b[i], g = this.margin(i), q = this.quad(b, 1, g);
-    if (!quadInside(this.board.outline, this.padQuad(b), this.board.holes)) return false;
+    if (!this.padsFit(i)) return false;
     for (let j = 0; j < this.b.length; j++) {
       if (j === i || (others && !others[j])) continue;
-      const o = this.b[j];
-      if (o.side !== b.side) continue;
-      const h = this.margin(j), r = Math.hypot(b.hw + g, b.hh + g) + Math.hypot(o.hw + h, o.hh + h);
-      if (Math.abs(o.cx - b.cx) > r || Math.abs(o.cy - b.cy) > r) continue;
-      if (quadOverlap(q, this.quad(o, 1, h)).depth > 0.001) return false;
+      if (this.overlapDepth(i, j, q, g) > 0.001) return false;
     }
     return true;
+  }
+  private overlapDepth(i: number, j: number, q: Pt[], g: number): number {
+    const b = this.b[i], o = this.b[j], opposite = o.side !== b.side;
+    if (opposite && !b.through && !o.through) return 0;
+    const h = this.margin(j), r = opposite ? this.pairRadius(b, o, g, h) :
+      Math.hypot(b.hw + g, b.hh + g) + Math.hypot(o.hw + h, o.hh + h);
+    if (Math.abs(o.cx - b.cx) > r || Math.abs(o.cy - b.cy) > r) return 0;
+    const other = this.quad(o, 1, h);
+    return opposite ? this.oppositeOverlap(q, other, this.pinQuads(b, 1, g), this.pinQuads(o, 1, h)).depth :
+      quadOverlap(q, other).depth;
   }
   /** How badly the given parts overlap others or leave the board; 0 when all fit. */
   private trouble(parts: number[]): number {
     let v = 0;
     for (const i of parts) {
       const b = this.b[i], g = this.margin(i), q = this.quad(b, 1, g);
-      if (!quadInside(this.board.outline, this.padQuad(b), this.board.holes)) v += 5;
+      if (!this.padsFit(i)) v += 5;
       for (let j = 0; j < this.b.length; j++) {
-        if (j === i || this.b[j].side !== b.side || (j < i && parts.includes(j))) continue;
-        const o = this.b[j], h = this.margin(j), r = Math.hypot(b.hw + g, b.hh + g) + Math.hypot(o.hw + h, o.hh + h);
-        if (Math.abs(o.cx - b.cx) > r || Math.abs(o.cy - b.cy) > r) continue;
-        const d = quadOverlap(q, this.quad(o, 1, h)).depth;
+        if (j === i || (j < i && parts.includes(j))) continue;
+        const d = this.overlapDepth(i, j, q, g);
         if (d > 0.001) v += 0.2 + d;
       }
     }
@@ -395,11 +590,17 @@ export class Sim {
   }
   /** Big parts first: each takes the nearest free grid spot to where the physics left it. */
   private legalize() {
-    const placed = this.pinned.slice(), order = this.b.map((_, i) => i).filter(i => !this.pinned[i]).sort((a, b) => this.b[b].area - this.b[a].area);
+    const placed = this.pinned.slice(), order = this.b.map((_, i) => i).filter(i => !this.pinned[i]).sort((a, b) =>
+      Number(!!this.availableRails(b)) - Number(!!this.availableRails(a)) || this.b[b].area - this.b[a].area);
     for (const i of order) {
       const b = this.b[i], ox = b.cx, oy = b.cy, or = b.rot;
+      const spans = this.availableRails(i);
       let ok = this.fits(i, placed);
-      for (let r = 0.2; !ok && r < this.diag; r += r < 3 ? 0.2 : 0.5) {
+      if (!ok && spans) {
+        const spot = this.legalRailSpots(i, placed, spans, true)[0];
+        if (spot) { Object.assign(b, { cx: spot.cx, cy: spot.cy, rot: spot.rot }); ok = true; }
+      }
+      for (let r = 0.2; !spans && !ok && r < this.diag; r += r < 3 ? 0.2 : 0.5) {
         const n = Math.max(8, Math.ceil((6.28 * r) / 0.4));
         for (let k = 0; !ok && k < n; k++) for (const turn of [0, 90]) {
           b.rot = (or + turn) % 360; b.cx = ox + r * Math.cos((6.2832 * k) / n); b.cy = oy + r * Math.sin((6.2832 * k) / n); this.snap(b);
@@ -408,11 +609,13 @@ export class Sim {
       }
       if (!ok) {
         Object.assign(b, { cx: ox, cy: oy, rot: or });
-        for (const j of order.slice(0, 3)) {
-          if (!placed[j] || this.b[j].side !== b.side) continue;
+        const hasOppositePins = b.through || this.b.some(o => o.side !== b.side && o.through);
+        for (const j of spans || hasOppositePins ? order : order.slice(0, 3)) {
+          const o = this.b[j];
+          if (!placed[j] || (o.side !== b.side && !o.through && !b.through)) continue;
           if ((ok = this.legalizePair(j, i, placed))) break;
         }
-        if (!ok) {
+        if (!ok && !spans) {
           const at = this.legalSpots(i, placed)[0];
           if (at) Object.assign(b, { cx: at.cx, cy: at.cy, rot: at.rot });
         }
@@ -421,12 +624,34 @@ export class Sim {
     }
   }
 
+  private legalRailSpots(i: number, placed: boolean[], rails: Rail[], first = false): Spot[] {
+    const b = this.b[i], at = { cx: b.cx, cy: b.cy, rot: b.rot }, candidates: (Position & { cost: number })[] = [];
+    for (const rail of rails) {
+      const steps = Math.floor((rail.max - rail.min + 1e-8) / GRID);
+      for (let n = 0; n <= steps; n++) {
+        this.load(i, railPose(rail, rail.min + n * GRID));
+        candidates.push({ cx: b.cx, cy: b.cy, rot: b.rot, cost: Math.hypot(b.cx - at.cx, b.cy - at.cy) });
+      }
+    }
+    const g = this.margin(i), out: Spot[] = [];
+    for (const { cx, cy, rot, cost } of candidates.sort((a, b) => a.cost - b.cost)) {
+      Object.assign(b, { cx, cy, rot });
+      if (!this.fits(i, placed)) continue;
+      out.push({ cx, cy, rot, cost, quad: this.quad(b, 1, g), pins: this.pinQuads(b, 1, g) });
+      if (first) break;
+    }
+    Object.assign(b, at);
+    return out;
+  }
+
   /** Sample the available span at each rotation, including the nearest and edge-aligned grid points. */
-  private legalSpots(i: number, placed: boolean[]) {
+  private legalSpots(i: number, placed: boolean[]): Spot[] {
+    const spans = this.availableRails(i);
+    if (spans) return this.legalRailSpots(i, placed, spans);
     const outline = this.board.outline, xs = outline.map(p => p.x), ys = outline.map(p => p.y);
     const b = this.b[i], at = { cx: b.cx, cy: b.cy, rot: b.rot };
     const g = this.margin(i), radius = Math.hypot(b.hw, b.hh);
-    const out: { cx: number; cy: number; rot: number; cost: number; quad: Pt[] }[] = [];
+    const out: Spot[] = [];
     const axis = (lo: number, hi: number, origin: number) => {
       lo = Math.ceil(lo / GRID); hi = Math.floor(hi / GRID);
       if (lo > hi) return [];
@@ -446,7 +671,7 @@ export class Sim {
         b.cx = px - p.x; b.cy = py - p.y;
         if (!this.fits(i, placed)) continue;
         const cost = Math.hypot(b.cx - at.cx, b.cy - at.cy) + spin;
-        out.push({ cx: b.cx, cy: b.cy, rot: b.rot, quad: this.quad(b, 1, g), cost });
+        out.push({ cx: b.cx, cy: b.cy, rot: b.rot, quad: this.quad(b, 1, g), cost, pins: this.pinQuads(b, 1, g) });
       }
     }
     Object.assign(b, at);
@@ -461,12 +686,17 @@ export class Sim {
     if (!a.length) return false;
     const b = this.legalSpots(j, fixed);
     if (!b.length) return false;
+    const opposite = this.b[i].side !== this.b[j].side;
+    const radius = this.pairRadius(this.b[i], this.b[j], this.margin(i), this.margin(j));
     let cost = Infinity, bestA, bestB;
     for (const u of a) {
       if (u.cost + b[0].cost >= cost) break;
       for (const v of b) {
         if (u.cost + v.cost >= cost) break;
-        if (quadOverlap(u.quad, v.quad).depth > 0.001) continue;
+        if (Math.abs(u.cx - v.cx) <= radius && Math.abs(u.cy - v.cy) <= radius) {
+          const overlap = opposite ? this.oppositeOverlap(u.quad, v.quad, u.pins, v.pins) : quadOverlap(u.quad, v.quad);
+          if (overlap.depth > 0.001) continue;
+        }
         cost = u.cost + v.cost; bestA = u; bestB = v;
         break;
       }
@@ -503,7 +733,7 @@ export class Sim {
     for (const l of this.decaps) if (parts.includes(l.a.part) || parts.includes(l.b.part)) {
       const a = this.pad(l.a), b = this.pad(l.b); c += DECAP_WEIGHT * octLength(a.x - b.x, a.y - b.y);
     }
-    for (const i of parts) if (this.b[i].rot % 90) c += 0.3 * this.params.detent; // 45s are fine, 90s are nicer
+    for (const i of parts) if (this.b[i].rot % 90 && !this.availableRails(i)) c += 0.3 * this.params.detent; // 45s are fine, 90s are nicer
     return c;
   }
 
@@ -552,14 +782,32 @@ export class Sim {
     for (let m = 0; m < MOVES_PER_TICK; m++) {
       const pool = hot.length && this.rnd() < 0.7 ? hot : free;
       const i = pool[(this.rnd() * pool.length) | 0], b = this.b[i], kind = this.rnd();
+      const spans = this.availableRails(i);
       const parts = [i]; let j = -1;
       if (kind > 0.85) {
         j = free[(this.rnd() * free.length) | 0];
-        if (j === i || this.b[j].side !== b.side) continue;
+        if (j === i || !!spans !== !!this.availableRails(j) || (!spans && this.b[j].side !== b.side)) continue;
         parts.push(j);
       }
       const save = parts.map(k => ({ cx: this.b[k].cx, cy: this.b[k].cy, rot: this.b[k].rot }));
-      if (j >= 0) { const o = this.b[j]; [b.cx, o.cx] = [o.cx, b.cx]; [b.cy, o.cy] = [o.cy, b.cy]; if (this.rnd() < 0.5) [b.rot, o.rot] = [o.rot, b.rot]; this.snap(b); this.snap(o); }
+      if (spans) {
+        const rail = this.railFor(i)!, current = this.toPose(b, b);
+        if (j >= 0) {
+          const theirs = this.railFor(j)!;
+          const to = spans.find(span => span.a === theirs.a);
+          const from = this.availableRails(j)!.find(span => span.a === rail.a);
+          if (!to || !from) continue;
+          this.load(i, railPose(to, railDistance(to, this.toPose(this.b[j], this.b[j])), GRID));
+          this.load(j, railPose(from, railDistance(from, current), GRID));
+        } else if (kind < 0.35 && spans.length > 1) {
+          const target = spans[(this.rnd() * spans.length) | 0];
+          const d = kind < 0.18 ? railDistance(target, current) : target.min + this.rnd() * (target.max - target.min);
+          this.load(i, railPose(target, d, GRID));
+        } else {
+          const slide = Math.max(GRID, reach * this.rnd() ** 2) * (this.rnd() < 0.5 ? -1 : 1);
+          this.load(i, railPose(rail, railDistance(rail, current) + slide, GRID));
+        }
+      } else if (j >= 0) { const o = this.b[j]; [b.cx, o.cx] = [o.cx, b.cx]; [b.cy, o.cy] = [o.cy, b.cy]; if (this.rnd() < 0.5) [b.rot, o.rot] = [o.rot, b.rot]; this.snap(b); this.snap(o); }
       else if (kind < 0.2) { b.rot = (b.rot + 45 * (1 + ((this.rnd() * 7) | 0))) % 360; this.snap(b); }
       else if (kind < 0.4 && this.partNets[i].length) {
         // Let one band snap: hop next to the pad at its other end.
@@ -619,7 +867,8 @@ export class Sim {
   private finish() {
     if (this.best) this.b.forEach((b, i) => { if (!this.pinned[i]) Object.assign(b, this.best!.at[i]); });
     this.publish();
-    this.poses = this.poses.map((p, i) => this.pinned[i] ? p : { x: +p.x.toFixed(4), y: +p.y.toFixed(4), rot: ((p.rot % 360) + 360) % 360 });
+    this.poses = this.poses.map((p, i) => this.pinned[i] || this.availableRails(i) ? p :
+      { x: +p.x.toFixed(4), y: +p.y.toFixed(4), rot: ((p.rot % 360) + 360) % 360 });
     this.relink();
     this.legal = this.b.every((_, i) => this.fits(i));
     this.congestionGrid = null;
