@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rubberband</title>
+<style>/* styles */</style>
+</head>
+<body>
+<main>
+  <div class="tools">
+    <select id="board" aria-label="Board"></select>
+    <select id="start" aria-label="Starting layout"></select>
+    <button id="play"></button>
+    <button id="restart">Restart</button>
+    <select id="speed" aria-label="Speed">
+      <option value=".25">0.25×</option><option value=".5">0.5×</option>
+      <option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+    </select>
+    <label class="check"><input id="connectors" type="checkbox">Pin connectors</label>
+  </div>
+  <section aria-label="Placement">
+    <div class="scores">
+      <div>Band length<strong id="length"></strong></div>
+      <canvas id="plot" aria-label="Band length history, dashed line marks human length"></canvas>
+      <div>Human<strong id="human"></strong></div>
+      <div>Crossings<strong id="crossings"></strong></div>
+      <div>Overlaps<strong id="overlaps"></strong></div>
+      <div>Outside<strong id="outside"></strong></div>
+    </div>
+    <canvas id="view" tabindex="0" aria-label="PCB layout. Use arrow keys to select a part, R to rotate and P to pin."></canvas>
+    <div class="status">
+      <span class="legend">Relaxed<i></i>Taut</span>
+      <span id="hint">Drag parts · Double-tap to rotate</span>
+      <div id="edit" hidden>
+        <b id="part" aria-live="polite"></b>
+        <button id="rotate" title="Rotate 45° (R)">↺ 45°</button>
+        <button id="pin" title="Toggle pin (P)">Pin</button>
+      </div>
+    </div>
+  </section>
+  <div id="params"></div>
+</main>
+<script>/* bundle */</script>
+</body>
+</html>
+

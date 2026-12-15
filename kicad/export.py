@@ -1,0 +1,80 @@
+"""Export a .kicad_pcb to Rubberband's board JSON. Run with KiCad's own Python.
+
+usage: python export.py NAME OUT.json BOARD.kicad_pcb [start_name=OTHER.kicad_pcb ...]
+Extra boards must hold the same footprints; only their positions are read.
+"""
+import json, sys
+import pcbnew
+
+MM = 1e6
+MARGIN = 0.15  # added around parts that have no courtyard
+
+
+def r(v):
+    return round(v / MM, 4)
+
+
+def pose(f):
+    p = f.GetPosition()
+    return {"x": r(p.x), "y": r(p.y), "rot": round(f.GetOrientationDegrees(), 3)}
+
+
+def local(f):
+    """Geometry in the part's own frame. Moves f, so read its pose first."""
+    f.SetOrientationDegrees(0)
+    f.SetPosition(pcbnew.VECTOR2I(0, 0))
+    pads = []
+    for p in f.Pads():
+        b, c = p.GetBoundingBox(), p.GetPosition()
+        pads.append({"num": p.GetNumber(), "net": p.GetNetname(), "x": r(c.x), "y": r(c.y), "w": r(b.GetWidth()), "h": r(b.GetHeight())})
+    back = f.IsFlipped()
+    f.BuildCourtyardCaches()
+    cy = f.GetCourtyard(pcbnew.B_CrtYd if back else pcbnew.F_CrtYd)
+    if cy.OutlineCount():
+        b = cy.BBox()
+        box = [r(b.GetLeft()), r(b.GetTop()), r(b.GetRight()), r(b.GetBottom())]
+    else:
+        fab = pcbnew.B_Fab if back else pcbnew.F_Fab
+        bs = [p.GetBoundingBox() for p in f.Pads()]
+        bs += [g.GetBoundingBox() for g in f.GraphicalItems() if g.GetLayer() == fab and isinstance(g, pcbnew.PCB_SHAPE)]
+        if not bs:
+            return pads, None
+        box = [r(min(b.GetLeft() for b in bs)) - MARGIN, r(min(b.GetTop() for b in bs)) - MARGIN,
+               r(max(b.GetRight() for b in bs)) + MARGIN, r(max(b.GetBottom() for b in bs)) + MARGIN]
+    return pads, dict(zip(("x0", "y0", "x1", "y1"), (round(v, 4) for v in box)))
+
+
+def outline(b):
+    s = pcbnew.SHAPE_POLY_SET()
+    if not b.GetBoardPolygonOutlines(s, True) or not s.OutlineCount():
+        raise SystemExit("board has no closed Edge.Cuts outline")
+    k = max(range(s.OutlineCount()), key=lambda i: abs(s.Outline(i).Area()))
+    ring = lambda o: [{"x": r(o.CPoint(i).x), "y": r(o.CPoint(i).y)} for i in range(o.PointCount())]
+    return ring(s.Outline(k)), [ring(s.Hole(k, i)) for i in range(s.HoleCount(k))]
+
+
+def main(name, out, src, *extra):
+    b = pcbnew.LoadBoard(src)
+    edge, holes = outline(b)
+    parts, human = [], []
+    for f in b.GetFootprints():
+        ps = pose(f)
+        pads, body = local(f)
+        if body is None:
+            continue  # logo or text-only footprint
+        human.append(ps)
+        parts.append({"id": f.m_Uuid.AsString(), "ref": f.GetReference(), "value": f.GetValue(),
+                      "side": "B" if f.IsFlipped() else "F", "locked": f.IsLocked(), "body": body, "pads": pads})
+    starts = {"human": human}
+    for e in extra:
+        k, path = e.split("=", 1)
+        eb = pcbnew.LoadBoard(path)
+        by = {f.m_Uuid.AsString(): pose(f) for f in eb.GetFootprints()}
+        starts[k] = [by[p["id"]] for p in parts]
+    with open(out, "w", encoding="utf-8") as fh:
+        json.dump({"name": name, "outline": edge, "holes": holes, "parts": parts, "starts": starts}, fh, separators=(",", ":"), ensure_ascii=False)
+    print(name, len(parts), "parts", len(edge), "outline points")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

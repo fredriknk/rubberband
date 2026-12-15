@@ -2,4 +2,37 @@
 
 # Rubberband
 
-Created in [T3 Code](https://t3.codes).
+Automatic PCB placement where the ratsnest lines are rubber bands. They contract, pull and twist the parts together, and everything prefers 45° steps.
+
+## Try it
+
+```
+npm install
+npm run build      # then open dist/index.html
+npm run bench      # compare against the human layouts
+npm test
+```
+
+## Use it on a KiCad board
+
+Run the Python scripts with KiCad's own Python, for example `C:\Program Files\KiCad\10.0\bin\python.exe`. The original board is never changed.
+
+```
+python kicad/export.py "My board" board.json my.kicad_pcb
+node scripts/place.ts board.json poses.json --tries 8 --pin J,USB
+python kicad/apply.py my.kicad_pcb poses.json placed.kicad_pcb --clear-routing
+python kicad/check.py placed.kicad_pcb
+```
+
+`--pin` keeps parts whose reference starts with those letters where they are. Parts locked in KiCad never move.
+
+## How it works
+
+1. **Bands (0 to 60 %)**: constant tension between pads, measured as the length of a 45° trace. Pulling off-centre turns the part; notches hold it at 45° steps. Parts start as ghosts and grow solid.
+2. **Settle (60 to 100 %)**: parts snap to a 0.1 mm grid without overlaps, then keep making small moves, turns and swaps that relax the bands.
+
+Nets with more than 12 pads (usually power and ground) do not pull. Capacitors are tied to one nearby power pin instead.
+
+## Not handled yet
+
+Antenna keep-outs, connectors that belong on the board edge (pin them), routing space, thermal and signal rules, and moving parts to the other side.

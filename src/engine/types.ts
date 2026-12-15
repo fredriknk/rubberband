@@ -1,0 +1,64 @@
+/**
+ * Shared data format. All lengths are mm, y points DOWN (KiCad convention).
+ * Rotation is degrees, positive = counter-clockwise as seen on screen:
+ *   X = x + px*cos(r) + py*sin(r)
+ *   Y = y - px*sin(r) + py*cos(r)
+ */
+export interface Pt { x: number; y: number }
+export interface Pose { x: number; y: number; rot: number }
+export interface Box { x0: number; y0: number; x1: number; y1: number }
+
+export interface Pad {
+  num: string;
+  /** Empty string when the pad is not connected. */
+  net: string;
+  /** Centre, in the part's own unrotated frame. */
+  x: number; y: number;
+  /** Axis-aligned size in the part's own unrotated frame. */
+  w: number; h: number;
+}
+
+export interface Part {
+  /** KiCad footprint UUID: refs are not guaranteed unique. */
+  id: string;
+  ref: string;
+  value: string;
+  side: 'F' | 'B';
+  /** Locked in KiCad. */
+  locked: boolean;
+  /** Space the part needs (courtyard, or pads + fab outline + margin), own frame. */
+  body: Box;
+  pads: Pad[];
+}
+
+export interface Board {
+  name: string;
+  /** Board edge polygon (outermost), not closed explicitly. */
+  outline: Pt[];
+  /** Cutouts inside the board. */
+  holes?: Pt[][];
+  parts: Part[];
+  /** Named pose sets, each parallel to `parts`. Always has `human`; fixtures also have `scramble1`, `scramble2`. */
+  starts: Record<string, Pose[]>;
+}
+
+/** One rubber band between two pads. Coordinates are current world positions. */
+export interface Band {
+  net: string;
+  a: { part: number; pad: number; x: number; y: number };
+  b: { part: number; pad: number; x: number; y: number };
+  /** `signal` counts toward the score; `decap` is a capacitor tied to one power pin. */
+  kind: 'signal' | 'decap';
+}
+
+export interface Score {
+  /** Total octilinear minimum-spanning-tree length over nets with 2..12 pads, mm. */
+  length: number;
+  crossings: number;
+  /** Pairs of same-side parts whose pad rectangles (turned with the part) overlap. */
+  padOverlaps: number;
+  /** Pairs of same-side parts whose (rotated) bodies overlap by more than 0.02 mm. */
+  bodyOverlaps: number;
+  /** Parts with a pad box corner outside the board outline. */
+  outside: number;
+}

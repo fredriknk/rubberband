@@ -1,0 +1,420 @@
+import type { Band, Board, Pose, Pt } from './types.ts';
+import { MAX_SIGNAL_PADS, OCT, boxCorners, inside, mst, netPads, octLength, quadInside, quadOverlap, segmentsCross } from './geometry.ts';
+import type { PadRef } from './geometry.ts';
+
+export interface SimParams {
+  /** Band pull multiplier, 0..3, default 1. */
+  tension: number;
+  /** Strength of the 45-degree rotation notches, 0..3, default 1. */
+  detent: number;
+  /** Extra gap kept between parts, mm, 0..2, default 0. */
+  gap: number;
+  /** Random shaking multiplier, 0..3, default 1. */
+  shake: number;
+}
+
+/** Ticks for a full run, split into a physics phase and a settle phase. */
+export const RUN_TICKS = 1500;
+const PHYSICS = 0.6;            // share of the run spent on free physics
+const SOLID = 0.5;              // progress at which parts are full size
+const GRID = 0.1;               // mm, final placement grid
+const MOVES_PER_TICK = 300;     // local moves tried per settle tick
+const CROSS_COST = 1.5;         // mm of band length one crossing is worth
+const DECAP_WEIGHT = 0.6;
+const D2R = Math.PI / 180;
+
+/** Centre-based copy of a part; everything inside the engine rotates about the body centre. */
+interface Body {
+  cx: number; cy: number; rot: number;
+  bx: number; by: number; hw: number; hh: number; area: number; gyr: number;
+  side: 'F' | 'B';
+  px: Float64Array; py: Float64Array;     // pads relative to the centre
+  ex: number; ey: number; fx: number; fy: number; // pad extents relative to the centre
+}
+interface Link { net: string; a: PadRef; b: PadRef; kind: 'signal' | 'decap' }
+interface Seg { net: string; a: Pt; b: Pt }
+
+const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
+const smooth = (v: number) => { const t = clamp(v, 0, 1); return t * t * (3 - 2 * t); };
+const isGround = (net: string) => /(^|[^a-z])(a|d|p)?gnd|vss/i.test(net);
+
+export class Sim {
+  readonly board: Board;
+  /** Live poses, parallel to board.parts. Read-only for callers. */
+  poses: Pose[];
+  params: SimParams = { tension: 1, detent: 1, gap: 0, shake: 1 };
+  /** Parts that may not move. Callers may toggle entries at any time. */
+  pinned: boolean[];
+  /** 0 = ghosts (parts pass through each other) .. 1 = solid and settled. */
+  progress = 0;
+  /** True once the layout is snapped, legal where possible, and at rest. */
+  done = false;
+  /** Settled without overlaps or parts outside the board. */
+  legal = false;
+
+  private b: Body[];
+  private nets: { net: string; pads: PadRef[] }[] = [];
+  private partNets: number[][];
+  private links: Link[] = [];
+  private decaps: Link[] = [];
+  private tick = 0;
+  private settling = false;
+  private held = -1; private hx = 0; private hy = 0;
+  private rnd: () => number;
+  private diag: number;
+  private segs: Seg[][] = [];
+  private netLen: number[] = [];
+  private shown: { cx: number; cy: number; rot: number }[] = [];
+  private best: { cost: number; at: { cx: number; cy: number; rot: number }[] } | null = null;
+
+  constructor(board: Board, start: Pose[], seed = 1) {
+    this.board = board;
+    this.pinned = board.parts.map(p => p.locked);
+    this.b = board.parts.map(p => {
+      const bx = (p.body.x0 + p.body.x1) / 2, by = (p.body.y0 + p.body.y1) / 2;
+      const hw = (p.body.x1 - p.body.x0) / 2, hh = (p.body.y1 - p.body.y0) / 2;
+      const q = p.pads;
+      const ext = (f: (i: number) => number, z: number) => q.length ? f(0) : z;
+      return {
+        cx: 0, cy: 0, rot: 0, bx, by, hw, hh, area: 4 * hw * hh, gyr: Math.max(0.3, (hw * hw + hh * hh) / 2), side: p.side,
+        px: Float64Array.from(q, d => d.x - bx), py: Float64Array.from(q, d => d.y - by),
+        ex: ext(() => Math.min(...q.map(d => d.x - d.w / 2)) - bx, -hw), ey: ext(() => Math.min(...q.map(d => d.y - d.h / 2)) - by, -hh),
+        fx: ext(() => Math.max(...q.map(d => d.x + d.w / 2)) - bx, hw), fy: ext(() => Math.max(...q.map(d => d.y + d.h / 2)) - by, hh),
+      };
+    });
+    const xs = board.outline.map(p => p.x), ys = board.outline.map(p => p.y);
+    this.diag = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    this.partNets = board.parts.map(() => []);
+    for (const [net, pads] of netPads(board.parts)) {
+      if (pads.length < 2 || pads.length > MAX_SIGNAL_PADS) continue;
+      for (const p of new Set(pads.map(r => r.part))) this.partNets[p].push(this.nets.length);
+      this.nets.push({ net, pads });
+    }
+    this.rnd = Math.random;
+    this.poses = [];
+    this.restart(start, seed);
+  }
+
+  /** Restart ghost-to-solid from the current poses. */
+  restart(start?: Pose[], seed = 1): void {
+    if (start) this.poses = start.map(p => ({ ...p }));
+    let s = (seed * 0x9e3779b1) >>> 0;
+    this.rnd = () => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    this.poses.forEach((p, i) => this.load(i, p));
+    this.tick = 0; this.progress = 0; this.done = false; this.settling = false; this.legal = false; this.best = null;
+    this.relink();
+  }
+
+  step(n = 1): void {
+    for (let k = 0; k < n; k++) {
+      if (this.done && this.held < 0) return;
+      if (this.held >= 0) { this.physics(0.8); this.publish(); continue; }
+      this.tick++;
+      this.progress = Math.min(1, this.tick / RUN_TICKS);
+      if (this.progress < PHYSICS) { this.physics(this.progress / PHYSICS); this.publish(); }
+      else {
+        if (!this.settling) this.beginSettle();
+        this.settle((this.progress - PHYSICS) / (1 - PHYSICS));
+        this.publishEased();
+        if (this.progress >= 1) this.finish();
+      }
+    }
+  }
+
+  bands(): Band[] {
+    const end = (r: PadRef) => {
+      const b = this.b[r.part], p = this.poses[r.part], c = Math.cos(p.rot * D2R), s = Math.sin(p.rot * D2R);
+      const lx = b.px[r.pad] + b.bx, ly = b.py[r.pad] + b.by;
+      return { part: r.part, pad: r.pad, x: p.x + lx * c + ly * s, y: p.y - lx * s + ly * c };
+    };
+    return [...this.links, ...this.decaps].map(l => ({ net: l.net, a: end(l.a), b: end(l.b), kind: l.kind }));
+  }
+
+  /** Drag: the held part is pulled to (x, y), which is its origin; others react. Wakes a finished sim. */
+  grab(part: number, x: number, y: number): void {
+    if (this.held !== part) { this.held = part; this.done = false; this.settling = false; this.poses.forEach((p, i) => this.load(i, p)); }
+    const b = this.b[part], c = Math.cos(b.rot * D2R), s = Math.sin(b.rot * D2R);
+    this.hx = x + b.bx * c + b.by * s; this.hy = y - b.bx * s + b.by * c;
+  }
+  release(): void {
+    if (this.held < 0) return;
+    this.held = -1; this.wake();
+  }
+  /** Rotate a part by 45-degree steps. */
+  rotate(part: number, steps: number): void {
+    this.poses.forEach((p, i) => this.load(i, p));
+    this.b[part].rot = Math.round(this.b[part].rot / 45 + steps) * 45;
+    this.publish(); this.wake();
+  }
+
+  /** Resume solid, near the end of the physics phase, so a nudge does not reshuffle the whole board. */
+  private wake() { this.tick = Math.round(RUN_TICKS * PHYSICS * 0.85); this.done = false; this.settling = false; this.best = null; this.relink(); }
+
+  // --- state -----------------------------------------------------------------------------------
+  private load(i: number, p: Pose) {
+    const b = this.b[i], c = Math.cos(p.rot * D2R), s = Math.sin(p.rot * D2R);
+    b.rot = p.rot; b.cx = p.x + b.bx * c + b.by * s; b.cy = p.y - b.bx * s + b.by * c;
+  }
+  private toPose(b: Body, at: { cx: number; cy: number; rot: number }): Pose {
+    const c = Math.cos(at.rot * D2R), s = Math.sin(at.rot * D2R);
+    return { x: at.cx - b.bx * c - b.by * s, y: at.cy + b.bx * s - b.by * c, rot: at.rot };
+  }
+  private publish() { this.b.forEach((b, i) => { if (!this.pinned[i]) this.poses[i] = this.toPose(b, b); }); }
+  private publishEased() {
+    this.b.forEach((b, i) => {
+      if (this.pinned[i]) return;
+      const v = this.shown[i]; v.cx += (b.cx - v.cx) * 0.12; v.cy += (b.cy - v.cy) * 0.12;
+      v.rot += (((b.rot - v.rot + 540) % 360 + 360) % 360 - 180) * 0.12;
+      this.poses[i] = this.toPose(b, v);
+    });
+  }
+  private pad(r: PadRef): Pt {
+    const b = this.b[r.part], c = Math.cos(b.rot * D2R), s = Math.sin(b.rot * D2R), x = b.px[r.pad], y = b.py[r.pad];
+    return { x: b.cx + x * c + y * s, y: b.cy - x * s + y * c };
+  }
+  private quad(b: Body, scale = 1, grow = 0): Pt[] {
+    const w = b.hw * scale + grow, h = b.hh * scale + grow;
+    return boxCorners({ x: b.cx, y: b.cy, rot: b.rot }, { x0: -w, y0: -h, x1: w, y1: h });
+  }
+  private padQuad(b: Body): Pt[] { return boxCorners({ x: b.cx, y: b.cy, rot: b.rot }, { x0: b.ex, y0: b.ey, x1: b.fx, y1: b.fy }); }
+
+  // --- bands ----------------------------------------------------------------------------------
+  private relink() {
+    this.links = [];
+    for (const n of this.nets) {
+      const pts = n.pads.map(r => this.pad(r));
+      for (const [i, j] of mst(pts)) this.links.push({ net: n.net, a: n.pads[i], b: n.pads[j], kind: 'signal' });
+    }
+    this.relinkPower();
+  }
+  /** Big nets do not pull, but a capacitor (or a part with no signal at all) is tied to one nearby power pin. */
+  private relinkPower() {
+    this.decaps = [];
+    const parts = this.board.parts, load = new Map<string, number>();
+    const big = [...netPads(parts)].filter(([net, p]) => p.length > MAX_SIGNAL_PADS && !isGround(net));
+    for (const [net, pads] of big) {
+      const pins = pads.filter(r => parts[r.part].pads.length >= 4);
+      if (!pins.length) continue;
+      for (const r of pads) {
+        const p = parts[r.part];
+        if (p.pads.length >= 4 || !(/^C\d/.test(p.ref) || this.partNets[r.part].length === 0)) continue;
+        const at = this.pad(r); let best = pins[0], bd = Infinity;
+        for (const q of pins) {
+          const w = this.pad(q), d = octLength(w.x - at.x, w.y - at.y) + 4 * (load.get(q.part + ':' + q.pad) ?? 0);
+          if (d < bd) { bd = d; best = q; }
+        }
+        const key = best.part + ':' + best.pad; load.set(key, (load.get(key) ?? 0) + 1);
+        this.decaps.push({ net, a: r, b: best, kind: 'decap' });
+      }
+    }
+  }
+
+  // --- phase 1: rubber bands ------------------------------------------------------------------
+  private physics(p: number) {
+    const B = this.b, n = B.length, held = this.held >= 0;
+    if (this.tick % 4 === 0 || held) this.relink();
+    const fx = new Float64Array(n), fy = new Float64Array(n), tq = new Float64Array(n), cnt = new Float64Array(n);
+    for (const set of [this.links, this.decaps]) for (const l of set) {
+      if (l.a.part === l.b.part) continue;
+      const a = this.pad(l.a), b = this.pad(l.b), dx = b.x - a.x, dy = b.y - a.y, ax = Math.abs(dx), ay = Math.abs(dy);
+      // Constant tension along the steepest descent of the 45-degree length, softened close to contact and to the axes.
+      const w = (l.kind === 'decap' ? DECAP_WEIGHT : 1) * Math.min(1, (ax + ay) / 0.6);
+      const major = (v: number) => Math.tanh(v / 0.2), minor = (v: number) => OCT * Math.tanh(v / 0.2);
+      const gx = w * (ax > ay ? major(dx) : minor(dx)), gy = w * (ax > ay ? minor(dy) : major(dy));
+      const A = B[l.a.part], C = B[l.b.part];
+      fx[l.a.part] += gx; fy[l.a.part] += gy; tq[l.a.part] += gx * (a.y - A.cy) - gy * (a.x - A.cx); cnt[l.a.part] += w;
+      fx[l.b.part] -= gx; fy[l.b.part] -= gy; tq[l.b.part] += -gx * (b.y - C.cy) + gy * (b.x - C.cx); cnt[l.b.part] += w;
+    }
+    const pull = this.params.tension * this.diag * 0.004 * (1 - 0.7 * p), shake = this.params.shake * this.diag * 0.004 * (1 - smooth(p / 0.8));
+    for (let i = 0; i < n; i++) {
+      if (this.pinned[i]) continue;
+      const b = B[i];
+      if (i === this.held) {
+        const dx = this.hx - b.cx, dy = this.hy - b.cy, d = Math.hypot(dx, dy), m = Math.min(1, 1.2 / (d || 1));
+        b.cx += dx * m; b.cy += dy * m; continue;
+      }
+      const k = 1 / Math.max(1, Math.sqrt(cnt[i]) * 1.2);
+      b.cx += fx[i] * pull * k + (this.rnd() - 0.5) * shake;
+      b.cy += fy[i] * pull * k + (this.rnd() - 0.5) * shake;
+      // Band torque against notches every 45 degrees, deeper at every 90.
+      const notch = this.params.detent * (0.4 + 5 * p * p);
+      const a = b.rot * D2R;
+      const spin = (tq[i] * pull * k) / b.gyr / D2R - notch * (0.5 * Math.sin(8 * a) + 0.6 * Math.sin(4 * a)) + (this.rnd() - 0.5) * shake * 20;
+      b.rot += clamp(spin, -6, 6);
+    }
+    // Ghost to solid: bodies grow from nothing to full size, and push harder as they do.
+    const scale = held ? 1 : smooth((p - 0.08) / (SOLID / PHYSICS)), stiff = held ? 0.6 : 0.15 + 0.55 * p;
+    for (let it = 0; it < (p > 0.5 ? 4 : 2); it++) { if (scale > 0.02) this.separate(scale, stiff); this.wall(0.3 + 0.6 * p); }
+  }
+
+  private separate(scale: number, stiff: number) {
+    const B = this.b, grow = (this.params.gap / 2) * scale, q = B.map(b => this.quad(b, scale, grow));
+    for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) {
+      const a = B[i], b = B[j];
+      if (a.side !== b.side) continue;
+      const r = Math.hypot(a.hw + grow, a.hh + grow) + Math.hypot(b.hw + grow, b.hh + grow);
+      if (Math.abs(a.cx - b.cx) > r || Math.abs(a.cy - b.cy) > r) continue;
+      const o = quadOverlap(q[i], q[j]);
+      if (o.depth <= 0) continue;
+      let wi = this.pinned[i] || i === this.held ? 0 : 1 / a.area, wj = this.pinned[j] || j === this.held ? 0 : 1 / b.area;
+      const t = wi + wj; if (!t) continue; wi /= t; wj /= t;
+      const d = o.depth * stiff;
+      const move = (c: Body, quad: Pt[], k: number) => { const dx = o.nx * d * k, dy = o.ny * d * k; c.cx += dx; c.cy += dy; for (const v of quad) { v.x += dx; v.y += dy; } };
+      move(a, q[i], -wi); move(b, q[j], wj);
+    }
+  }
+
+  private wall(stiff: number) {
+    this.edge(stiff, this.board.outline, true);
+    for (const h of this.board.holes ?? []) this.edge(stiff, h, false);
+  }
+  /** Push pad corners back to the allowed side of a board edge or cutout. */
+  private edge(stiff: number, o: Pt[], keepIn: boolean) {
+    this.b.forEach((b, i) => {
+      if (this.pinned[i]) return;
+      let mx = 0, my = 0, worst = 0;
+      for (const c of this.padQuad(b)) {
+        if (inside(o, c.x, c.y) === keepIn) continue;
+        let bd = Infinity, bx = 0, by = 0;
+        for (let k = 0, j = o.length - 1; k < o.length; j = k++) {
+          const ex = o[k].x - o[j].x, ey = o[k].y - o[j].y, t = clamp(((c.x - o[j].x) * ex + (c.y - o[j].y) * ey) / (ex * ex + ey * ey || 1), 0, 1);
+          const dx = o[j].x + ex * t - c.x, dy = o[j].y + ey * t - c.y, d = Math.hypot(dx, dy);
+          if (d < bd) { bd = d; bx = dx; by = dy; }
+        }
+        if (bd > worst) { worst = bd; mx = bx; my = by; }
+      }
+      if (worst) { const k = stiff * (1 + 0.05 / worst); b.cx += mx * k; b.cy += my * k; }
+    });
+  }
+
+  // --- phase 2: settle on the grid while the bands keep pulling ---------------------------------
+  private beginSettle() {
+    this.settling = true;
+    this.shown = this.b.map(b => ({ cx: b.cx, cy: b.cy, rot: b.rot }));
+    this.b.forEach((b, i) => { if (!this.pinned[i]) { b.rot = ((Math.round(b.rot / 45) * 45) % 360 + 360) % 360; this.snap(b); } });
+    this.legalize();
+    this.relinkPower();
+    this.nets.forEach((_, i) => this.measure(i));
+  }
+  private snap(b: Body) {
+    const p = this.toPose(b, b), x = Math.round(p.x / GRID) * GRID, y = Math.round(p.y / GRID) * GRID;
+    b.cx += x - p.x; b.cy += y - p.y;
+  }
+  private fits(i: number, others?: boolean[]): boolean {
+    const b = this.b[i], g = this.params.gap / 2, q = this.quad(b, 1, g);
+    if (!quadInside(this.board.outline, this.padQuad(b), this.board.holes)) return false;
+    for (let j = 0; j < this.b.length; j++) {
+      if (j === i || (others && !others[j])) continue;
+      const o = this.b[j];
+      if (o.side !== b.side) continue;
+      const r = Math.hypot(b.hw + g, b.hh + g) + Math.hypot(o.hw + g, o.hh + g);
+      if (Math.abs(o.cx - b.cx) > r || Math.abs(o.cy - b.cy) > r) continue;
+      if (quadOverlap(q, this.quad(o, 1, g)).depth > 0.001) return false;
+    }
+    return true;
+  }
+  /** Big parts first: each takes the nearest free grid spot to where the physics left it. */
+  private legalize() {
+    const placed = this.pinned.slice(), order = this.b.map((_, i) => i).filter(i => !this.pinned[i]).sort((a, b) => this.b[b].area - this.b[a].area);
+    for (const i of order) {
+      const b = this.b[i], ox = b.cx, oy = b.cy, or = b.rot;
+      let ok = this.fits(i, placed);
+      for (let r = 0.2; !ok && r < this.diag; r += r < 3 ? 0.2 : 0.5) {
+        const n = Math.max(8, Math.ceil((6.28 * r) / 0.4));
+        for (let k = 0; !ok && k < n; k++) for (const turn of [0, 90]) {
+          b.rot = (or + turn) % 360; b.cx = ox + r * Math.cos((6.2832 * k) / n); b.cy = oy + r * Math.sin((6.2832 * k) / n); this.snap(b);
+          if ((ok = this.fits(i, placed))) break;
+        }
+      }
+      if (!ok) { b.cx = ox; b.cy = oy; b.rot = or; }
+      placed[i] = true;
+    }
+  }
+
+  private measure(i: number) {
+    const n = this.nets[i], pts = n.pads.map(r => this.pad(r)), seg: Seg[] = []; let len = 0;
+    for (const [a, b] of mst(pts)) { len += octLength(pts[a].x - pts[b].x, pts[a].y - pts[b].y); seg.push({ net: n.net, a: pts[a], b: pts[b] }); }
+    this.segs[i] = seg; this.netLen[i] = len;
+  }
+  /** Cost of everything attached to the given nets and parts. */
+  private local(nets: number[], parts: number[]): number {
+    let c = 0;
+    const mine = new Set(nets);
+    for (const i of nets) {
+      c += this.netLen[i];
+      for (const s of this.segs[i]) {
+        const x0 = Math.min(s.a.x, s.b.x), x1 = Math.max(s.a.x, s.b.x), y0 = Math.min(s.a.y, s.b.y), y1 = Math.max(s.a.y, s.b.y);
+        for (let j = 0; j < this.segs.length; j++) {
+          if (j === i || (mine.has(j) && j < i)) continue;
+          for (const t of this.segs[j]) {
+            if ((t.a.x < x0 && t.b.x < x0) || (t.a.x > x1 && t.b.x > x1) || (t.a.y < y0 && t.b.y < y0) || (t.a.y > y1 && t.b.y > y1)) continue;
+            if (segmentsCross(s.a, s.b, t.a, t.b)) c += CROSS_COST;
+          }
+        }
+      }
+    }
+    for (const l of this.decaps) if (parts.includes(l.a.part) || parts.includes(l.b.part)) {
+      const a = this.pad(l.a), b = this.pad(l.b); c += DECAP_WEIGHT * octLength(a.x - b.x, a.y - b.y);
+    }
+    for (const i of parts) if (this.b[i].rot % 90) c += 0.3 * this.params.detent; // 45s are fine, 90s are nicer
+    return c;
+  }
+
+  private settle(p: number) {
+    const free = this.b.map((_, i) => i).filter(i => !this.pinned[i]);
+    if (!free.length) return;
+    const temp = this.params.shake * this.diag * 0.04 * Math.pow(1 - p, 2) + 1e-6, reach = this.diag * (0.25 * (1 - p) ** 2 + 0.01);
+    for (let m = 0; m < MOVES_PER_TICK; m++) {
+      const i = free[(this.rnd() * free.length) | 0], b = this.b[i], kind = this.rnd();
+      const parts = [i]; let j = -1;
+      if (kind > 0.85) {
+        j = free[(this.rnd() * free.length) | 0];
+        if (j === i || this.b[j].side !== b.side) continue;
+        parts.push(j);
+      }
+      const save = parts.map(k => ({ cx: this.b[k].cx, cy: this.b[k].cy, rot: this.b[k].rot }));
+      if (j >= 0) { const o = this.b[j]; [b.cx, o.cx] = [o.cx, b.cx]; [b.cy, o.cy] = [o.cy, b.cy]; if (this.rnd() < 0.5) [b.rot, o.rot] = [o.rot, b.rot]; this.snap(b); this.snap(o); }
+      else if (kind < 0.2) { b.rot = (b.rot + 45 * (1 + ((this.rnd() * 7) | 0))) % 360; this.snap(b); }
+      else if (kind < 0.4 && this.partNets[i].length) {
+        // Let one band snap: hop next to the pad at its other end.
+        const n = this.nets[this.partNets[i][(this.rnd() * this.partNets[i].length) | 0]];
+        const mine = n.pads.filter(r => r.part === i), far = n.pads.filter(r => r.part !== i);
+        if (!far.length) continue;
+        const a = this.pad(mine[(this.rnd() * mine.length) | 0]), t = this.pad(far[(this.rnd() * far.length) | 0]);
+        const ang = this.rnd() * 6.2832, r = 0.6 + this.rnd() * 3;
+        if (this.rnd() < 0.5) b.rot = (b.rot + 90 * ((this.rnd() * 4) | 0)) % 360;
+        b.cx += t.x - a.x + r * Math.cos(ang); b.cy += t.y - a.y + r * Math.sin(ang); this.snap(b);
+      } else {
+        const r = Math.max(GRID, reach * this.rnd() ** 2), ang = (this.rnd() < 0.6 ? Math.round(this.rnd() * 8) * 45 : this.rnd() * 360) * D2R;
+        b.cx += r * Math.cos(ang); b.cy += r * Math.sin(ang); this.snap(b);
+      }
+      if (!parts.every(k => this.fits(k))) { parts.forEach((k, q) => Object.assign(this.b[k], save[q])); continue; }
+      const nets = j < 0 ? this.partNets[i] : [...new Set([...this.partNets[i], ...this.partNets[j]])];
+      const now = parts.map(k => ({ cx: this.b[k].cx, cy: this.b[k].cy, rot: this.b[k].rot }));
+      parts.forEach((k, q) => Object.assign(this.b[k], save[q]));
+      const before = this.local(nets, parts), oldSeg = nets.map(k => this.segs[k]), oldLen = nets.map(k => this.netLen[k]);
+      parts.forEach((k, q) => Object.assign(this.b[k], now[q]));
+      nets.forEach(k => this.measure(k));
+      const delta = this.local(nets, parts) - before;
+      if (delta <= 0 || this.rnd() < Math.exp(-delta / temp)) continue;
+      parts.forEach((k, q) => Object.assign(this.b[k], save[q]));
+      nets.forEach((k, q) => { this.segs[k] = oldSeg[q]; this.netLen[k] = oldLen[q]; });
+    }
+    if (this.tick % 10 === 0) {
+      this.links = [];
+      for (const n of this.nets) for (const [a, c] of mst(n.pads.map(r => this.pad(r)))) this.links.push({ net: n.net, a: n.pads[a], b: n.pads[c], kind: 'signal' });
+      if (p > 0.5) {
+        const cost = this.local(this.nets.map((_, k) => k), this.b.map((_, k) => k));
+        if (!this.best || cost < this.best.cost) this.best = { cost, at: this.b.map(b => ({ cx: b.cx, cy: b.cy, rot: b.rot })) };
+      }
+    }
+  }
+  private finish() {
+    if (this.best) this.b.forEach((b, i) => { if (!this.pinned[i]) Object.assign(b, this.best!.at[i]); });
+    this.publish();
+    this.poses = this.poses.map((p, i) => this.pinned[i] ? p : { x: +p.x.toFixed(4), y: +p.y.toFixed(4), rot: ((p.rot % 360) + 360) % 360 });
+    this.relink();
+    this.legal = this.b.every((_, i) => this.fits(i));
+    this.done = true;
+  }
+}
