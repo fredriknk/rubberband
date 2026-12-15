@@ -56,6 +56,7 @@ def outline(b):
 def main(name, out, src, *extra):
     b = pcbnew.LoadBoard(src)
     edge, holes = outline(b)
+    clearance = r(b.GetDesignSettings().m_CopperEdgeClearance)
     parts, human = [], []
     for f in b.GetFootprints():
         ps = pose(f)
@@ -72,7 +73,7 @@ def main(name, out, src, *extra):
         by = {f.m_Uuid.AsString(): pose(f) for f in eb.GetFootprints()}
         starts[k] = [by[p["id"]] for p in parts]
     with open(out, "w", encoding="utf-8") as fh:
-        json.dump({"name": name, "outline": edge, "holes": holes, "parts": parts, "starts": starts}, fh, separators=(",", ":"), ensure_ascii=False)
+        json.dump({"name": name, "outline": edge, "holes": holes, "edgeClearance": clearance, "parts": parts, "starts": starts}, fh, separators=(",", ":"), ensure_ascii=False)
     print(name, len(parts), "parts", len(edge), "outline points")
 
 

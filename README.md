@@ -26,6 +26,18 @@ python kicad/check.py placed.kicad_pcb
 
 `--pin` keeps parts whose reference starts with those letters where they are. Parts locked in KiCad never move.
 
+## Score by autorouting
+
+`scripts/route-score.ts` places several candidates, routes each from scratch, and ranks them using KiCad's rule check. Freerouting is a GPL-3.0 program distributed separately from Rubberband. Get `freerouting-cli` from [Freerouting's GitHub releases](https://github.com/freerouting/freerouting/releases).
+
+```powershell
+$env:FREEROUTING = 'C:\path\to\freerouting-cli.exe'
+node scripts/route-score.ts board.json my.kicad_pcb scores
+python kicad/render.py routed.svg Human=scores/human-routed.kicad_pcb Best=scores/best.kicad_pcb
+```
+
+The score is millimeters of track plus 5 per via and 200 per missing connection or scored rule violation. Lower is better. The original board supplies the reference faults. Band length alone is a poor predictor because the tightest layouts often do not route. `render.py` draws an SVG with faint copper pours under the tracks.
+
 ## How it works
 
 1. **Bands (0 to 60 %)**: constant tension between pads, measured as the length of a 45° trace. Pulling off-centre turns the part; notches hold it at 45° steps. Parts start as ghosts and grow solid.

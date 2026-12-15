@@ -28,6 +28,17 @@ export interface Part {
   locked: boolean;
   /** Space the part needs (courtyard, or pads + fab outline + margin), own frame. */
   body: Box;
+  /** Through-hole pins, own frame: they also block the opposite side of the board. */
+  through?: Box[];
+  /** Set for connectors that belong on the board edge. */
+  connector?: {
+    /** Unit vector of the opening, in the part's own frame. */
+    facing: Pt;
+    /** How far the front face sticks out past the board edge, mm. Negative = set back. */
+    overhang: number;
+    /** Distance from the part's origin to its front face along `facing`, mm. */
+    front: number;
+  };
   pads: Pad[];
 }
 
@@ -37,6 +48,10 @@ export interface Board {
   outline: Pt[];
   /** Cutouts inside the board. */
   holes?: Pt[][];
+  /** Copper must stay this far from the board edge and cutouts, mm. Default 0. */
+  edgeClearance?: number;
+  /** Copper layer count. Default 2. */
+  layers?: number;
   parts: Part[];
   /** Named pose sets, each parallel to `parts`. Always has `human`; fixtures also have `scramble1`, `scramble2`. */
   starts: Record<string, Pose[]>;
