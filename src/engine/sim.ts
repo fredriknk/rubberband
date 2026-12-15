@@ -1,6 +1,7 @@
 import type { Band, Board, Pose, Pt } from './types.ts';
 import { MAX_SIGNAL_PADS, OCT, boxCorners, inside, mst, netPads, octLength, quadInside, quadOverlap, segmentsCross } from './geometry.ts';
 import type { PadRef } from './geometry.ts';
+import { CongestionGrid } from './congestion.ts';
 
 export interface SimParams {
   /** Band pull multiplier, 0..3, default 1. */
@@ -11,6 +12,22 @@ export interface SimParams {
   gap: number;
   /** Random shaking multiplier, 0..3, default 1. */
   shake: number;
+  /** Millimetres of band length one crossing is worth. */
+  crossCost: number;
+  /** Extra per-part clearance at 16 or more connected pads, mm. */
+  halo: number;
+  /** Weight of the routing congestion penalty. */
+  congestion: number;
+  /** Number of routing layers, default 2. */
+  layers?: number;
+}
+
+export interface RefineOptions {
+  seed: number;
+  ticks?: number;
+  heat?: number;
+  hot?: Pt[];
+  hotRadius?: number;
 }
 
 /** Ticks for a full run, split into a physics phase and a settle phase. */
@@ -19,8 +36,8 @@ const PHYSICS = 0.6;            // share of the run spent on free physics
 const SOLID = 0.5;              // progress at which parts are full size
 const GRID = 0.1;               // mm, final placement grid
 const MOVES_PER_TICK = 300;     // local moves tried per settle tick
-const CROSS_COST = 1.5;         // mm of band length one crossing is worth
 const DECAP_WEIGHT = 0.6;
+const JAM_COST = 40;            // mm of band length worth giving up per mm of overlap removed
 const D2R = Math.PI / 180;
 
 /** Centre-based copy of a part; everything inside the engine rotates about the body centre. */
@@ -42,7 +59,7 @@ export class Sim {
   readonly board: Board;
   /** Live poses, parallel to board.parts. Read-only for callers. */
   poses: Pose[];
-  params: SimParams = { tension: 1, detent: 1, gap: 0, shake: 1 };
+  params: SimParams = { tension: 1, detent: 1, gap: 0, shake: 1, crossCost: 1.5, halo: 0, congestion: 0, layers: 2 };
   /** Parts that may not move. Callers may toggle entries at any time. */
   pinned: boolean[];
   /** 0 = ghosts (parts pass through each other) .. 1 = solid and settled. */
@@ -55,15 +72,20 @@ export class Sim {
   private b: Body[];
   private nets: { net: string; pads: PadRef[] }[] = [];
   private partNets: number[][];
+  private haloFactors: number[];
   private links: Link[] = [];
   private decaps: Link[] = [];
   private tick = 0;
   private settling = false;
+  private jammed = false;
   private held = -1; private hx = 0; private hy = 0;
   private rnd: () => number;
   private diag: number;
   private segs: Seg[][] = [];
   private netLen: number[] = [];
+  private congestionGrid: CongestionGrid | null = null;
+  private congestionWeight = 0;
+  private refineRun: Required<RefineOptions> | null = null;
   private shown: { cx: number; cy: number; rot: number }[] = [];
   private best: { cost: number; at: { cx: number; cy: number; rot: number }[] } | null = null;
 
@@ -85,11 +107,15 @@ export class Sim {
     const xs = board.outline.map(p => p.x), ys = board.outline.map(p => p.y);
     this.diag = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
     this.partNets = board.parts.map(() => []);
+    this.haloFactors = board.parts.map(() => 0);
     for (const [net, pads] of netPads(board.parts)) {
-      if (pads.length < 2 || pads.length > MAX_SIGNAL_PADS) continue;
+      if (pads.length < 2) continue;
+      for (const { part } of pads) this.haloFactors[part]++;
+      if (pads.length > MAX_SIGNAL_PADS) continue;
       for (const p of new Set(pads.map(r => r.part))) this.partNets[p].push(this.nets.length);
       this.nets.push({ net, pads });
     }
+    this.haloFactors = this.haloFactors.map(count => Math.min(1, count / 16));
     this.rnd = Math.random;
     this.poses = [];
     this.restart(start, seed);
@@ -102,7 +128,18 @@ export class Sim {
     this.rnd = () => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
     this.poses.forEach((p, i) => this.load(i, p));
     this.tick = 0; this.progress = 0; this.done = false; this.settling = false; this.legal = false; this.best = null;
+    this.refineRun = null; this.congestionGrid = null; this.congestionWeight = 0;
     this.relink();
+  }
+
+  /** Anneal from a legal grid placement without running the physics phase. */
+  refine(start: Pose[], { seed, ticks = 300, heat = 0.3, hot = [], hotRadius = 4 }: RefineOptions): void {
+    this.held = -1;
+    this.restart(start, seed);
+    this.refineRun = { seed, ticks, heat, hot: hot.map(p => ({ ...p })), hotRadius };
+    this.progress = PHYSICS;
+    this.prepareSettle();
+    if (ticks <= 0) { this.progress = 1; this.finish(); }
   }
 
   step(n = 1): void {
@@ -110,6 +147,14 @@ export class Sim {
       if (this.done && this.held < 0) return;
       if (this.held >= 0) { this.physics(0.8); this.publish(); continue; }
       this.tick++;
+      if (this.refineRun) {
+        const p = Math.min(1, this.tick / this.refineRun.ticks);
+        this.progress = PHYSICS + (1 - PHYSICS) * p;
+        this.settle(p);
+        this.publishEased();
+        if (p >= 1) this.finish();
+        continue;
+      }
       this.progress = Math.min(1, this.tick / RUN_TICKS);
       if (this.progress < PHYSICS) { this.physics(this.progress / PHYSICS); this.publish(); }
       else {
@@ -148,7 +193,11 @@ export class Sim {
   }
 
   /** Resume solid, near the end of the physics phase, so a nudge does not reshuffle the whole board. */
-  private wake() { this.tick = Math.round(RUN_TICKS * PHYSICS * 0.85); this.done = false; this.settling = false; this.best = null; this.relink(); }
+  private wake() {
+    this.tick = Math.round(RUN_TICKS * PHYSICS * 0.85);
+    this.done = false; this.settling = false; this.best = null; this.refineRun = null; this.congestionGrid = null; this.congestionWeight = 0;
+    this.relink();
+  }
 
   // --- state -----------------------------------------------------------------------------------
   private load(i: number, p: Pose) {
@@ -176,7 +225,14 @@ export class Sim {
     const w = b.hw * scale + grow, h = b.hh * scale + grow;
     return boxCorners({ x: b.cx, y: b.cy, rot: b.rot }, { x0: -w, y0: -h, x1: w, y1: h });
   }
-  private padQuad(b: Body): Pt[] { return boxCorners({ x: b.cx, y: b.cy, rot: b.rot }, { x0: b.ex, y0: b.ey, x1: b.fx, y1: b.fy }); }
+  private margin(i: number): number {
+    return this.params.gap / 2 + this.params.halo * this.haloFactors[i];
+  }
+  /** Rectangle around the pads, grown by the clearance copper needs to the board edge. */
+  private padQuad(b: Body): Pt[] {
+    const e = (this.board.edgeClearance ?? 0) + 0.01;
+    return boxCorners({ x: b.cx, y: b.cy, rot: b.rot }, { x0: b.ex - e, y0: b.ey - e, x1: b.fx + e, y1: b.fy + e });
+  }
 
   // --- bands ----------------------------------------------------------------------------------
   private relink() {
@@ -248,11 +304,12 @@ export class Sim {
   }
 
   private separate(scale: number, stiff: number) {
-    const B = this.b, grow = (this.params.gap / 2) * scale, q = B.map(b => this.quad(b, scale, grow));
+    const B = this.b, grow = B.map((_, i) => this.margin(i) * scale);
+    const q = B.map((b, i) => this.quad(b, scale, grow[i]));
     for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) {
       const a = B[i], b = B[j];
       if (a.side !== b.side) continue;
-      const r = Math.hypot(a.hw + grow, a.hh + grow) + Math.hypot(b.hw + grow, b.hh + grow);
+      const r = Math.hypot(a.hw + grow[i], a.hh + grow[i]) + Math.hypot(b.hw + grow[j], b.hh + grow[j]);
       if (Math.abs(a.cx - b.cx) > r || Math.abs(a.cy - b.cy) > r) continue;
       const o = quadOverlap(q[i], q[j]);
       if (o.depth <= 0) continue;
@@ -289,10 +346,17 @@ export class Sim {
 
   // --- phase 2: settle on the grid while the bands keep pulling ---------------------------------
   private beginSettle() {
-    this.settling = true;
-    this.shown = this.b.map(b => ({ cx: b.cx, cy: b.cy, rot: b.rot }));
+    const shown = this.bodyPositions();
     this.b.forEach((b, i) => { if (!this.pinned[i]) { b.rot = ((Math.round(b.rot / 45) * 45) % 360 + 360) % 360; this.snap(b); } });
     this.legalize();
+    this.prepareSettle(shown);
+  }
+  private bodyPositions() {
+    return this.b.map(({ cx, cy, rot }) => ({ cx, cy, rot }));
+  }
+  private prepareSettle(shown = this.bodyPositions()) {
+    this.settling = true;
+    this.shown = shown;
     this.relinkPower();
     this.nets.forEach((_, i) => this.measure(i));
   }
@@ -301,17 +365,33 @@ export class Sim {
     b.cx += x - p.x; b.cy += y - p.y;
   }
   private fits(i: number, others?: boolean[]): boolean {
-    const b = this.b[i], g = this.params.gap / 2, q = this.quad(b, 1, g);
+    const b = this.b[i], g = this.margin(i), q = this.quad(b, 1, g);
     if (!quadInside(this.board.outline, this.padQuad(b), this.board.holes)) return false;
     for (let j = 0; j < this.b.length; j++) {
       if (j === i || (others && !others[j])) continue;
       const o = this.b[j];
       if (o.side !== b.side) continue;
-      const r = Math.hypot(b.hw + g, b.hh + g) + Math.hypot(o.hw + g, o.hh + g);
+      const h = this.margin(j), r = Math.hypot(b.hw + g, b.hh + g) + Math.hypot(o.hw + h, o.hh + h);
       if (Math.abs(o.cx - b.cx) > r || Math.abs(o.cy - b.cy) > r) continue;
-      if (quadOverlap(q, this.quad(o, 1, g)).depth > 0.001) return false;
+      if (quadOverlap(q, this.quad(o, 1, h)).depth > 0.001) return false;
     }
     return true;
+  }
+  /** How badly the given parts overlap others or leave the board; 0 when all fit. */
+  private trouble(parts: number[]): number {
+    let v = 0;
+    for (const i of parts) {
+      const b = this.b[i], g = this.margin(i), q = this.quad(b, 1, g);
+      if (!quadInside(this.board.outline, this.padQuad(b), this.board.holes)) v += 5;
+      for (let j = 0; j < this.b.length; j++) {
+        if (j === i || this.b[j].side !== b.side || (j < i && parts.includes(j))) continue;
+        const o = this.b[j], h = this.margin(j), r = Math.hypot(b.hw + g, b.hh + g) + Math.hypot(o.hw + h, o.hh + h);
+        if (Math.abs(o.cx - b.cx) > r || Math.abs(o.cy - b.cy) > r) continue;
+        const d = quadOverlap(q, this.quad(o, 1, h)).depth;
+        if (d > 0.001) v += 0.2 + d;
+      }
+    }
+    return v;
   }
   /** Big parts first: each takes the nearest free grid spot to where the physics left it. */
   private legalize() {
@@ -326,9 +406,76 @@ export class Sim {
           if ((ok = this.fits(i, placed))) break;
         }
       }
-      if (!ok) { b.cx = ox; b.cy = oy; b.rot = or; }
+      if (!ok) {
+        Object.assign(b, { cx: ox, cy: oy, rot: or });
+        for (const j of order.slice(0, 3)) {
+          if (!placed[j] || this.b[j].side !== b.side) continue;
+          if ((ok = this.legalizePair(j, i, placed))) break;
+        }
+        if (!ok) {
+          const at = this.legalSpots(i, placed)[0];
+          if (at) Object.assign(b, { cx: at.cx, cy: at.cy, rot: at.rot });
+        }
+      }
       placed[i] = true;
     }
+  }
+
+  /** Sample the available span at each rotation, including the nearest and edge-aligned grid points. */
+  private legalSpots(i: number, placed: boolean[]) {
+    const outline = this.board.outline, xs = outline.map(p => p.x), ys = outline.map(p => p.y);
+    const b = this.b[i], at = { cx: b.cx, cy: b.cy, rot: b.rot };
+    const g = this.margin(i), radius = Math.hypot(b.hw, b.hh);
+    const out: { cx: number; cy: number; rot: number; cost: number; quad: Pt[] }[] = [];
+    const axis = (lo: number, hi: number, origin: number) => {
+      lo = Math.ceil(lo / GRID); hi = Math.floor(hi / GRID);
+      if (lo > hi) return [];
+      const near = clamp(Math.round(origin / GRID), lo, hi);
+      const steps = clamp(Math.ceil((hi - lo) / 10), 1, 40);
+      const interior = Array.from({ length: steps - 1 }, (_, n) => Math.round(lo + (hi - lo) * (n + 1) / steps));
+      return [...new Set([near, lo, Math.min(lo + 1, hi), Math.max(hi - 1, lo), hi, ...interior])].map(n => n * GRID);
+    };
+    for (let turn = 0; turn < 360; turn += 45) {
+      b.rot = (at.rot + turn) % 360; b.cx = 0; b.cy = 0;
+      const offsets = this.padQuad(b), p = this.toPose(b, b);
+      const dx = offsets.map(v => v.x - p.x), dy = offsets.map(v => v.y - p.y);
+      const x = axis(Math.min(...xs) - Math.min(...dx), Math.max(...xs) - Math.max(...dx), at.cx + p.x);
+      const y = axis(Math.min(...ys) - Math.min(...dy), Math.max(...ys) - Math.max(...dy), at.cy + p.y);
+      const spin = Math.min(turn, 360 - turn) / 90 * radius;
+      for (const px of x) for (const py of y) {
+        b.cx = px - p.x; b.cy = py - p.y;
+        if (!this.fits(i, placed)) continue;
+        const cost = Math.hypot(b.cx - at.cx, b.cy - at.cy) + spin;
+        out.push({ cx: b.cx, cy: b.cy, rot: b.rot, quad: this.quad(b, 1, g), cost });
+      }
+    }
+    Object.assign(b, at);
+    return out.sort((a, b) => a.cost - b.cost);
+  }
+
+  /** Reopen one earlier placement and choose the least disruptive pair of spots. */
+  private legalizePair(i: number, j: number, placed: boolean[]): boolean {
+    const fixed = placed.slice();
+    fixed[i] = false;
+    const a = this.legalSpots(i, fixed);
+    if (!a.length) return false;
+    const b = this.legalSpots(j, fixed);
+    if (!b.length) return false;
+    let cost = Infinity, bestA, bestB;
+    for (const u of a) {
+      if (u.cost + b[0].cost >= cost) break;
+      for (const v of b) {
+        if (u.cost + v.cost >= cost) break;
+        if (quadOverlap(u.quad, v.quad).depth > 0.001) continue;
+        cost = u.cost + v.cost; bestA = u; bestB = v;
+        break;
+      }
+    }
+    if (!bestA || !bestB) return false;
+    const { cx, cy, rot } = bestA;
+    Object.assign(this.b[i], { cx, cy, rot });
+    Object.assign(this.b[j], { cx: bestB.cx, cy: bestB.cy, rot: bestB.rot });
+    return true;
   }
 
   private measure(i: number) {
@@ -348,7 +495,7 @@ export class Sim {
           if (j === i || (mine.has(j) && j < i)) continue;
           for (const t of this.segs[j]) {
             if ((t.a.x < x0 && t.b.x < x0) || (t.a.x > x1 && t.b.x > x1) || (t.a.y < y0 && t.b.y < y0) || (t.a.y > y1 && t.b.y > y1)) continue;
-            if (segmentsCross(s.a, s.b, t.a, t.b)) c += CROSS_COST;
+            if (segmentsCross(s.a, s.b, t.a, t.b)) c += this.params.crossCost;
           }
         }
       }
@@ -360,12 +507,51 @@ export class Sim {
     return c;
   }
 
+  private updateCongestion(): CongestionGrid | null {
+    const { congestion, layers = 2 } = this.params;
+    if (congestion !== this.congestionWeight || (this.congestionGrid && this.congestionGrid.layers !== layers)) {
+      this.best = null;
+      this.congestionWeight = congestion;
+    }
+    if (!congestion) this.congestionGrid = null;
+    else if (this.congestionGrid?.layers !== layers) {
+      const grid = new CongestionGrid(this.board, layers);
+      this.b.forEach((b, i) => grid.setPart(i, this.toPose(b, b)));
+      this.segs.forEach((segments, i) => grid.setNet(i, segments));
+      grid.finish(true);
+      this.congestionGrid = grid;
+    }
+    return this.congestionGrid;
+  }
+
+  private rememberBest(grid: CongestionGrid | null) {
+    const cost = this.local(this.nets.map((_, k) => k), this.b.map((_, k) => k))
+      + (grid ? this.params.congestion * grid.total : 0);
+    if (!this.best || cost < this.best.cost) this.best = { cost, at: this.bodyPositions() };
+  }
+
+  private nearHotSpot(i: number, { hot, hotRadius }: Required<RefineOptions>): boolean {
+    const b = this.b[i], c = Math.cos(b.rot * D2R), s = Math.sin(b.rot * D2R);
+    return hot.some(point => {
+      const dx = point.x - b.cx, dy = point.y - b.cy;
+      const x = Math.max(0, Math.abs(dx * c - dy * s) - b.hw);
+      const y = Math.max(0, Math.abs(dx * s + dy * c) - b.hh);
+      return x * x + y * y <= hotRadius * hotRadius;
+    });
+  }
+
   private settle(p: number) {
     const free = this.b.map((_, i) => i).filter(i => !this.pinned[i]);
     if (!free.length) return;
-    const temp = this.params.shake * this.diag * 0.04 * Math.pow(1 - p, 2) + 1e-6, reach = this.diag * (0.25 * (1 - p) ** 2 + 0.01);
+    const grid = this.updateCongestion(), refine = this.refineRun, heat = refine?.heat ?? 1;
+    const temp = (this.params.shake * this.diag * 0.04 * Math.pow(1 - p, 2) + 1e-6) * heat;
+    const reach = this.diag * (0.25 * (1 - p) ** 2 + 0.01) * heat;
+    this.jammed = !this.b.every((_, i) => this.fits(i));
+    if (refine && !this.best && !this.jammed) this.rememberBest(grid);
+    const hot = refine?.hot.length ? free.filter(i => this.nearHotSpot(i, refine)) : [];
     for (let m = 0; m < MOVES_PER_TICK; m++) {
-      const i = free[(this.rnd() * free.length) | 0], b = this.b[i], kind = this.rnd();
+      const pool = hot.length && this.rnd() < 0.7 ? hot : free;
+      const i = pool[(this.rnd() * pool.length) | 0], b = this.b[i], kind = this.rnd();
       const parts = [i]; let j = -1;
       if (kind > 0.85) {
         j = free[(this.rnd() * free.length) | 0];
@@ -388,26 +574,47 @@ export class Sim {
         const r = Math.max(GRID, reach * this.rnd() ** 2), ang = (this.rnd() < 0.6 ? Math.round(this.rnd() * 8) * 45 : this.rnd() * 360) * D2R;
         b.cx += r * Math.cos(ang); b.cy += r * Math.sin(ang); this.snap(b);
       }
-      if (!parts.every(k => this.fits(k))) { parts.forEach((k, q) => Object.assign(this.b[k], save[q])); continue; }
+      let relief = 0;
+      if (this.jammed) {
+        // Something still overlaps: allow any move that does not make the jam worse.
+        const at = parts.map(k => ({ cx: this.b[k].cx, cy: this.b[k].cy, rot: this.b[k].rot })), after = this.trouble(parts);
+        parts.forEach((k, q) => Object.assign(this.b[k], save[q]));
+        relief = this.trouble(parts) - after;
+        parts.forEach((k, q) => Object.assign(this.b[k], at[q]));
+        if (relief < 0) { parts.forEach((k, q) => Object.assign(this.b[k], save[q])); continue; }
+      } else if (!parts.every(k => this.fits(k))) { parts.forEach((k, q) => Object.assign(this.b[k], save[q])); continue; }
       const nets = j < 0 ? this.partNets[i] : [...new Set([...this.partNets[i], ...this.partNets[j]])];
       const now = parts.map(k => ({ cx: this.b[k].cx, cy: this.b[k].cy, rot: this.b[k].rot }));
       parts.forEach((k, q) => Object.assign(this.b[k], save[q]));
       const before = this.local(nets, parts), oldSeg = nets.map(k => this.segs[k]), oldLen = nets.map(k => this.netLen[k]);
       parts.forEach((k, q) => Object.assign(this.b[k], now[q]));
       nets.forEach(k => this.measure(k));
-      const delta = this.local(nets, parts) - before;
-      if (delta <= 0 || this.rnd() < Math.exp(-delta / temp)) continue;
+      let delta = this.local(nets, parts) - before - JAM_COST * relief;
+      let congestionDelta = 0;
+      if (grid) {
+        for (const k of parts) grid.setPart(k, this.toPose(this.b[k], this.b[k]));
+        for (const k of nets) grid.setNet(k, this.segs[k]);
+        congestionDelta = grid.delta();
+        delta += this.params.congestion * congestionDelta;
+      }
+      const accept = delta <= 0 || this.rnd() < Math.exp(-delta / temp);
+      if (grid) grid.finish(accept, congestionDelta);
+      if (accept) {
+        if (refine?.hot.length) for (const k of parts) {
+          const at = hot.indexOf(k), near = this.nearHotSpot(k, refine);
+          if (near && at < 0) hot.push(k);
+          if (!near && at >= 0) hot.splice(at, 1);
+        }
+        continue;
+      }
       parts.forEach((k, q) => Object.assign(this.b[k], save[q]));
       nets.forEach((k, q) => { this.segs[k] = oldSeg[q]; this.netLen[k] = oldLen[q]; });
     }
     if (this.tick % 10 === 0) {
       this.links = [];
       for (const n of this.nets) for (const [a, c] of mst(n.pads.map(r => this.pad(r)))) this.links.push({ net: n.net, a: n.pads[a], b: n.pads[c], kind: 'signal' });
-      if (p > 0.5) {
-        const cost = this.local(this.nets.map((_, k) => k), this.b.map((_, k) => k));
-        if (!this.best || cost < this.best.cost) this.best = { cost, at: this.b.map(b => ({ cx: b.cx, cy: b.cy, rot: b.rot })) };
-      }
     }
+    if (!this.jammed && ((this.tick % 10 === 0 && (p > 0.5 || refine)) || (refine && p >= 1))) this.rememberBest(grid);
   }
   private finish() {
     if (this.best) this.b.forEach((b, i) => { if (!this.pinned[i]) Object.assign(b, this.best!.at[i]); });
@@ -415,6 +622,7 @@ export class Sim {
     this.poses = this.poses.map((p, i) => this.pinned[i] ? p : { x: +p.x.toFixed(4), y: +p.y.toFixed(4), rot: ((p.rot % 360) + 360) % 360 });
     this.relink();
     this.legal = this.b.every((_, i) => this.fits(i));
+    this.congestionGrid = null;
     this.done = true;
   }
 }
