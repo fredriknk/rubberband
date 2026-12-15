@@ -5,7 +5,7 @@ usage: python route.py BOARD.kicad_pcb OUT.kicad_pcb --router freerouting|krt --
                        [--passes N] [--python PYTHON] [--json] [--keep-work]
 
 Run with KiCad's own Python. Every layout is treated the same way: old tracks, vias and zones
-are removed, one ground pour covers the whole board, then the router starts from nothing.
+are removed and one ground pour covers the whole board.
 """
 import argparse, json, os, re, shutil, subprocess, sys, tempfile, time
 from collections import Counter
@@ -51,7 +51,7 @@ def prepare(src, dst, rules, template=None):
 
 
 def repour(b, template=None):
-    """Cover the board with the most common ground net on both outer layers.
+    """Cover every copper layer with the most common ground net.
 
     Reuse the reference zone's settings when available, and replace its outline.
     """
@@ -63,7 +63,12 @@ def repour(b, template=None):
         key=lambda z: z.Outline().Area(), default=None,
     )
     keep = settings if source is b else None
+    multilayer = b.GetCopperLayerCount() > 2
     for z in list(b.Zones()):
+        # Preserve physical keep-outs on multilayer boards. The two-layer yardstick
+        # predates rule-area preservation and uses the same preparation as before.
+        if multilayer and z.GetIsRuleArea():
+            continue
         if keep is None or z.m_Uuid.AsString() != keep.m_Uuid.AsString():
             b.Delete(z)
     if net is None:
@@ -76,8 +81,7 @@ def repour(b, template=None):
         keep.SetParent(b)
         keep.SetNet(b.FindNet(net))
         b.Add(keep)
-    layers = pcbnew.LSET()
-    layers.AddLayer(pcbnew.F_Cu); layers.AddLayer(pcbnew.B_Cu)
+    layers = pcbnew.LSET.AllCuMask(b.GetCopperLayerCount())
     # A saved KiCad zone keeps only one exterior contour, so use a zone for each island.
     for index in range(edge.OutlineCount()):
         zone = keep
@@ -139,18 +143,84 @@ def fault_key(violation):
     return violation["type"], tuple(sorted(items))
 
 
+def prepare_router_areas(b):
+    """Represent pour, track and via restrictions separately in the router input."""
+    zones = list(b.Zones())
+    rules = [z for z in zones if z.GetIsRuleArea()]
+    exclusions = [z for z in rules if z.GetDoNotAllowZoneFills()]
+    for zone in zones:
+        if not exclusions or zone.GetIsRuleArea():
+            continue
+        for layer in zone.GetLayerSet().Seq():
+            area = pcbnew.SHAPE_POLY_SET(zone.Outline())
+            for rule in exclusions:
+                if rule.IsOnLayer(layer):
+                    area.BooleanSubtract(rule.Outline())
+            for index in range(area.OutlineCount()):
+                plane = pcbnew.ZONE(zone)
+                plane.ResetUuid()
+                plane.SetLayer(layer)
+                plane.Outline().RemoveAllContours()
+                plane.Outline().Append(area.UnitSet(index))
+                b.Add(plane)
+        b.Delete(zone)
+    changed = bool(exclusions)
+    for rule in rules:
+        tracks, vias = rule.GetDoNotAllowTracks(), rule.GetDoNotAllowVias()
+        if tracks and vias:
+            # Freerouting may drop generic keep-outs around SMD pads. Export each
+            # restriction explicitly so it can distinguish them from pour exclusions.
+            via_rule = pcbnew.ZONE(rule)
+            via_rule.ResetUuid()
+            via_rule.SetDoNotAllowTracks(False)
+            rule.SetDoNotAllowVias(False)
+            b.Add(via_rule)
+            changed = True
+        elif rule.GetDoNotAllowZoneFills() and not (tracks or vias):
+            b.Delete(rule)
+    return changed
+
+
 def freerouting(a, src, dst, work):
     dsn, ses = work / "board.dsn", work / "board.ses"
     b = load(src)
+    multilayer = b.GetCopperLayerCount() > 2
+    names = {}
+    changed_types = False
+    router_board = src
+    if multilayer:
+        # KiCad zones use standard layer names. Signal layers remain routable even with a pour.
+        for layer in pcbnew.LSET.AllCuMask(b.GetCopperLayerCount()).Seq():
+            current, standard = b.GetLayerName(layer), b.GetStandardLayerName(layer)
+            if current != standard:
+                names[layer] = current
+                b.SetLayerName(layer, standard)
+            if b.GetLayerType(layer) == pcbnew.LT_POWER:
+                b.SetLayerType(layer, pcbnew.LT_SIGNAL)
+                changed_types = True
+        changed_areas = prepare_router_areas(b)
+        if names or changed_types or changed_areas:
+            router_board = work / "router.kicad_pcb"
+            save(b, router_board)
     if not pcbnew.ExportSpecctraDSN(b, str(dsn)):
         raise ValueError("KiCad could not export the board for Freerouting")
     # KiCad's export leaves out edge, hole and zone rules; Freerouting reads them from the KiCad files.
-    design = "+".join(str(x) for x in (dsn, src.with_suffix(".kicad_pro"), src) if x.exists())
+    design = "+".join(str(x) for x in (dsn, src.with_suffix(".kicad_pro"), router_board) if x.exists())
     code = run([a.tool, "-de", design, "-do", ses, f"--router.autorouter.max_passes={a.passes}", f"--router.max_threads={a.threads}"], a.timeout, work / "router.log", cwd=work)
     if code != 0 or not ses.is_file() or ses.stat().st_size == 0:
         return code
+    if multilayer:
+        # Placement is fixed. Importing it can raise a modal warning for anonymous footprints.
+        routes = re.sub(r"(?ms)^  \(placement\r?\n.*?^  \)\r?\n", "", ses.read_text(encoding="utf-8"), count=1)
+        ses.write_text(routes, encoding="utf-8")
+    if router_board != src:
+        b = load(src)
+        for layer in names:
+            b.SetLayerName(layer, b.GetStandardLayerName(layer))
     if not pcbnew.ImportSpecctraSES(b, str(ses)):
         raise ValueError("KiCad could not import Freerouting's result")
+    for layer, name in names.items():
+        b.SetLayerName(layer, name)
     save(b, dst)
     return code
 
@@ -183,7 +253,8 @@ def score_layout(a, work):
     code = {"freerouting": freerouting, "krt": krt}[a.router](a, bare, routed, work)
     seconds = time.monotonic() - t
     if code != 0 or not routed.is_file():
-        return {"failed": True, "exit": code, "error": "router did not produce a successful result"}
+        return {"failed": True, "exit": code, "seconds": round(seconds, 1),
+                "error": "router did not produce a successful result"}
     copy_rules(rules, routed)
     fill(routed)
     unrouted, after = drc(routed, work)

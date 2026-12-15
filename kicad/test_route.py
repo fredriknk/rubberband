@@ -163,6 +163,54 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(route.freerouting(args, bare, routed, self.work), "timeout")
         self.assertFalse(routed.exists())
 
+    def test_multilayer_pour_keeps_rule_areas(self):
+        board = route.load(self.source)
+        board.SetCopperLayerCount(4)
+        keepouts = {zone.m_Uuid.AsString() for zone in board.Zones() if zone.GetIsRuleArea()}
+        self.assertTrue(keepouts)
+        self.assertEqual(route.repour(board), 1)
+        output = self.work / "multilayer.kicad_pcb"
+        route.save(board, output)
+        zones = list(route.load(output).Zones())
+        self.assertEqual({z.m_Uuid.AsString() for z in zones if z.GetIsRuleArea()}, keepouts)
+        pour, = [zone for zone in zones if not zone.GetIsRuleArea()]
+        self.assertEqual(set(pour.GetLayerSet().Seq()), {pcbnew.F_Cu, pcbnew.In1_Cu, pcbnew.In2_Cu, pcbnew.B_Cu})
+
+    def test_multilayer_router_uses_signal_layers_and_keeps_placement(self):
+        board = route.load(self.source)
+        board.SetCopperLayerCount(4)
+        board.SetLayerName(pcbnew.In1_Cu, "Ground Plane")
+        board.SetLayerType(pcbnew.In1_Cu, pcbnew.LT_POWER)
+        route.repour(board)
+        bare, routed = self.work / "bare.kicad_pcb", self.work / "routed.kicad_pcb"
+        route.save(board, bare)
+
+        def router(*args, **kwargs):
+            dsn = (self.work / "board.dsn").read_text(encoding="utf-8")
+            self.assertRegex(dsn, r"\(layer In1\.Cu\s+\(type signal\)")
+            self.assertIn("(wire_keepout ", dsn)
+            self.assertIn("(via_keepout ", dsn)
+            self.assertNotIn("Ground Plane", dsn)
+            (self.work / "board.ses").write_text(
+                "(session board\n  (placement\n    (resolution um 10)\n  )\n  (routes)\n)\n",
+                encoding="utf-8",
+            )
+            return 0
+
+        def import_routes(import_board, session):
+            self.assertNotIn("(placement", Path(session).read_text(encoding="utf-8"))
+            self.assertEqual(import_board.GetLayerName(pcbnew.In1_Cu), "In1.Cu")
+            return True
+
+        args = SimpleNamespace(tool=FREEROUTING, passes=1, threads=1, timeout=1)
+        with patch.object(route, "run", side_effect=router), patch.object(
+            pcbnew, "ImportSpecctraSES", side_effect=import_routes
+        ):
+            self.assertEqual(route.freerouting(args, bare, routed, self.work), 0)
+        output = route.load(routed)
+        self.assertEqual(output.GetLayerName(pcbnew.In1_Cu), "Ground Plane")
+        self.assertEqual(output.GetLayerType(pcbnew.In1_Cu), pcbnew.LT_POWER)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,9 @@ usage: python export.py NAME OUT.json BOARD.kicad_pcb [start_name=OTHER.kicad_pc
 Extra boards must hold the same footprints; only their positions are read.
 """
 import json, sys
+from math import cos, radians, sin
 import pcbnew
+from connectors import detect
 
 MM = 1e6
 MARGIN = 0.15  # added around parts that have no courtyard
@@ -19,14 +21,28 @@ def pose(f):
     return {"x": r(p.x), "y": r(p.y), "rot": round(f.GetOrientationDegrees(), 3)}
 
 
-def local(f):
+def through_box(pad, box, center):
+    if pad.GetAttribute() != pcbnew.PAD_ATTRIB_NPTH:
+        return dict(x0=r(box.GetLeft()), y0=r(box.GetTop()), x1=r(box.GetRight()), y1=r(box.GetBottom()))
+    angle = radians(pad.GetOrientationDegrees())
+    # An oblong drill is a line segment swept by a circle.
+    w, h = pad.GetDrillSizeX(), pad.GetDrillSizeY()
+    diameter = min(w, h)
+    dx = (diameter + (w - diameter) * abs(cos(angle)) + (h - diameter) * abs(sin(angle))) / 2
+    dy = (diameter + (w - diameter) * abs(sin(angle)) + (h - diameter) * abs(cos(angle))) / 2
+    return dict(x0=r(center.x - dx), y0=r(center.y - dy), x1=r(center.x + dx), y1=r(center.y + dy))
+
+
+def local(f, clearance):
     """Geometry in the part's own frame. Moves f, so read its pose first."""
     f.SetOrientationDegrees(0)
     f.SetPosition(pcbnew.VECTOR2I(0, 0))
-    pads = []
+    pads, through = [], []
     for p in f.Pads():
         b, c = p.GetBoundingBox(), p.GetPosition()
         pads.append({"num": p.GetNumber(), "net": p.GetNetname(), "x": r(c.x), "y": r(c.y), "w": r(b.GetWidth()), "h": r(b.GetHeight())})
+        if p.HasDrilledHole():
+            through.append(through_box(p, b, c))
     back = f.IsFlipped()
     f.BuildCourtyardCaches()
     cy = f.GetCourtyard(pcbnew.B_CrtYd if back else pcbnew.F_CrtYd)
@@ -38,10 +54,11 @@ def local(f):
         bs = [p.GetBoundingBox() for p in f.Pads()]
         bs += [g.GetBoundingBox() for g in f.GraphicalItems() if g.GetLayer() == fab and isinstance(g, pcbnew.PCB_SHAPE)]
         if not bs:
-            return pads, None
+            return pads, None, through, None
         box = [r(min(b.GetLeft() for b in bs)) - MARGIN, r(min(b.GetTop() for b in bs)) - MARGIN,
                r(max(b.GetRight() for b in bs)) + MARGIN, r(max(b.GetBottom() for b in bs)) + MARGIN]
-    return pads, dict(zip(("x0", "y0", "x1", "y1"), (round(v, 4) for v in box)))
+    body = dict(zip(("x0", "y0", "x1", "y1"), (round(v, 4) for v in box)))
+    return pads, body, through, detect(f, cy, clearance)
 
 
 def outline(b):
@@ -60,12 +77,17 @@ def main(name, out, src, *extra):
     parts, human = [], []
     for f in b.GetFootprints():
         ps = pose(f)
-        pads, body = local(f)
+        pads, body, through, connector = local(f, clearance)
         if body is None:
             continue  # logo or text-only footprint
         human.append(ps)
-        parts.append({"id": f.m_Uuid.AsString(), "ref": f.GetReference(), "value": f.GetValue(),
-                      "side": "B" if f.IsFlipped() else "F", "locked": f.IsLocked(), "body": body, "pads": pads})
+        part = {"id": f.m_Uuid.AsString(), "ref": f.GetReference(), "value": f.GetValue(),
+                "side": "B" if f.IsFlipped() else "F", "locked": f.IsLocked(), "body": body, "pads": pads}
+        if through:
+            part["through"] = through
+        if connector:
+            part["connector"] = connector
+        parts.append(part)
     starts = {"human": human}
     for e in extra:
         k, path = e.split("=", 1)
@@ -73,7 +95,9 @@ def main(name, out, src, *extra):
         by = {f.m_Uuid.AsString(): pose(f) for f in eb.GetFootprints()}
         starts[k] = [by[p["id"]] for p in parts]
     with open(out, "w", encoding="utf-8") as fh:
-        json.dump({"name": name, "outline": edge, "holes": holes, "edgeClearance": clearance, "parts": parts, "starts": starts}, fh, separators=(",", ":"), ensure_ascii=False)
+        json.dump({"name": name, "outline": edge, "holes": holes, "edgeClearance": clearance,
+                   "layers": b.GetCopperLayerCount(), "parts": parts, "starts": starts},
+                  fh, separators=(",", ":"), ensure_ascii=False)
     print(name, len(parts), "parts", len(edge), "outline points")
 
 
