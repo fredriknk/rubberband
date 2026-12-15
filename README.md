@@ -38,6 +38,14 @@ python kicad/render.py routed.svg Human=scores/human-routed.kicad_pcb Best=score
 
 The score is millimeters of track plus 5 per via and 200 per missing connection or scored rule violation. Lower is better. The original board supplies the reference faults. Band length alone is a poor predictor because the tightest layouts often do not route. `render.py` draws an SVG with faint copper pours under the tracks.
 
+Add `--screen` to give every legal layout a quick routing pass and fully route only the best ones, instead of trusting band length.
+
+`scripts/improve.ts` starts from one layout, routes it, nudges the parts around the missing connections and crowded spots, and routes again. It keeps only changes that lower the routed score.
+
+```powershell
+node scripts/improve.ts board.json my.kicad_pcb improved --from scores/NAME.json --rounds 6
+```
+
 ## How it works
 
 1. **Bands (0 to 60 %)**: constant tension between pads, measured as the length of a 45° trace. Pulling off-centre turns the part; notches hold it at 45° steps. Parts start as ghosts and grow solid.

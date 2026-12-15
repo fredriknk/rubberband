@@ -1,6 +1,7 @@
 // Place, autoroute every candidate, and rank by the routed result.
 // node scripts/route-score.ts BOARD.json BOARD.kicad_pcb OUTDIR [--start human] [--tries 8] [--keep 3] [--gaps 0,0.3,0.6]
 //      [--variant NAME:gap=0.3,crossCost=4,halo=0.5 ...]
+//      [--screen]   quickly route every legal layout and keep the best, instead of the shortest bands
 //      [--pin USB,J] [--jobs 5] [--compare name=OTHER.kicad_pcb ...]
 // Needs FREEROUTING=path to freerouting-cli, and KICAD_PYTHON if KiCad is not in the default place.
 import { execFile } from 'node:child_process';
@@ -14,7 +15,7 @@ import { score } from '../src/engine/geometry.ts';
 import { scramble } from './scramble.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 
-interface Job { name: string; board: string; bands?: number; crossings?: number; variant?: string; result?: Routed }
+interface Job { name: string; board: string; bands?: number; crossings?: number; variant?: string; fast?: Routed; result?: Routed }
 type Routed =
   | { failed?: false; score: number; unrouted: number; violations: number; vias: number; track_mm: number; seconds: number }
   | { failed: true; error: string; log?: string };
@@ -22,7 +23,7 @@ type Routed =
 const { values: v, positionals: [json, pcb, out] } = parseArgs({ allowPositionals: true, options: {
   start: { type: 'string', default: 'human' }, tries: { type: 'string', default: '8' }, keep: { type: 'string', default: '3' },
   gaps: { type: 'string', default: '0,0.3,0.6' }, variant: { type: 'string', multiple: true, default: [] }, pin: { type: 'string', default: '' }, jobs: { type: 'string', default: '5' },
-  compare: { type: 'string', multiple: true, default: [] } } });
+  screen: { type: 'boolean', default: false }, compare: { type: 'string', multiple: true, default: [] } } });
 if (!json || !pcb || !out) throw new Error('usage: route-score.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]');
 const workers = Number(v.jobs);
 if (!Number.isSafeInteger(workers) || workers < 1) throw new Error('--jobs must be a positive integer');
@@ -33,6 +34,21 @@ const kicad = (f: string) => fileURLToPath(new URL(`../kicad/${f}`, import.meta.
 const run = (args: string[]) => new Promise<{ ok: boolean; stdout: string; stderr: string }>(done =>
   execFile(python, args, { maxBuffer: 1 << 26 }, (error, stdout, stderr) =>
     done({ ok: !error, stdout, stderr: stderr || error?.message || '' })));
+const parallel = async <T>(items: T[], work: (item: T) => Promise<void>) => {
+  const queue = [...items];
+  await Promise.all(Array.from({ length: Math.min(workers, queue.length) }, async () => {
+    for (let item = queue.shift(); item !== undefined; item = queue.shift()) await work(item);
+  }));
+};
+const route = async (j: Job, fast: boolean): Promise<Routed> => {
+  const r = await run([kicad('route.py'), j.board, resolve(out, `${j.name}-${fast ? 'fast' : 'routed'}.kicad_pcb`), '--tool', freerouting,
+    '--reference', pcb, '--json', ...(fast ? ['--fast', '--timeout', '180'] : [])]);
+  const line = r.stdout.split('\n').reverse().find(l => l.startsWith('{'));
+  const result: Routed | undefined = line ? JSON.parse(line) : undefined;
+  return result && (r.ok || result.failed) ? result
+    : { failed: true, error: [r.stdout, r.stderr].join('\n').trim() || 'missing routing result' };
+};
+const rank = (result: Routed) => result.failed ? Infinity : result.score;
 mkdirSync(out, { recursive: true });
 
 const board: Board = JSON.parse(readFileSync(json, 'utf8'));
@@ -63,6 +79,7 @@ const variants: [string, Partial<SimParams>][] = v.variant.length
       return [name, Object.fromEntries(set)];
     })
   : v.gaps.split(',').map(g => [`gap${g}`, { gap: Number(g) }]);
+const screened: Job[] = [];
 for (const [variant, settings] of variants) {
   const found: { seed: number; poses: Pose[]; length: number; crossings: number; cost: number }[] = [];
   for (let seed = 1; seed <= +v.tries; seed++) {
@@ -72,34 +89,30 @@ for (const [variant, settings] of variants) {
     if (sim.legal) found.push({ seed, poses: sim.poses, length: s.length, crossings: s.crossings, cost: s.length + 1.5 * s.crossings });
   }
   found.sort((a, b) => a.cost - b.cost);
-  for (const f of found.slice(0, +v.keep)) {
+  const candidates: Job[] = [];
+  for (const f of v.screen ? found : found.slice(0, +v.keep)) {
     const name = `${variant}-seed${f.seed}`, poses = join(out, `${name}.json`), placed = resolve(out, `${name}-placed.kicad_pcb`);
     writeFileSync(poses, JSON.stringify({ poses: Object.fromEntries(board.parts.map((p, i) => [p.id, f.poses[i]] as const).filter((_, i) => !pin[i])) }));
     const r = await run([kicad('apply.py'), pcb, poses, placed, '--clear-routing']);
     if (!r.ok) throw new Error(`apply failed for ${name}:\n${r.stdout}\n${r.stderr}`);
-    jobs.push({ name, board: placed, bands: f.length, crossings: f.crossings, variant });
+    candidates.push({ name, board: placed, bands: f.length, crossings: f.crossings, variant });
   }
+  if (v.screen) {
+    // Band length hardly predicts how a dense board routes, so let a quick routing pass pick the finalists.
+    await parallel(candidates, async j => { j.fast = await route(j, true); });
+    candidates.sort((a, b) => rank(a.fast!) - rank(b.fast!));
+    screened.push(...candidates);
+    writeFileSync(join(out, 'screened.json'), JSON.stringify(screened, null, 1));
+  }
+  jobs.push(...candidates.slice(0, +v.keep));
   if (!found.length) console.log(`${variant}: no legal layout, board too full`);
 }
 
-const queue = [...jobs];
 if (new Set(jobs.map(j => j.name.toLowerCase())).size !== jobs.length) {
   throw new Error('layout names must be unique');
 }
-await Promise.all(Array.from({ length: Math.min(workers, jobs.length) }, async () => {
-  for (let j = queue.shift(); j; j = queue.shift()) {
-    const r = await run([kicad('route.py'), j.board, resolve(out, `${j.name}-routed.kicad_pcb`), '--tool', freerouting, '--reference', pcb, '--json']);
-    const line = r.stdout.split('\n').reverse().find(l => l.startsWith('{'));
-    const result: Routed | undefined = line ? JSON.parse(line) : undefined;
-    j.result = result && (r.ok || result.failed) ? result
-      : { failed: true, error: [r.stdout, r.stderr].join('\n').trim() || 'missing routing result' };
-  }
-}));
-const rank = (j: Job) => {
-  const result = j.result!;
-  return result.failed ? Infinity : result.score;
-};
-jobs.sort((a, b) => rank(a) - rank(b));
+await parallel(jobs, async j => { j.result = await route(j, false); });
+jobs.sort((a, b) => rank(a.result!) - rank(b.result!));
 console.log(`\n${board.name}, start ${v.start}\n${'layout'.padEnd(16)}  score  open  viol  vias  track  | bands  cross`);
 for (const j of jobs) {
   const r = j.result!;

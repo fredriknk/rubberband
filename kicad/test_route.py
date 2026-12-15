@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections import Counter
 from pathlib import Path
 import shutil
 import subprocess
@@ -21,6 +22,31 @@ HERE = Path(__file__).resolve().parent
 EXAMPLES = os.environ.get("RUBBERBAND_EXAMPLES")
 FREEROUTING = os.environ.get("FREEROUTING")
 ESP32 = "led_badge/layouts/esp32_minimal/esp32_minimal.kicad_pcb"
+
+
+class FeedbackTests(unittest.TestCase):
+    def test_hot_spots_use_non_zone_end_and_counted_faults(self):
+        def item(description, uuid, x, y):
+            return {"description": description, "uuid": uuid, "pos": {"x": x, "y": y}}
+
+        pad = item("Pad 1 [gnd] of R3 on F.Cu", "pad", 10, 20)
+        zone = item("Zone [gnd] on F.Cu", "zone", 0, 0)
+        track = item("Track [gnd] on F.Cu", "track", 11, 21)
+        other = item("Pad 4 [gnd] of U4 on F.Cu", "other", 12, 22)
+        new = {"type": "clearance", "items": [pad, other]}
+        excused = {"type": "shorting_items", "items": [other, track]}
+        placement_only = {"type": "copper_edge_clearance", "items": [other]}
+        bare = {"violations": [new, placement_only]}
+        routed = {"violations": [new, excused],
+                  "unconnected_items": [{"items": [zone, pad]}, {"items": [track, zone]}]}
+        hot = route.hot_spots(bare, routed, Counter(map(route.fault_key, [new, placement_only])))
+        self.assertEqual(hot, [
+            {"kind": "clearance", "x": 10, "y": 20, "refs": ["R3", "U4"]},
+            {"kind": "clearance", "x": 12, "y": 22, "refs": ["R3", "U4"]},
+            {"kind": "copper_edge_clearance", "x": 12, "y": 22, "refs": ["U4"]},
+            *([{"kind": "unrouted", "x": 10, "y": 20, "refs": ["R3"]}] * 2),
+            *([{"kind": "unrouted", "x": 11, "y": 21, "refs": []}] * 2),
+        ])
 
 
 @unittest.skipUnless(EXAMPLES and FREEROUTING, "set RUBBERBAND_EXAMPLES and FREEROUTING")
@@ -59,6 +85,8 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(scores[0], scores[1])
         self.assertEqual((result["score"], result["unrouted"], result["violations"], result["vias"]),
                          (172.2, 0, 0, 11))
+        self.assertEqual(result["hot"], [])
+        self.assertEqual(len(result["via_positions"]), result["vias"])
         self.assertEqual((self.source.read_bytes(), self.project.read_bytes()), original)
 
         svg = self.work / "routed.svg"
@@ -185,7 +213,9 @@ class RouteTests(unittest.TestCase):
         bare, routed = self.work / "bare.kicad_pcb", self.work / "routed.kicad_pcb"
         route.save(board, bare)
 
-        def router(*args, **kwargs):
+        def router(cmd, *args, **kwargs):
+            self.assertIn("--router.optimizer.enabled=false", cmd)
+            self.assertIn("--router.autorouter.max_passes=1", cmd)
             dsn = (self.work / "board.dsn").read_text(encoding="utf-8")
             self.assertRegex(dsn, r"\(layer In1\.Cu\s+\(type signal\)")
             self.assertIn("(wire_keepout ", dsn)
@@ -202,7 +232,7 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(import_board.GetLayerName(pcbnew.In1_Cu), "In1.Cu")
             return True
 
-        args = SimpleNamespace(tool=FREEROUTING, passes=1, threads=1, timeout=1)
+        args = SimpleNamespace(tool=FREEROUTING, passes=1, threads=1, timeout=1, fast=True)
         with patch.object(route, "run", side_effect=router), patch.object(
             pcbnew, "ImportSpecctraSES", side_effect=import_routes
         ):

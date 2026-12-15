@@ -870,7 +870,8 @@ export class Sim {
     this.poses = this.poses.map((p, i) => this.pinned[i] || this.availableRails(i) ? p :
       { x: +p.x.toFixed(4), y: +p.y.toFixed(4), rot: ((p.rot % 360) + 360) % 360 });
     this.relink();
-    this.legal = this.b.every((_, i) => this.fits(i));
+    // Where the user pinned a part is their choice; a round hole in a rounded corner must not fail every layout.
+    this.legal = this.b.every((_, i) => this.pinned[i] || this.fits(i));
     this.congestionGrid = null;
     this.done = true;
   }

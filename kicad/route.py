@@ -2,7 +2,7 @@
 
 usage: python route.py BOARD.kicad_pcb OUT.kicad_pcb --router freerouting|krt --tool PATH
                        [--reference ORIGINAL.kicad_pcb] [--rules PROJECT.kicad_pro]
-                       [--passes N] [--python PYTHON] [--json] [--keep-work]
+                       [--passes N] [--fast] [--python PYTHON] [--json] [--keep-work]
 
 Run with KiCad's own Python. Every layout is treated the same way: old tracks, vias and zones
 are removed and one ground pour covers the whole board.
@@ -128,19 +128,48 @@ def drc(path, work):
     if code != 0 or not out.exists():
         raise ValueError("KiCad rule check failed: " + (work / "drc.log").read_text(errors="replace")[-400:])
     d = json.loads(out.read_text(encoding="utf-8"))
-    return len(d["unconnected_items"]), Counter(
-        fault_key(v) for v in d["violations"] if v["type"] in COPPER
-    )
+    d["violations"] = [v for v in d["violations"] if v["type"] in COPPER]
+    return len(d["unconnected_items"]), Counter(map(fault_key, d["violations"])), d
+
+
+def part_ref(item):
+    match = PART_REF.search(item["description"])
+    return match[1] if match else ""
 
 
 def fault_key(violation):
     items = []
     for item in violation["items"]:
-        match = PART_REF.search(item["description"])
-        ref = match[1] if match else ""
         # KiCad keeps the same UUID when a pad or board edge moves.
-        items.append((ref, item.get("uuid") or item["description"]))
+        items.append((part_ref(item), item.get("uuid") or item["description"]))
     return violation["type"], tuple(sorted(items))
+
+
+def fault_points(fault, kind):
+    items = fault["items"]
+    refs = sorted({ref for item in items if (ref := part_ref(item))})
+    non_zone_positions = [item["pos"] for item in items
+                          if "pos" in item and not item["description"].startswith("Zone ")]
+    for item in items:
+        pos = item.get("pos")
+        if kind == "unrouted" and item["description"].startswith("Zone ") and non_zone_positions:
+            # A zone has no meaningful endpoint. Its reported anchor is on the outline.
+            pos = non_zone_positions[0]
+        if pos is not None:
+            yield {**pos, "kind": kind, "refs": refs}
+
+
+def hot_spots(bare, routed, counted):
+    hot = [p for fault in routed["unconnected_items"] for p in fault_points(fault, "unrouted")]
+    remaining = counted.copy()
+    # Use routed coordinates for faults present in both reports, then placement-only faults.
+    for report in (routed, bare):
+        for fault in report["violations"]:
+            key = fault_key(fault)
+            if remaining[key]:
+                hot.extend(fault_points(fault, key[0]))
+                remaining[key] -= 1
+    return sorted(hot, key=lambda p: (p["kind"], p["x"], p["y"], p["refs"]))
 
 
 def prepare_router_areas(b):
@@ -181,6 +210,33 @@ def prepare_router_areas(b):
     return changed
 
 
+def guard_cutouts(b):
+    """Keep tracks and vias the full edge clearance away from cutouts; Freerouting only keeps the track spacing there."""
+    settings = b.GetDesignSettings()
+    extra = settings.m_CopperEdgeClearance - settings.m_NetSettings.GetDefaultNetclass().GetClearance() + 20000
+    edge = pcbnew.SHAPE_POLY_SET()
+    if extra <= 0 or not b.GetBoardPolygonOutlines(edge, True):
+        return False
+    guarded = False
+    for hole in (edge.Hole(i, k) for i in range(edge.OutlineCount()) for k in range(edge.HoleCount(i))):
+        area = pcbnew.SHAPE_POLY_SET()
+        area.AddOutline(hole)
+        area.Inflate(int(extra), pcbnew.CORNER_STRATEGY_ROUND_ALL_CORNERS, 5000)
+        for tracks in (True, False):  # one restriction per area, see prepare_router_areas
+            zone = pcbnew.ZONE(b)
+            zone.SetIsRuleArea(True)
+            zone.SetDoNotAllowTracks(tracks)
+            zone.SetDoNotAllowVias(not tracks)
+            zone.SetDoNotAllowPads(False)
+            zone.SetDoNotAllowZoneFills(False)
+            zone.SetDoNotAllowFootprints(False)
+            zone.SetLayerSet(pcbnew.LSET.AllCuMask(b.GetCopperLayerCount()))
+            zone.Outline().Append(area)
+            b.Add(zone)
+        guarded = True
+    return guarded
+
+
 def freerouting(a, src, dst, work):
     dsn, ses = work / "board.dsn", work / "board.ses"
     b = load(src)
@@ -202,11 +258,18 @@ def freerouting(a, src, dst, work):
         if names or changed_types or changed_areas:
             router_board = work / "router.kicad_pcb"
             save(b, router_board)
+    if guard_cutouts(b):
+        router_board = work / "router.kicad_pcb"
+        save(b, router_board)
     if not pcbnew.ExportSpecctraDSN(b, str(dsn)):
         raise ValueError("KiCad could not export the board for Freerouting")
     # KiCad's export leaves out edge, hole and zone rules; Freerouting reads them from the KiCad files.
     design = "+".join(str(x) for x in (dsn, src.with_suffix(".kicad_pro"), router_board) if x.exists())
-    code = run([a.tool, "-de", design, "-do", ses, f"--router.autorouter.max_passes={a.passes}", f"--router.max_threads={a.threads}"], a.timeout, work / "router.log", cwd=work)
+    cmd = [a.tool, "-de", design, "-do", ses, f"--router.autorouter.max_passes={a.passes}",
+           f"--router.max_threads={a.threads}"]
+    if getattr(a, "fast", False):
+        cmd.append("--router.optimizer.enabled=false")
+    code = run(cmd, a.timeout, work / "router.log", cwd=work)
     if code != 0 or not ses.is_file() or ses.stat().st_size == 0:
         return code
     if multilayer:
@@ -244,7 +307,7 @@ def score_layout(a, work):
         excused = drc(ref, work)[1]
         template = load(ref)
     pours = prepare(a.board, bare, rules, template)
-    needed, own = drc(bare, work)
+    needed, own, bare_report = drc(bare, work)
     if same_reference:
         excused = own
     elif not a.reference:
@@ -257,17 +320,21 @@ def score_layout(a, work):
                 "error": "router did not produce a successful result"}
     copy_rules(rules, routed)
     fill(routed)
-    unrouted, after = drc(routed, work)
+    unrouted, after, routed_report = drc(routed, work)
     b = load(routed)
     tracks = list(b.GetTracks())
     vias = [x for x in tracks if x.GetClass() == "PCB_VIA"]
+    counted = (own | after) - excused
     added = Counter()
-    for (kind, _), n in ((own | after) - excused).items():
+    for (kind, _), n in counted.items():
         added[kind] += n
     placement = sum((own - excused).values())
     length = sum(x.GetLength() for x in tracks if x.GetClass() != "PCB_VIA") / 1e6
     result = {"score": round(length + VIA_MM * len(vias) + FAULT_MM * (unrouted + sum(added.values())), 1), "connections": needed, "unrouted": unrouted, "violations": sum(added.values()), "from_placement": placement, "kinds": added, "vias": len(vias),
               "track_mm": round(length, 1),
+              "hot": hot_spots(bare_report, routed_report, counted),
+              "via_positions": sorted(({"x": v.GetPosition().x / 1e6, "y": v.GetPosition().y / 1e6}
+                                       for v in vias), key=lambda p: (p["x"], p["y"])),
               "pours": pours, "seconds": round(seconds, 1), "exit": code}
     a.out.parent.mkdir(parents=True, exist_ok=True)
     copy_rules(rules, a.out)
@@ -282,10 +349,15 @@ def main():
     p.add_argument("--tool", required=True, help="freerouting-cli executable, or the KiCadRoutingTools folder")
     p.add_argument("--python", default="python", help="Python with KiCadRoutingTools' requirements")
     p.add_argument("--reference", type=Path, help="original layout; faults it already has are excused")
-    p.add_argument("--rules", type=Path); p.add_argument("--passes", type=int, default=20)
+    p.add_argument("--rules", type=Path); p.add_argument("--passes", type=int)
+    p.add_argument("--fast", action="store_true", help="screen with at most six passes and no optimizer")
     p.add_argument("--threads", type=int, default=4); p.add_argument("--timeout", type=int, default=600)
     p.add_argument("--json", action="store_true"); p.add_argument("--keep-work", action="store_true")
     a = p.parse_args()
+    if a.fast and a.router != "freerouting":
+        p.error("--fast requires Freerouting")
+    a.passes = min(a.passes if a.passes is not None else 6, 6) if a.fast else (
+        a.passes if a.passes is not None else 20)
     a.tool = str(Path(a.tool).resolve())
     if a.rules is None:
         project = (a.reference or a.board).with_suffix(".kicad_pro")
