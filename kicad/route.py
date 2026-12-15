@@ -2,7 +2,7 @@
 
 usage: python route.py BOARD.kicad_pcb OUT.kicad_pcb --router freerouting|krt --tool PATH
                        [--reference ORIGINAL.kicad_pcb] [--rules PROJECT.kicad_pro]
-                       [--passes N] [--fast] [--python PYTHON] [--json] [--keep-work]
+                       [--passes N] [--fast] [--give-up N] [--python PYTHON] [--json] [--keep-work]
 
 Run with KiCad's own Python. Every layout is treated the same way: old tracks, vias and zones
 are removed and one ground pour covers the whole board.
@@ -29,6 +29,36 @@ def run(cmd, timeout, log, cwd=None, env=None):
                                   timeout=timeout, cwd=cwd, env={**os.environ, "PYTHONUTF8": "1", **(env or {})}).returncode
         except subprocess.TimeoutExpired:
             return "timeout"
+
+
+PASS = re.compile(r"Auto-routing pass #\d+ .*\((\d+) unrouted")
+
+
+def stuck(log, patience):
+    """Whether the last passes brought no fewer missing connections than an earlier one."""
+    counts = [int(n) for n in PASS.findall(log.read_text(encoding="utf-8", errors="replace"))]
+    best = counts.index(min(counts)) if counts else 0
+    return bool(counts) and counts[best] > 0 and len(counts) - 1 - best >= patience
+
+
+def run_until_stuck(cmd, timeout, log, cwd, patience):
+    """Like run, but stop the router once it keeps failing on the same connections."""
+    end = time.monotonic() + timeout
+    with open(log, "w", encoding="utf-8", errors="replace") as fh:
+        process = subprocess.Popen([str(c) for c in cmd], stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=cwd)
+        try:
+            while True:
+                try:
+                    return process.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    if stuck(log, patience):
+                        return "stuck"
+                    if time.monotonic() > end:
+                        return "timeout"
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
 
 
 def prepare(src, dst, rules, template=None):
@@ -274,7 +304,9 @@ def freerouting(a, src, dst, work):
            f"--router.max_threads={a.threads}"]
     if getattr(a, "fast", False):
         cmd.append("--router.optimizer.enabled=false")
-    code = run(cmd, a.timeout, work / "router.log", cwd=work)
+    patience = getattr(a, "give_up", None)
+    code = (run_until_stuck(cmd, a.timeout, work / "router.log", work, patience) if patience
+            else run(cmd, a.timeout, work / "router.log", cwd=work))
     if code != 0 or not ses.is_file() or ses.stat().st_size == 0:
         return code
     if multilayer:
@@ -356,6 +388,8 @@ def main():
     p.add_argument("--reference", type=Path, help="original layout; faults it already has are excused")
     p.add_argument("--rules", type=Path); p.add_argument("--passes", type=int)
     p.add_argument("--fast", action="store_true", help="screen with at most six passes and no optimizer")
+    p.add_argument("--give-up", type=int, metavar="N",
+                   help="fail once N passes in a row bring no fewer missing connections")
     p.add_argument("--threads", type=int, default=4); p.add_argument("--timeout", type=int, default=600)
     p.add_argument("--json", action="store_true"); p.add_argument("--keep-work", action="store_true")
     a = p.parse_args()

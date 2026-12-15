@@ -37,11 +37,11 @@ const kicad = (f: string) => fileURLToPath(new URL(`../kicad/${f}`, import.meta.
 const run = (args: string[]) => new Promise<{ ok: boolean; stdout: string; stderr: string }>(done =>
   execFile(python, args, { maxBuffer: 1 << 26 }, (error, stdout, stderr) =>
     done({ ok: !error, stdout, stderr: stderr || error?.message || '' })));
-// The quick pass uses one core; only the optimizer in a full route gains from more.
+// Only the optimizer at the end of a full route uses several threads, so reserve fewer cores than that.
 const route = async (j: Job, fast: boolean): Promise<Routed> => {
   const threads = fast ? 1 : Math.min(4, workers);
   const r = await pool.run(() => run([kicad('route.py'), j.board, resolve(out, `${j.name}-${fast ? 'fast' : 'routed'}.kicad_pcb`), '--tool', freerouting,
-    '--reference', pcb, '--json', '--threads', String(threads), ...(fast ? ['--fast', '--timeout', '300'] : [])]), threads);
+    '--reference', pcb, '--json', '--threads', String(threads), ...(fast ? ['--fast', '--timeout', '300'] : [])]), fast ? 1 : 2);
   const line = r.stdout.split('\n').reverse().find(l => l.startsWith('{'));
   const result: Routed | undefined = line ? JSON.parse(line) : undefined;
   return result && (r.ok || result.failed) ? result

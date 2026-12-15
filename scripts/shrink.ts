@@ -117,13 +117,15 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
   const squeeze = parent && warm ? warm.result.poses.map((p, i) => pinned[i] ? board.starts.human[i] :
     squeezePoint(p, centreOf(parent.outline), wx, wy)) : null;
 
-  const runs = [minGap, minGap + 0.1, minGap + 0.25].flatMap(gap =>
+  const attemptGap = async (gap: number): Promise<Candidate[]> => (await Promise.all(
     Array.from({ length: tries + (squeeze ? 1 : 0) }, (_, k) => {
       const i = squeeze ? k - 1 : k, start = i === -1 ? squeeze! : fresh, seed = retry * (tries + 1) + i + 2;
       return pool.place({ board, start, seed, settings: { gap }, pinned }).then(p => ({ ...p, gap, seed }));
-    }));
-  const candidates: Candidate[] = (await Promise.all(runs)).filter(p => p.legal);
-  if (!candidates.length) return fail('no legal placement');
+    }))).filter(p => p.legal);
+  // Most sizes the search tries are simply too small. If the tightest spacing never fits, neither wider ones nor a retry will.
+  const candidates = await attemptGap(minGap);
+  if (!candidates.length) return fail('no legal placement', false);
+  candidates.push(...(await Promise.all([minGap + 0.1, minGap + 0.25].map(attemptGap))).flat());
   candidates.sort((a, b) => a.cost - b.cost || a.gap - b.gap || a.seed - b.seed);
 
   let source = pcb;
@@ -135,10 +137,10 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
   const failed: string[] = [];
   const route = async (placed: string, path: string, fast: boolean): Promise<Route | null> => {
     try {
-      // Only the optimizer in a full route gains from more than one core.
-      const cores = fast ? 1 : Math.min(4, jobs);
-      const output = await run('route', [placed, path, '--tool', freerouting!, '--reference', pcb, '--threads', String(cores), '--json',
-        ...(fast ? ['--fast', '--timeout', '300'] : [])], cores);
+      // Only the optimizer at the end of a full route uses several threads, so reserve fewer cores than that.
+      const threads = fast ? 1 : Math.min(4, jobs);
+      const output = await run('route', [placed, path, '--tool', freerouting!, '--reference', pcb, '--threads', String(threads), '--json',
+        ...(fast ? ['--fast', '--timeout', '300'] : goals.unrouted === 0 ? ['--give-up', '6'] : [])], fast ? 1 : 2);
       const line = output.split(/\r?\n/).reverse().find(l => l.startsWith('{'));
       if (!line) throw new Error('router returned no score');
       const route: Route = JSON.parse(line);
@@ -165,7 +167,8 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
     return full ? [{ overall: overallSize(board, candidate.poses), route: full, path, poses: candidate.poses, area }] : [];
   }))).flat().sort((a, b) => a.route.score - b.route.score);
   const best: Layout | null = layouts[0] ?? null, accepted = layouts.find(l => meetsGoals(l.route)) ?? null;
-  report({ ...attempt, pass: !!accepted, best: (accepted ?? best)?.route, problem: failed.join('\n') });
+  const closest = screened.flatMap(s => s.fast ?? []).sort((a, b) => a.score - b.score)[0];
+  report({ ...attempt, pass: !!accepted, best: (accepted ?? best)?.route ?? closest, problem: failed.join('\n') });
   return { result: accepted };
 }
 

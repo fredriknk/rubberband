@@ -25,6 +25,15 @@ ESP32 = "led_badge/layouts/esp32_minimal/esp32_minimal.kicad_pcb"
 
 
 class FeedbackTests(unittest.TestCase):
+    def test_stuck_only_after_passes_without_progress(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "router.log"
+            for counts, expected in (([], False), ([7, 3, 4, 3], False), ([7, 3, 4, 3, 5], True),
+                                     ([9, 8, 7, 6, 5], False), ([4, 0, 0, 0, 0], False)):
+                log.write_text("".join(f"Auto-routing pass #{i} on board 'x' was completed in 1 seconds with score 9 ({n} unrouted and 0 violations).\n"
+                                       for i, n in enumerate(counts, 1)), encoding="utf-8")
+                self.assertEqual(route.stuck(log, 3), expected, counts)
+
     def test_hot_spots_use_non_zone_end_and_counted_faults(self):
         def item(description, uuid, x, y):
             return {"description": description, "uuid": uuid, "pos": {"x": x, "y": y}}
