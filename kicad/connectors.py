@@ -78,4 +78,4 @@ def detect(footprint, courtyard, clearance):
     front = max(front_edge(box, x, y) for box in boxes) / MM
     copper = max(front_edge(pad.GetBoundingBox(), x, y) for pad in pads) / MM
     desired = next((distance for pattern, distance in OVERHANG if re.search(pattern, family, re.I)), 0)
-    return {"facing": {"x": x, "y": y}, "front": front, "overhang": min(desired, front - copper - clearance)}
+    return {"facing": {"x": x, "y": y}, "front": front, "overhang": min(desired, front - copper - clearance - 0.02)}  # 0.02 mm for rounding

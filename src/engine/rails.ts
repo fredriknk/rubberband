@@ -1,5 +1,5 @@
 import { inside, quadInside, segmentsCross } from './geometry.ts';
-import type { Board, Part, Pose, Pt } from './types.ts';
+import type { Board, Box, Part, Pose, Pt } from './types.ts';
 
 export interface EdgeRun {
   a: Pt;
@@ -51,7 +51,12 @@ export function edgeRuns(outline: Pt[]): EdgeRun[] {
 export function connectorRails(runs: EdgeRun[], part: Part, clearance = 1): Rail[] {
   if (!part.connector) return [];
   const { facing, overhang, front } = part.connector;
-  const { x0, y0, x1, y1 } = part.body;
+  const pads = part.pads.length ? {
+    x0: Math.min(...part.pads.map(p => p.x - p.w / 2)), y0: Math.min(...part.pads.map(p => p.y - p.h / 2)),
+    x1: Math.max(...part.pads.map(p => p.x + p.w / 2)), y1: Math.max(...part.pads.map(p => p.y + p.h / 2)),
+  } : part.body;
+  // On an edge too short for the normal corner clearance, the housing may reach into the rounded corners, its pads may not.
+  const fits: [Box, number][] = [[part.body, clearance], [part.body, 0], [pads, 0]];
   const offset = overhang - front;
   const rails: Rail[] = [];
   for (const run of runs) {
@@ -59,11 +64,12 @@ export function connectorRails(runs: EdgeRun[], part: Part, clearance = 1): Rail
     const angle = Math.atan2(facing.y, facing.x) - Math.atan2(outward.y, outward.x);
     const c = Math.cos(angle), s = Math.sin(angle);
     const localTangent = { x: tangent.x * c - tangent.y * s, y: tangent.x * s + tangent.y * c };
-    const lo = dot(localTangent, { x: localTangent.x < 0 ? x1 : x0, y: localTangent.y < 0 ? y1 : y0 });
-    const hi = dot(localTangent, { x: localTangent.x < 0 ? x0 : x1, y: localTangent.y < 0 ? y0 : y1 });
-    const min = clearance - lo, max = length - clearance - hi;
-    // Short chords from rounded corners do not have room for the body and both clearances.
-    if (max + 1e-8 < min) continue;
+    const span = fits.map(([{ x0, y0, x1, y1 }, gap]) => ({
+      min: gap - dot(localTangent, { x: localTangent.x < 0 ? x1 : x0, y: localTangent.y < 0 ? y1 : y0 }),
+      max: length - gap - dot(localTangent, { x: localTangent.x < 0 ? x0 : x1, y: localTangent.y < 0 ? y0 : y1 }),
+    })).find(s => s.max + 1e-8 >= s.min);
+    if (!span) continue; // includes the short chords of rounded corners
+    const { min, max } = span;
     const origin = { x: a.x + offset * outward.x, y: a.y + offset * outward.y };
     rails.push({ ...run, origin, min, max: Math.max(min, max), rot: (angle * 180 / Math.PI + 720) % 360 });
   }

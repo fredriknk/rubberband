@@ -11,6 +11,7 @@ import { parseArgs } from 'node:util';
 import { Sim } from '../src/engine/sim.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import { score } from '../src/engine/geometry.ts';
+import { scramble } from './scramble.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 
 interface Job { name: string; board: string; bands?: number; crossings?: number; variant?: string; result?: Routed }
@@ -36,6 +37,12 @@ mkdirSync(out, { recursive: true });
 
 const board: Board = JSON.parse(readFileSync(json, 'utf8'));
 const prefixes = v.pin.split(',').filter(Boolean), pin = board.parts.map(p => p.locked || prefixes.some(x => p.ref.startsWith(x)));
+if (!board.starts[v.start]) {
+  // Boards exported without a scramble get a repeatable random one, so the original layout gives nothing away.
+  const n = /^scramble(\d+)$/.exec(v.start)?.[1];
+  if (!n) throw new Error(`unknown start "${v.start}": use ${Object.keys(board.starts).join(', ')} or scramble1, scramble2, ...`);
+  board.starts[v.start] = scramble(board, +n);
+}
 const start = board.starts[v.start].map((p, i) => (pin[i] ? board.starts.human[i] : p));
 
 const human = score(board, board.starts.human);

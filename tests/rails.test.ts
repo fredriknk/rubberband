@@ -46,12 +46,20 @@ test('rails merge straight subdivisions and leave a millimetre beyond rounded co
     { x: 2, y: 12 }, { x: 1, y: 11.7 }, { x: 0.3, y: 11 }, { x: 0, y: 10 }, { x: 0, y: 2 },
     { x: 0.3, y: 1 }, { x: 1, y: 0.3 }, { x: 2, y: 0 },
   ];
-  const rails = connectorRails(edgeRuns(rounded), connector);
+  const rails = connectorRails(edgeRuns(rounded), connector).filter(rail => rail.length > 5);
   assert.equal(rails.length, 4);
   const top = rails.find(rail => rail.a.y === 0 && rail.b.y === 0)!;
   assert.equal(top.length, 16);
   assert.equal(railPose(top, -1).x, 4.5);
   assert.equal(railPose(top, 1e3).x, 15.5);
+});
+
+test('on a short edge the housing may reach into the corners, but the pads may not', () => {
+  const square = (w: number) => [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: 40 }, { x: 0, y: 40 }];
+  const part = { ...connector, body: { ...connector.body, x0: -5, x1: 5 }, pads: [{ num: '1', net: 'n', x: 0, y: 0, w: 8, h: 1 }] };
+  const short = (w: number) => connectorRails(edgeRuns(square(w)), part).filter(rail => rail.length === w).length;
+  assert.equal(short(9), 2);
+  assert.equal(short(7.5), 0);
 });
 
 test('connectors that want the same opening are legalized side by side', () => {
@@ -99,7 +107,7 @@ test('pinned connectors retain their pose, and disabled or unavailable rails lea
   assert.ok(ordinary.legal);
   assert.equal(ordinary.railFor(0), undefined);
   assert.deepEqual(ordinary.poses, withoutMetadata.poses);
-  const wide = { ...connector, body: { ...connector.body, x0: -15, x1: 15 } };
+  const wide = { ...connector, body: { ...connector.body, x0: -15, x1: 15 }, pads: connector.pads.map(p => ({ ...p, w: 30 })) };
   const unrailed = new Sim(fixture([wide], start), start);
   assert.deepEqual(unrailed.unrailed, [0]);
   assert.equal(unrailed.railFor(0), undefined);
