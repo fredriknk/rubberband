@@ -1,5 +1,6 @@
 // Place, autoroute every candidate, and rank by the routed result.
 // node scripts/route-score.ts BOARD.json BOARD.kicad_pcb OUTDIR [--start human] [--tries 8] [--keep 3] [--gaps 0,0.3,0.6]
+//      [--variant NAME:gap=0.3,crossCost=4,halo=0.5 ...]
 //      [--pin USB,J] [--jobs 5] [--compare name=OTHER.kicad_pcb ...]
 // Needs FREEROUTING=path to freerouting-cli, and KICAD_PYTHON if KiCad is not in the default place.
 import { execFile } from 'node:child_process';
@@ -8,17 +9,18 @@ import { fileURLToPath } from 'node:url';
 import { join, parse, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Sim } from '../src/engine/sim.ts';
+import type { SimParams } from '../src/engine/sim.ts';
 import { score } from '../src/engine/geometry.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 
-interface Job { name: string; board: string; bands?: number; crossings?: number; gap?: number; result?: Routed }
+interface Job { name: string; board: string; bands?: number; crossings?: number; variant?: string; result?: Routed }
 type Routed =
   | { failed?: false; score: number; unrouted: number; violations: number; vias: number; track_mm: number; seconds: number }
   | { failed: true; error: string; log?: string };
 
 const { values: v, positionals: [json, pcb, out] } = parseArgs({ allowPositionals: true, options: {
   start: { type: 'string', default: 'human' }, tries: { type: 'string', default: '8' }, keep: { type: 'string', default: '3' },
-  gaps: { type: 'string', default: '0,0.3,0.6' }, pin: { type: 'string', default: '' }, jobs: { type: 'string', default: '5' },
+  gaps: { type: 'string', default: '0,0.3,0.6' }, variant: { type: 'string', multiple: true, default: [] }, pin: { type: 'string', default: '' }, jobs: { type: 'string', default: '5' },
   compare: { type: 'string', multiple: true, default: [] } } });
 if (!json || !pcb || !out) throw new Error('usage: route-score.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]');
 const workers = Number(v.jobs);
@@ -46,23 +48,31 @@ for (const comparison of v.compare) {
   }
   jobs.push({ name, board: resolve(comparison.slice(divider + 1)) });
 }
-for (const gap of v.gaps.split(',').map(Number)) {
+// Each variant is a named set of engine settings, so strategies can be compared by how they route.
+const variants: [string, Partial<SimParams>][] = v.variant.length
+  ? v.variant.map(s => {
+      const [name, list = ''] = s.split(':'), set = list.split(',').filter(Boolean).map(x => [x.split('=')[0], Number(x.split('=')[1])] as const);
+      for (const [k, n] of set) if (!(k in new Sim(board, start).params) || !Number.isFinite(n)) throw new Error(`--variant ${s}: unknown setting or bad number "${k}"`);
+      return [name, Object.fromEntries(set)];
+    })
+  : v.gaps.split(',').map(g => [`gap${g}`, { gap: Number(g) }]);
+for (const [variant, settings] of variants) {
   const found: { seed: number; poses: Pose[]; length: number; crossings: number; cost: number }[] = [];
   for (let seed = 1; seed <= +v.tries; seed++) {
-    const sim = new Sim(board, start, seed); sim.params.gap = gap; sim.pinned = pin.slice(); sim.restart(start, seed);
+    const sim = new Sim(board, start, seed); Object.assign(sim.params, { layers: board.layers ?? 2 }, settings); sim.pinned = pin.slice(); sim.restart(start, seed);
     while (!sim.done) sim.step(100);
     const s = score(board, sim.poses);
     if (sim.legal) found.push({ seed, poses: sim.poses, length: s.length, crossings: s.crossings, cost: s.length + 1.5 * s.crossings });
   }
   found.sort((a, b) => a.cost - b.cost);
   for (const f of found.slice(0, +v.keep)) {
-    const name = `gap${gap}-seed${f.seed}`, poses = join(out, `${name}.json`), placed = resolve(out, `${name}-placed.kicad_pcb`);
+    const name = `${variant}-seed${f.seed}`, poses = join(out, `${name}.json`), placed = resolve(out, `${name}-placed.kicad_pcb`);
     writeFileSync(poses, JSON.stringify({ poses: Object.fromEntries(board.parts.map((p, i) => [p.id, f.poses[i]] as const).filter((_, i) => !pin[i])) }));
     const r = await run([kicad('apply.py'), pcb, poses, placed, '--clear-routing']);
     if (!r.ok) throw new Error(`apply failed for ${name}:\n${r.stdout}\n${r.stderr}`);
-    jobs.push({ name, board: placed, bands: f.length, crossings: f.crossings, gap });
+    jobs.push({ name, board: placed, bands: f.length, crossings: f.crossings, variant });
   }
-  if (!found.length) console.log(`gap ${gap}: no legal layout, board too full`);
+  if (!found.length) console.log(`${variant}: no legal layout, board too full`);
 }
 
 const queue = [...jobs];
@@ -93,7 +103,12 @@ for (const j of jobs) {
   console.log(`${j.name.padEnd(16)} ${r.score.toFixed(1).padStart(6)} ${String(r.unrouted).padStart(5)} ${String(r.violations).padStart(5)} ${String(r.vias).padStart(5)} ${r.track_mm.toFixed(1).padStart(6)}  | ${(j.bands?.toFixed(0) ?? '-').padStart(5)} ${String(j.crossings ?? '-').padStart(6)}`);
 }
 writeFileSync(join(out, 'results.json'), JSON.stringify(jobs, null, 1));
-const best = jobs.find(j => j.gap !== undefined && !j.result!.failed);
+console.log(`\n${'strategy'.padEnd(16)}   best  median  clean`);
+for (const [variant] of variants) {
+  const s = jobs.filter(j => j.variant === variant).map(j => j.result!), n = s.map(x => x.failed ? Infinity : x.score).sort((a, b) => a - b);
+  if (n.length) console.log(`${variant.padEnd(16)} ${n[0].toFixed(0).padStart(6)} ${n[n.length >> 1].toFixed(0).padStart(7)}  ${s.filter(x => !x.failed && !x.unrouted && !x.violations).length}/${n.length}`);
+}
+const best = jobs.find(j => j.variant !== undefined && !j.result!.failed);
 if (best) {
   const routed = parse(resolve(out, `${best.name}-routed.kicad_pcb`));
   for (const extension of ['.kicad_pcb', '.kicad_pro', '.kicad_dru']) {
