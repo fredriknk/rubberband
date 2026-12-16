@@ -144,6 +144,6 @@ test('adds weighted track and via cost to the plain routed score', () => {
 });
 
 test('ground names match the KiCad side', () => {
-  for (const net of ['GND', 'AGND', 'GNDA', 'GND1', '/power/GNDREF', 'VSSA', 'Earth', 'GROUND']) assert.ok(isGround(net), net);
-  for (const net of ['GNDSWITCH_EN', 'PGND_SENSE', '/GND/LED', 'VDD', '']) assert.ok(!isGround(net), net);
+  for (const net of ['GND', 'AGND', 'GNDA', 'GND1', '/power/GNDREF', 'VSSA', 'Earth', 'GROUND', 'model-power-GND']) assert.ok(isGround(net), net);
+  for (const net of ['GNDSWITCH_EN', 'PGND_SENSE', '/GND/LED', 'd_gnd-anode', 'VDD', '']) assert.ok(!isGround(net), net);
 });

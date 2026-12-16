@@ -1,13 +1,13 @@
-"""Ground domains are identified by the leaf of a KiCad net name."""
+"""Ground domains are identified by the last part of a net name, as in model-power-GND."""
 import re
 from collections import Counter
 
 
-GROUND = re.compile(r"(?:[ADP]?GND(?:\d+|[ADP]|REF)?|[ADP]?VSS(?:[ADP]|\d+)?|EARTH|GROUND)", re.I)
+GROUND = re.compile(r"(?:.*[-/.])?(?:[ADP]?GND(?:\d+|[ADP]|REF)?|[ADP]?VSS(?:[ADP]|\d+)?|EARTH|GROUND)", re.I)
 
 
 def is_ground(name):
-    return GROUND.fullmatch(str(name).rsplit("/", 1)[-1]) is not None
+    return GROUND.fullmatch(str(name)) is not None
 
 
 def ground_nets(board, override=()):
