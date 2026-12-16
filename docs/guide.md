@@ -108,7 +108,7 @@ node scripts/improve.ts board.json my.kicad_pcb improved --from scores/even-seed
 
 ## Make the board smaller
 
-`shrink.ts` looks for the smallest outline that still meets your goals. It removes strips from the middle of the board, so corners, cutouts and mounting holes keep their shape.
+`shrink.ts` looks for a smaller outline that can be placed and routed within your constraints. It removes strips from the middle of the board, so corners, cutouts and pinned footprints keep their shape. Every accepted board must have zero unrouted connections and zero hard faults.
 
 ```powershell
 node scripts/shrink.ts board.json my.kicad_pcb smaller --goal unrouted=0,violations=0,vias=30
@@ -116,14 +116,20 @@ node scripts/shrink.ts board.json my.kicad_pcb smaller --goal unrouted=0,violati
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--goal` | `unrouted=0,violations=0` | Limits a layout must meet. `vias` and `track_mm` also work |
-| `--min-size WxH` | none | Never go below this size |
-| `--axis x`, `y` or `both` | `both` | Which way to shrink |
-| `--step MM` | 0.5 | Finest size change to try |
+| `--goal` | `unrouted=0,violations=0` | Limits for new KiCad violations, vias and track length. Use `track` for length in mm |
+| `--min-size WxH` | none | Minimum outline width and height in mm |
+| `--axis x\|y\|both\|fixed-aspect` | `both` | `fixed-aspect` reduces width and height by the same fraction, to KiCad's nearest nanometre |
+| `--edges left,top` | `right,bottom` | Only listed edges may move. If both edges on an axis may move, they share the reduction |
+| `--step MM` | 0.5 | Size grid in mm. With fixed aspect, it applies to the longer dimension |
 | `--min-gap MM` | 0.2 | Smallest gap between parts to try |
+| `--min-connector-gap MM` | 0 | Minimum body-to-body space for connectors on the same straight edge and board side |
+| `--move-mounting-holes` | off | Allow detected mounting-hole footprints to move during placement |
 | `--tries N`, `--keep N` | 8, 2 | Placements, and full routes, per size |
+| `--repeat N` | 0 | Run N independent seeds at the winning size and up to two neighboring sizes |
 
-Every attempt is placed, routed and checked from scratch. A small board takes minutes and a dense one longer. The search can miss a smaller board.
+Parts beside a stationary edge keep their offset from that edge when pinned. With `--edges left,top`, for example, the right and bottom edges stay at their exact coordinates. The [constraints guide](constraints.md#resizing) describes how rule areas follow the new outline.
+
+The search prints the closest rejected size and what blocked it when the checks identify a rule, a part or a routing hot spot. `shrink.json` records the attempts and the winner's resized reference and constraints alongside the routed board in `best/`. The search can miss a smaller board. Repeat measurements start from an independent randomized layout per seed and use one placement per gap. The report includes the pass count and the range of track lengths, via counts and scores across successful runs.
 
 To forget the original outline, swap it for a plain rectangle first. Start larger than you expect to end up, and try a few shapes:
 

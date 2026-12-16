@@ -9,7 +9,7 @@ import { formatProblems } from './board.ts';
 import type { Placement, PlaceJob } from './pool.ts';
 
 /** Places from scratch, or with `refine` anneals the start. Cost includes the soft constraints. */
-export function place({ board, start, seed, settings, pinned, refine }: PlaceJob, compiled?: CompiledConstraints): Placement {
+export function place({ board, start, seed, settings, pinned, refine, compiled: rules }: PlaceJob, compiled = rules): Placement {
   if (!compiled) {
     // Parts pinned somewhere else (stamped copies, for example) are not at the pose the compiler checks.
     const home = (i: number) => (['x', 'y', 'rot'] as const).every(k => start[i][k] === board.starts.human[i][k]);

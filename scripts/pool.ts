@@ -6,8 +6,9 @@ import { DEFAULT_PARAMS } from '../src/engine/sim.ts';
 import type { RefineOptions, SimParams } from '../src/engine/sim.ts';
 import type { Diagnosis } from '../src/engine/diagnosis.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
+import type { CompiledConstraints } from '../src/engine/constraints.ts';
 
-export interface PlaceJob { board: Board; start: Pose[]; seed: number; settings: Partial<SimParams>; pinned: boolean[]; refine?: Omit<RefineOptions, 'seed' | 'routingMargins'> }
+export interface PlaceJob { board: Board; start: Pose[]; seed: number; settings: Partial<SimParams>; pinned: boolean[]; compiled?: CompiledConstraints; refine?: Omit<RefineOptions, 'seed' | 'routingMargins'> }
 export interface Placement { diagnosis?: Diagnosis; poses: Pose[]; legal: boolean; length: number; crossings: number; cost: number }
 
 export function simSettings(list: string): Partial<SimParams> {

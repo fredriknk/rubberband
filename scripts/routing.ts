@@ -156,7 +156,9 @@ export function constraintsFile(source: string, flags: Pick<Flags, 'reference' |
   return existsSync(beside) ? beside : undefined;
 }
 
-export function createRouting(out: string, source: string, flags: Flags, defaults: { zones?: string; rough?: string | null; record?: boolean; run?: typeof runScript } = {}) {
+export function createRouting(out: string, source: string, flags: Flags, defaults: {
+  zones?: string; rough?: string | null; record?: boolean; run?: typeof runScript; placementReference?: string;
+} = {}) {
   const tool = process.env.FREEROUTING;
   if (!tool) throw new Error('set FREEROUTING to the freerouting-cli executable');
   const reference = resolve(flags.reference ?? source);
@@ -168,7 +170,9 @@ export function createRouting(out: string, source: string, flags: Flags, default
   if (flags.fanout && !['on', 'off', 'both'].includes(flags.fanout)) throw new Error('--fanout must be on, off or both');
   const passes = positive(flags.passes, 'passes'), threads = positive(flags.threads, 'threads');
   const timeout = positive(flags.timeout, 'timeout'), fastTimeout = positive(flags['fast-timeout'], 'fast-timeout');
-  const inputs = [...boardInputs(reference), ...(rules ? [rules, ...[sidecar(rules, '.kicad_dru')].filter(existsSync)] : []), ...(constraints ? [constraints] : [])];
+  const placementReference = defaults.placementReference;
+  const inputs = [...boardInputs(reference), ...(placementReference ? boardInputs(placementReference) : []),
+    ...(rules ? [rules, ...[sidecar(rules, '.kicad_dru')].filter(existsSync)] : []), ...(constraints ? [constraints] : [])];
   const hashes = [...new Set(inputs)].map(file => ({ role: file === reference ? 'reference' : file === constraints ? 'constraints' : 'rule', file, sha256: hash(file) }));
   const tools = defaults.record || flags.cache ? toolVersions(tool, defaults.rough) : undefined;
   const scripts = defaults.record || flags.cache ? Object.fromEntries(readdirSync(dirname(kicad('route.py'))).filter(f => f.endsWith('.py')).sort().map(f => [f, hash(kicad(f))])) : undefined;
@@ -209,13 +213,16 @@ export function createRouting(out: string, source: string, flags: Flags, default
     for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru', '.drc.json']) protectInput(sidecar(target, ext), [...supplied, ...inputs]);
     const key = cache && cacheKey([...supplied.map(f => ({ role: f === board ? 'placed' : f.slice(f.lastIndexOf('.')),
       sha256: f === board && mode.placed ? placedHash(f, [...supplied.slice(1), ...inputs]) : hash(f) })),
-      ...hashes.map(({ role, sha256 }) => ({ role, sha256 }))], { ...p, sameReference: resolve(board) === reference }, tools, scripts);
+      ...hashes.map(({ role, sha256 }) => ({ role, sha256 }))], {
+      ...p, sameReference: resolve(board) === reference, ...(placementReference && { placementReference: true }),
+    }, tools, scripts);
     const entry = cache && key ? join(cache, key) : undefined;
     if (entry && existsSync(entry)) {
       copyArtifacts(join(entry, 'board.kicad_pcb'), target);
       return { ...readJson<RouteScore>(join(entry, 'result.json')), cached: true };
     }
     const args = [board, target, '--tool', tool!, '--reference', reference, '--json', '--reference-cache', referenceCache,
+      ...(placementReference ? ['--placement-reference', placementReference] : []),
       '--threads', String(p.threads), '--timeout', String(p.timeout), '--fanout', p.fanout, '--passes', String(p.passes), '--preflight', p.preflight,
       ...(p.zones ? ['--zones', p.zones] : []), ...p.ground.flatMap(net => ['--ground-net', net]),
       ...(rules ? ['--rules', rules] : []), ...(constraints ? ['--constraints', constraints] : []),

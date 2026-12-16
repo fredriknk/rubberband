@@ -52,6 +52,14 @@ A layout that breaks one of these is never accepted as finished.
 
 Run `python kicad/constraints.py PLACED.kicad_pcb --reference ORIGINAL.kicad_pcb --json` with KiCad's Python to check a placement. The checker reads the original board's constraints file by default and accepts `--constraints FILE`. It checks isolation between pads of different footprints on shared copper layers. The generated KiCad design rules check the remaining copper clearances, using the greatest matching isolation distance.
 
+### Resizing
+
+For shrink results, use the winner's `reference` and `constraints` paths in `shrink.json` with `--reference` and `--constraints`. These point to the resized board before parts were placed and its resized rules. The original board still supplies the design pours for `--zones rebuild`.
+
+Regions, enclosure keepouts and board-level KiCad rule areas keep the same fractional position and size within the outline's bounding rectangle. Each axis is scaled between its old and new bounds. Footprint-owned areas follow their owners rigidly. Copper graphics and text stay at their artwork coordinates. Explicit keepout exceptions stay in force. Exceptions inferred from overlaps in KiCad rule areas are measured against the resized reference.
+
+Locked footprints, parts in `fixed`, command-line pins and detected mounting-hole footprints move rigidly with their side of the outline. An anchored locked group shares a single translation. A rigid feature that straddles the board's midpoint stays put along that axis. Use `roles: { "H1": "none" }` in the constraints file for an individual mounting-hole override, or `--move-mounting-holes` to allow all otherwise unpinned mounting-hole footprints to move. Cutouts remain rigid.
+
 The checker reports `antenna` findings for parts, tracks, vias or filled pours in either strip. A finding is soft when that kind of item already occupied the corresponding reference strip. Applying a placement creates a marked no-copper rule area only for strips with neither parts nor copper in the reference.
 
 ## Soft wishes

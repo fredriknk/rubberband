@@ -148,6 +148,17 @@ class ZonesTests(unittest.TestCase):
         report, hard = compare_zones("preserve", expected, expected, inventory(board), {})
         self.assertEqual((hard, len(report["unfilled"])), (0, 2))
 
+    def test_rebuild_counts_a_filled_local_pour_cut_off_by_the_new_outline(self):
+        reference = board_with_pads(("GND", 25, 8, True))
+        add_zone(reference, "GND", "local", [pcbnew.F_Cu], 0, (22, 2, 29, 14))
+        pcbnew.ZONE_FILLER(reference).Fill(reference.Zones())
+        candidate = board_with_pads(("GND", 15, 8, True), end=20)
+        lineage = {}
+        self.assertEqual(prepare_zones(candidate, "rebuild", reference, (), lineage), 0)
+        report, hard = compare_zones("rebuild", inventory(reference), inventory(candidate), inventory(candidate), lineage)
+        self.assertEqual(hard, 1)
+        self.assertTrue(report["missing"][0]["fault"])
+
     def test_preflight_reject_report_and_reference_cache(self):
         board = board_with_pads(("GND", 5, 5, False), ("signal", 10, 5, False), ("signal", 20, 5, False))
         clean, short, out = (self.work / f"{name}.kicad_pcb" for name in ("clean", "short", "out"))
@@ -193,6 +204,20 @@ class ZonesTests(unittest.TestCase):
         self.assertTrue(result["rejected"])
         self.assertEqual({r["rule"] for r in result["preflight"]["constraints"]}, {"fixed", "isolation"})
         self.assertEqual(result["preflight"]["kinds"], {"clearance": 1})
+
+    def test_routing_checks_fixed_parts_against_the_resized_reference(self):
+        from resize import resize_file
+
+        source, resized = self.work / "source.kicad_pcb", self.work / "resized.kicad_pcb"
+        route.save(board_with_pads(("GND", 25, 8, True)), source)
+        source.with_suffix(".rubberband.json").write_text('{"fixed":["U1"]}', encoding="utf-8")
+        resize_file(source, resized, 3, 1)
+        done = self.script(resized, "--preflight-only", "--reference", source, "--placement-reference", resized)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["constraints"], [])
+        done = self.script(resized, "--preflight-only", "--reference", source)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual([r["rule"] for r in json.loads(done.stdout)["constraints"]], ["fixed"])
 
     @unittest.skipUnless(os.environ.get("FREEROUTING"), "set FREEROUTING")
     def test_freerouting_preserves_overlapping_ground_and_power_zones_and_routes_outside_local_pour(self):
