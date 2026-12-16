@@ -234,7 +234,7 @@ async function main() {
       const applied = await run([kicad('apply.py'), reference, poseFile, placed, '--clear-routing']);
       if (!applied.ok) return { failed: true, error: [applied.stdout, applied.stderr].join('\n').trim() };
     }
-    const timeout = Math.max(1, Math.min(240, Math.floor((deadline - Date.now()) / 1000) - 5));
+    const timeout = Math.max(1, Math.min(mode === 'fast' ? 300 : 600, Math.floor((deadline - Date.now()) / 1000) - 5));
     const result = await run([kicad('route.py'), placed, file(candidate.id, `-${mode}.kicad_pcb`),
       '--tool', freerouting, '--reference', reference, '--timeout', String(timeout), '--json', '--threads', mode === 'fast' ? '1' : '4',
       ...(mode === 'fast' ? ['--fast'] : [])], routeLimit(timeout));
