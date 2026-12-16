@@ -1,15 +1,16 @@
 """Remove bands from a KiCad board's Edge.Cuts. Run with KiCad's Python."""
 
 import argparse
+import json
 import math
 from pathlib import Path
 import shutil
 
 import pcbnew
 
-from areas import owned_areas
-from constraints import find, load
-from export import local
+from areas import classify_areas, restricts_parts
+from constraints import find, load, select
+from export import local, owned_box, pose
 
 
 MM = 1_000_000
@@ -162,18 +163,12 @@ def shape_path(shape, rings):
     raise ValueError("could not associate an Edge.Cuts graphic with its contour")
 
 
-def footprint_geometry(board, footprint, prefixes, constraints=None, move_mounting_holes=False):
-    from antenna import spatial_role
-
-    ref = footprint.GetReference()
-    mounting = not move_mounting_holes and spatial_role(footprint, constraints or {}) == "mounting-hole"
-    if not (footprint.IsLocked() or any(ref.startswith(p) for p in prefixes)
-            or mounting):
-        return None
+def footprint_geometry(board, footprint, areas):
     clearance = board.GetDesignSettings().m_CopperEdgeClearance / MM
     pads, body, through, _ = local(pcbnew.FOOTPRINT(footprint), clearance)
-    x, y = point(footprint.GetPosition())
-    angle = math.radians(round(footprint.GetOrientationDegrees(), 3))
+    at = pose(footprint)
+    x, y = round(at["x"] * MM), round(at["y"] * MM)
+    angle = math.radians(at["rot"])
     c, s = math.cos(angle), math.sin(angle)
 
     def quad(box):
@@ -185,39 +180,120 @@ def footprint_geometry(board, footprint, prefixes, constraints=None, move_mounti
                       y0=p["y"] - p["h"] / 2, y1=p["y"] + p["h"] / 2) for p in pads]
     polygons = [(quad(box), False) for box in ([body] if body else []) + pad_boxes]
     polygons.extend((quad(box), True) for box in through)
+    polygons.extend((quad(owned_box(footprint, zone)), True) for zone in areas if restricts_parts(zone))
     return polygons or [([(x, y)], False)]
 
 
-def resize(board, dx, dy, prefixes=(), constraints=None, move_mounting_holes=False):
+def squeeze_area(zone, follow):
+    original = pcbnew.SHAPE_POLY_SET(zone.Outline())
+    shape = zone.Outline()
+    shape.RemoveAllContours()
+    for i in range(original.OutlineCount()):
+        rings = [contour(original.COutline(i)), *(contour(original.CHole(i, h)) for h in range(original.HoleCount(i)))]
+        moved = iter(follow([p for ring in rings for p in ring]))
+        shape.NewOutline()
+        for n, ring in enumerate(rings):
+            points = [next(moved) for _ in ring]
+            # A hole that the strip swallows is gone.
+            if n and any(new[old.index(min(old))] >= new[old.index(max(old))]
+                         for old, new in zip(zip(*ring), zip(*points))):
+                continue
+            hole = shape.NewHole(i) if n else -1
+            for p in points:
+                shape.Append(*p, i, hole)
+
+
+def squeeze_constraints(data, follow):
+    def box(rule):
+        points = [(rule["x0"], rule["y0"]), (rule["x1"], rule["y1"]), *((p["x"], p["y"]) for p in rule.get("points", ()))]
+        (a, b, *rest) = [(x / MM, y / MM) for x, y in follow([(round(x * MM), round(y * MM)) for x, y in points])]
+        result = {**rule, "x0": a[0], "y0": a[1], "x1": b[0], "y1": b[1]}
+        if "points" in rule:
+            result["points"] = [dict(x=x, y=y) for x, y in rest]
+        return result
+
+    result = dict(data)
+    if "regions" in data:
+        result["regions"] = {ref: box(rule) for ref, rule in data["regions"].items()}
+    if "keepouts" in data:
+        result["keepouts"] = [box(rule) for rule in data["keepouts"]]
+    return result
+
+
+def resize(board, dx, dy, prefixes=(), constraints=None, move_mounting_holes=False,
+           movable=("right", "bottom"), fixed_refs=()):
+    from antenna import spatial_role
+
+    data = constraints or {}
     if dx == dy == 0:
-        return
+        return data
     rings = contours(board)
     outer = rings[0]
     # export.py rounds the coordinates to 0.0001 mm.
     centre = [(round(min(a) / 100) + round(max(a) / 100)) * 50 for a in zip(*outer)]
 
+    def split(d, near, far):
+        if d and near not in movable and far not in movable:
+            raise ValueError("no movable edge on a requested axis")
+        first = (d // 2 if far in movable else d) if near in movable else 0
+        return first, d - first
+
+    moves_by_axis = [split(dx, "left", "right"), split(dy, "top", "bottom")]
+
     def shift(p):
-        return tuple(-d if x > c + 50 else 0 for x, c, d in zip(p, centre, (dx, dy)))
+        return tuple(-hi if x > c + 50 else lo for x, c, (lo, hi) in zip(p, centre, moves_by_axis))
 
     def rigid(poly):
-        return shift(tuple(map(min, zip(*poly))))
+        return tuple(-hi if min(values) > c + 50 else lo if max(values) <= c + 50 else 0
+                     for values, c, (lo, hi) in zip(zip(*poly), centre, moves_by_axis))
+
+    def follow(points):
+        # An area across the middle and narrower than the strip stays whole, like a cutout there.
+        stays = [lo <= c + 50 < hi and hi - lo <= d
+                 for (lo, hi), c, d in zip(((min(a), max(a)) for a in zip(*points)), centre, (dx, dy))]
+        return [tuple(v if stay else v + move for v, move, stay in zip(p, shift(p), stays)) for p in points]
 
     outline = [add(p, shift(p)) for p in outer]
     validate_outline(outer, outline)
     hole_moves = [rigid(ring) for ring in rings[1:]]
     features = [([(ring, False)], move, None) for ring, move in zip(rings[1:], hole_moves)]
     footprints = list(board.GetFootprints())
+    refs = {f.GetReference() for f in footprints}
+    fixed_refs = set(fixed_refs) | set(select(data.get("fixed", []), refs))
+    if missing := fixed_refs.difference(refs):
+        raise ValueError("fixed parts missing from the board: " + ", ".join(sorted(missing)))
+    groups = []
+    for patterns in data.get("lockedGroups", []):
+        members = set(select(patterns, refs))
+        groups.append([f for f in footprints if f.GetReference() in members])
+    grouped = {f.m_Uuid.AsString() for group in groups for f in group}
     shapes = [(board, shape) for shape in board.GetDrawings() if shape.GetLayer() == EDGE]
-    moves = {}
+    owned, unowned, _ = classify_areas(board, data)
+    areas = {}
+    for owner, zone in owned:
+        areas.setdefault(owner.m_Uuid.AsString(), []).append(zone)
+    fixed = set()
     for f in footprints:
+        ref = f.GetReference()
+        key = f.m_Uuid.AsString()
         shapes.extend((f, shape) for shape in f.GraphicalItems() if shape.GetLayer() == EDGE)
-        geom = footprint_geometry(board, f, prefixes, constraints, move_mounting_holes)
-        if geom is not None:
-            move = rigid([p for poly, _ in geom for p in poly])
+        if (f.IsLocked() or ref in fixed_refs or any(ref.startswith(p) for p in prefixes)
+                or not move_mounting_holes and spatial_role(f, data) == "mounting-hole"):
+            fixed.add(key)
+            if key not in grouped:
+                groups.append([f])
+    moves = {}
+    for group in groups:
+        if not group:
+            continue
+        geometry = [(f, footprint_geometry(board, f, areas.get(f.m_Uuid.AsString(), ()))) for f in group]
+        move = rigid([p for _, geom in geometry for poly, _ in geom for p in poly])
+        held = any(f.m_Uuid.AsString() in fixed for f in group)
+        for f, geom in geometry:
             moves[f.m_Uuid.AsString()] = move
-            features.append((geom, move, f.IsFlipped()))
+            if held:
+                features.append((geom, move, f.IsFlipped()))
     validate_features(features, outer, outline)
-    areas = [(f.m_Uuid.AsString(), z) for f, z in owned_areas(board, constraints)]
 
     plans = []
     for parent, shape in shapes:
@@ -230,9 +306,11 @@ def resize(board, dx, dy, prefixes=(), constraints=None, move_mounting_holes=Fal
         move = moves.get(f.m_Uuid.AsString())
         if move:
             f.Move(vector(move))
-    for key, zone in areas:
-        if move := moves.get(key):
+    for f, zone in owned:
+        if move := moves.get(f.m_Uuid.AsString()):
             zone.Move(vector(move))
+    for zone in unowned:
+        squeeze_area(zone, follow)
     for parent, shape, path, offsets in plans:
         parent_move = moves.get(parent.m_Uuid.AsString(), (0, 0)) if parent is not board else (0, 0)
         if len(set(offsets)) == 1:
@@ -256,12 +334,21 @@ def resize(board, dx, dy, prefixes=(), constraints=None, move_mounting_holes=Fal
                 line.SetStartEnd(vector(a), vector(b))
                 parent.Add(line)
     contours(board)  # KiCad must also recognize the transformed outline.
+    result = squeeze_constraints(data, follow)
+    if owned or unowned:
+        result["keepoutOwners"] = {**data.get("keepoutOwners", {}),
+                                   **{z.m_Uuid.AsString(): f.GetReference() for f, z in owned},
+                                   **{z.m_Uuid.AsString(): None for z in unowned}}
+    return result
 
 
-def resize_file(source, out, dx, dy, prefixes=(), constraint_path=None, move_mounting_holes=False):
+def resize_file(source, out, dx, dy, prefixes=(), constraint_path=None, move_mounting_holes=False,
+                movable=("right", "bottom"), fixed_refs=()):
+    path = constraint_path or find(source)
     pairs = [(source.with_suffix(ext), out.with_suffix(ext)) for ext in (".kicad_pro", ".kicad_dru")]
-    inputs = [source, *(a for a, _ in pairs)]
-    for target in [out, *(b for _, b in pairs)]:
+    sidecar = out.with_suffix(".rubberband.json")
+    inputs = [source, *(a for a, _ in pairs), *([path] if path else [])]
+    for target in [out, *(b for _, b in pairs), sidecar]:
         if any(target.resolve() == a.resolve() or
                (target.exists() and a.exists() and target.samefile(a)) for a in inputs):
             raise ValueError("output would overwrite the input board or its project files")
@@ -270,13 +357,15 @@ def resize_file(source, out, dx, dy, prefixes=(), constraint_path=None, move_mou
     board = pcbnew.LoadBoard(str(source))
     if board is None:
         raise ValueError(f"could not load {source}")
-    path = constraint_path or find(source)
-    resize(board, round(dx * MM), round(dy * MM), prefixes, load(path) if path else None, move_mounting_holes)
+    data = resize(board, round(dx * MM), round(dy * MM), prefixes, load(path) if path else None,
+                  move_mounting_holes, movable, fixed_refs)
     if not pcbnew.SaveBoard(str(out), board, True):
         raise ValueError(f"could not save {out}")
     for a, b in pairs:
         if a.is_file():
             shutil.copyfile(a, b)
+    if path or data:
+        sidecar.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
 def main():
@@ -286,12 +375,18 @@ def main():
     parser.add_argument("--dx", required=True, type=float)
     parser.add_argument("--dy", required=True, type=float)
     parser.add_argument("--pin", action="append", default=[])
+    parser.add_argument("--fixed-ref", action="append", default=[], help="pin an exact footprint reference")
+    parser.add_argument("--edges", default="right,bottom")
     parser.add_argument("--constraints", type=Path)
     parser.add_argument("--move-mounting-holes", action="store_true")
     a = parser.parse_args()
     prefixes = [p.strip() for arg in a.pin for p in arg.split(",") if p.strip()]
+    movable = {edge.strip() for edge in a.edges.split(",")}
+    if not movable <= {"left", "right", "top", "bottom"}:
+        parser.error("--edges must list left, right, top or bottom")
     try:
-        resize_file(a.board, a.out, a.dx, a.dy, prefixes, a.constraints, a.move_mounting_holes)
+        resize_file(a.board, a.out, a.dx, a.dy, prefixes, a.constraints,
+                    a.move_mounting_holes, movable, a.fixed_ref)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"error: {error}\n")
 

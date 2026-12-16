@@ -359,7 +359,9 @@ def score_layout(a, work):
             prepare_zones(template, mode, None, override, {})
     lineage = {}
     pours = prepare(a.board, bare, rules, template, mode=mode, override=override, lineage=lineage)
-    placement_board, reference_board = load(a.board), load(a.reference or a.board)
+    placement_board = load(a.board)
+    placement_reference = getattr(a, "placement_reference", None)
+    reference_board = load(placement_reference or a.reference or a.board)
     usage = reference_usage(reference_board, a.limits)
     if usage:
         guarded = load(bare)
@@ -368,7 +370,7 @@ def score_layout(a, work):
     needed, own, bare_report = check_board(bare)
     bare_board = load(bare)
     grounds = ground_nets(bare_board, override)
-    broken = (check(placement_board, reference_board, a.limits) if a.limits
+    broken = (check(placement_board, reference_board, a.limits) if a.limits or placement_reference
               else list(antenna_findings(placement_board, reference_board, {})))
     hard_constraints = [item for item in broken if not item.get("soft")]
     own_counts = reference_counts(bare_board, bare_report)
@@ -473,7 +475,7 @@ def better_of_both(a, work):
         for name in a.ground_net:
             cmd += ["--ground-net", name]
         for flag, value in (("--constraints", a.constraints), ("--reference", a.reference), ("--rules", a.rules), ("--give-up", a.give_up),
-                            ("--reference-cache", a.reference_cache)):
+                            ("--reference-cache", a.reference_cache), ("--placement-reference", a.placement_reference)):
             if value is not None:
                 cmd += [flag, str(value)]
         cmd += ["--fast"] * a.fast + ["--keep-work"] * a.keep_work + ["--widths"] * a.widths
@@ -507,6 +509,7 @@ def main():
     p.add_argument("--tool", help="freerouting-cli executable, or the KiCadRoutingTools folder")
     p.add_argument("--python", default="python", help="Python with KiCadRoutingTools' requirements")
     p.add_argument("--reference", type=Path, help="original layout; faults it already has are excused")
+    p.add_argument("--placement-reference", type=Path, help="layout before placement, if different from the routing reference")
     p.add_argument("--rules", type=Path); p.add_argument("--passes", type=int)
     p.add_argument("--widths", action="store_true", help="afterwards widen each net towards its width on the reference board")
     p.add_argument("--width-mode", choices=["reference", "thin"], help="route wide nets at reference or default width")
@@ -556,15 +559,15 @@ def main():
         if project.exists():
             a.rules = project
     try:
-        a.constraints = a.constraints or find(a.reference or a.board)
+        a.constraints = a.constraints or find(a.placement_reference or a.reference or a.board)
         a.limits = load_constraints(a.constraints) if a.constraints else {}
         if a.limits.get("groundNets") and not a.ground_net:
             a.ground_net = select(a.limits["groundNets"], sorted(nets(load(a.board))))
     except (OSError, ValueError) as error:
         p.error(str(error))
     a.zones = a.zones or ("preserve" if a.limits.get("preserveZones", True) else "standardized")
-    inputs = [a.board, a.reference, a.rules, a.constraints]
-    for board in (a.board, a.reference):
+    inputs = [a.board, a.reference, a.placement_reference, a.rules, a.constraints]
+    for board in (a.board, a.reference, a.placement_reference):
         if board:
             inputs.extend(board.with_suffix(ext) for ext in (".kicad_pro", ".kicad_dru"))
     if a.rules:

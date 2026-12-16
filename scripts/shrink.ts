@@ -1,31 +1,41 @@
 // node scripts/shrink.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join, parse, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { join, parse, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { boardArea, bounds, centreOf, isPinned, obviouslyTooSmall, overallSize, searchSizes, shrinkBoard, squeezePoint } from '../src/engine/shrink.ts';
-import type { Accepted, Judgement, Reduction } from '../src/engine/shrink.ts';
-import type { Board, Pose } from '../src/engine/types.ts';
+import { boardArea, bounds, centreOf, connectorSpacing, edgeMoves, obviouslyTooSmall, overallSize, searchSizes, shrinkBoard, sizeGrid, squeezePoint } from '../src/engine/shrink.ts';
+import type { Accepted, Judgement, Reduction, SearchOptions } from '../src/engine/shrink.ts';
+import { EDGES } from '../src/engine/constraint-schema.ts';
+import type { Edge, RawConstraints } from '../src/engine/constraint-schema.ts';
+import { checkConstraints } from '../src/engine/constraints.ts';
+import { aggregateDiagnostics } from '../src/engine/diagnosis.ts';
+import type { Pose } from '../src/engine/types.ts';
+import { loadBoard } from './board.ts';
 import { scramble } from './scramble.ts';
 import { CORES, Pool, simSettings } from './pool.ts';
 import { distinctLayouts, findRoughRouter, rank, shortlist } from './rough.ts';
 import { compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
-import { boardInputs, createRouting, routingFlags, runScript, saveBest } from './routing.ts';
+import { boardInputs, constraintsFile, createRouting, routingFlags, runScript, safeError, saveBest, sidecar, writeJson } from './routing.ts';
 import type { RouteScore } from './routing.ts';
 import { screen } from './runs.ts';
 import type { Job } from './runs.ts';
 
 type Route = RouteScore;
-interface Layout { overall: { width: number; height: number }; route: Route; placed: string; path: string; poses: Pose[]; area: number }
+interface Layout {
+  overall: { width: number; height: number }; route: Route; placed: string; path: string; poses: Pose[]; area: number;
+  source: string; constraints: string; routing: ReturnType<typeof createRouting>;
+}
 interface Candidate { poses: Pose[]; gap: number; seed: number; cost: number }
 interface Attempt extends Reduction {
   width: number; height: number; areaPercent: number | null; retry: number;
-  pass: boolean; best?: Route; problem?: string;
+  pass: boolean; best?: Route; problem?: string; seed?: number;
 }
 
 const { values: v, positionals } = parseArgs({ allowPositionals: true, options: {
   start: { type: 'string', default: 'human' }, pin: { type: 'string', multiple: true, default: [] },
   goal: { type: 'string', default: 'unrouted=0,violations=0' }, 'min-gap': { type: 'string', default: '0.2' },
   'min-size': { type: 'string' }, axis: { type: 'string', default: 'both' },
+  edges: { type: 'string', default: 'right,bottom' }, 'min-connector-gap': { type: 'string', default: '0' },
+  'move-mounting-holes': { type: 'boolean' }, repeat: { type: 'string', default: '0' },
   tries: { type: 'string', default: '8' }, keep: { type: 'string', default: '2' },
   step: { type: 'string', default: '0.5' }, jobs: { type: 'string', default: String(CORES) },
   set: { type: 'string', default: '' }, ...routingFlags,
@@ -38,15 +48,23 @@ function numeric(value: string, option: string, minimum: number): number {
   return n;
 }
 
-const step = numeric(v.step, '--step', Number.EPSILON);
+const step = numeric(v.step, '--step', 0.000001);
 const tries = numeric(v.tries, '--tries', 1), keep = numeric(v.keep, '--keep', 1);
 const jobs = numeric(v.jobs, '--jobs', 1);
-if (![tries, keep, jobs].every(Number.isSafeInteger)) throw new Error('--tries, --keep and --jobs must be integers');
+const repeat = numeric(v.repeat, '--repeat', 0);
+if (![tries, keep, jobs, repeat].every(Number.isSafeInteger) || repeat === 1)
+  throw new Error('--tries, --keep and --jobs must be integers, and --repeat must be zero or an integer of at least two');
 const pool = new Pool(jobs);
 const roughRouter = findRoughRouter();
 const placementTries = roughRouter ? 3 * tries : tries;
 const axis = v.axis;
-if (axis !== 'both' && axis !== 'x' && axis !== 'y') throw new Error('--axis must be both, x or y');
+if (axis !== 'both' && axis !== 'x' && axis !== 'y' && axis !== 'fixed-aspect')
+  throw new Error('--axis must be both, x, y or fixed-aspect');
+const edges = [...new Set(v.edges.split(',').map(s => s.trim()))] as Edge[];
+if (edges.some(e => !EDGES.includes(e))) throw new Error('--edges must list left, right, top or bottom');
+const horizontal = edges.includes('left') || edges.includes('right'), vertical = edges.includes('top') || edges.includes('bottom');
+if (axis === 'fixed-aspect' && (!horizontal || !vertical) || axis === 'x' && !horizontal || axis === 'y' && !vertical)
+  throw new Error('--edges must allow movement along the requested axis');
 const dimensions = v['min-size']?.split(/[x×]/i);
 if (dimensions && dimensions.length !== 2) throw new Error('--min-size must be WxH');
 const [minWidth, minHeight] = dimensions?.map(d => numeric(d, '--min-size', Number.EPSILON)) ?? [step, step];
@@ -59,31 +77,38 @@ for (const item of v.goal.split(',')) {
   }
   const limit = numeric(value, '--goal', 0);
   if (key !== 'track' && !Number.isSafeInteger(limit)) throw new Error(`invalid count: ${item}`);
+  if (key === 'unrouted' && limit !== 0) throw new Error('shrink requires --goal unrouted=0');
   goals[key === 'track' ? 'track_mm' : key] = limit;
 }
 const limits = Object.entries(goals) as [keyof typeof goals, number][];
-const meetsGoals = (r: Route) => !r.hard && limits.every(([key, max]) => r[key] <= max);
-const original: Board = JSON.parse(readFileSync(json, 'utf8'));
+const meetsGoals = (r: Route) => r.hard === 0 && r.unrouted === 0 && limits.every(([key, max]) => r[key] <= max);
 const settings = simSettings(v.set);
+const moveMountingHoles = v['move-mounting-holes'] || settings.moveMountingHoles || false;
 const minGap = numeric(settings.gap === undefined ? v['min-gap'] : String(settings.gap), '--min-gap', 0);
+const minConnectorGap = numeric(v['min-connector-gap'], '--min-connector-gap', 0);
+const prefixes = v.pin.flatMap(p => p.split(',')).map(p => p.trim()).filter(Boolean);
+const { board: original, pinned, compiled } = loadBoard(json, constraintsFile(pcb, v), prefixes, moveMountingHoles);
+for (const group of compiled.lockedGroups) if (group.some(i => pinned[i])) for (const i of group) pinned[i] = true;
 if (v.start !== 'random' && !Object.hasOwn(original.starts, v.start)) throw new Error(`unknown start: ${v.start}`);
-const routing = createRouting(out, pcb, v, { zones: 'rebuild', rough: roughRouter });
+const originalRouting = createRouting(out, pcb, v, { zones: 'rebuild', rough: roughRouter });
 const project = parse(pcb);
 if (!existsSync(join(project.dir, project.name + '.kicad_pro'))) throw new Error('input board needs its .kicad_pro');
 for (const file of ['board.kicad_pcb', 'board.kicad_pro', 'board.kicad_dru', 'drc.json']) {
   const target = statSync(join(out, 'best', file), { throwIfNoEntry: false });
-  if (target && [...boardInputs(pcb), ...routing.inputs].some(input => {
+  if (target && [...boardInputs(pcb), ...originalRouting.inputs].some(input => {
     const source = statSync(input);
     return source.dev === target.dev && source.ino === target.ino;
   })) throw new Error('best/' + file + ' would overwrite an input');
 }
-const prefixes = v.pin.flatMap(p => p.split(',')).map(p => p.trim()).filter(Boolean);
-const pinned = original.parts.map(p => isPinned(p, prefixes));
 const b = bounds(original.outline), width = b.x1 - b.x0, height = b.y1 - b.y0;
 if (v['min-size'] && (minWidth > width + 1e-7 || minHeight > height + 1e-7)) throw new Error('--min-size exceeds the current board size');
 const originalArea = boardArea(original);
 mkdirSync(out, { recursive: true });
 const work = mkdtempSync(join(out, 'attempts-'));
+const originalConstraints = join(work, 'source.rubberband.json');
+const raw = original.constraints as RawConstraints | undefined;
+const fixedRefs = original.parts.flatMap((p, i) => pinned[i] ? [p.ref] : []);
+writeJson(originalConstraints, { ...raw, fixed: [...new Set([...raw?.fixed ?? [], ...fixedRefs])] });
 const attempts: Attempt[] = [];
 let folders = 0;
 const startTime = performance.now();
@@ -91,40 +116,65 @@ const startTime = performance.now();
 function report(attempt: Attempt): void {
   attempts.push(attempt);
   const { width, height, areaPercent, pass, problem, best } = attempt;
-  const result = best ? `score ${best.score}, open ${best.unrouted}, violations ${best.violations}, vias ${best.vias}, track ${best.track_mm} mm` : problem;
-  console.log(`${width.toFixed(2)} × ${height.toFixed(2)} mm, ${areaPercent?.toFixed(1) ?? '—'}% area, ${pass ? 'PASS' : 'FAIL'}${attempt.retry ? ' (retry)' : ''} — ${result}`);
+  const score = best && `score ${best.score}, open ${best.unrouted}, hard ${best.hard}, violations ${best.violations}, vias ${best.vias}, track ${best.track_mm} mm`;
+  const label = attempt.seed === undefined ? attempt.retry ? ' (retry)' : '' : ` (seed ${attempt.seed})`;
+  console.log(`${width.toFixed(2)} × ${height.toFixed(2)} mm, ${areaPercent?.toFixed(1) ?? '—'}% area, ${pass ? 'PASS' : 'FAIL'}${label} — ${[score, problem].filter(Boolean).join('. ')}`);
 }
 
-async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout> | null): Promise<Judgement<Layout>> {
+async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout> | null, sampleSeed?: number): Promise<Judgement<Layout>> {
   const { dx, dy } = reduction;
-  const board = shrinkBoard(original, dx, dy, prefixes);
+  let rejected = '';
+  const board = shrinkBoard(original, dx, dy, prefixes, moveMountingHoles,
+    { edges, pinned, groups: compiled.lockedGroups, reject: reason => { rejected = reason; } });
   const area = board ? boardArea(board) : null;
   const attempt: Attempt = { dx, dy, width: width - dx, height: height - dy,
-    areaPercent: area === null ? null : 100 * area / originalArea, retry, pass: false };
+    areaPercent: area === null ? null : 100 * area / originalArea, retry, pass: false, seed: sampleSeed };
   const fail = (problem: string, canRetry = true) => {
     report({ ...attempt, problem }); return { result: null, retry: canRetry };
   };
-  if (!board || area === null) return fail('outline or fixed features collide', false);
+  if (!board || area === null) return fail(rejected, false);
+  let rules;
+  try { rules = loadBoard(board, undefined, prefixes, moveMountingHoles, pinned).compiled; }
+  catch (error) { return fail((error as Error).message, false); }
   if (obviouslyTooSmall(board, minGap)) return fail('parts and gaps exceed available area', false);
 
   const dir = join(work, String(++folders));
   mkdirSync(dir);
-  const fresh = (seed: number) => (v.start === 'random' ? scramble(board, seed) : board.starts[v.start])
+  const fresh = (seed: number) => (sampleSeed !== undefined || v.start === 'random' ? scramble(board, seed) : board.starts[v.start])
     .map((p, i) => pinned[i] ? board.starts.human[i] : p);
   const wx = dx - (warm?.reduction.dx ?? 0), wy = dy - (warm?.reduction.dy ?? 0);
-  const parent = warm && wx >= 0 && wy >= 0 ? shrinkBoard(original, warm.reduction.dx, warm.reduction.dy, prefixes) : null;
-  const squeeze = parent && warm ? warm.result.poses.map((p, i) => pinned[i] ? board.starts.human[i] :
-    squeezePoint(p, centreOf(parent.outline), wx, wy)) : null;
+  const prevMoves = warm && wx >= 0 && wy >= 0 ? edgeMoves(warm.reduction.dx, warm.reduction.dy, edges) : null;
+  const nextMoves = edgeMoves(dx, dy, edges);
+  const c = centreOf(original.outline);
+  const squeeze = warm && prevMoves ? warm.result.poses.map((p, i) => pinned[i] ? board.starts.human[i] :
+    squeezePoint(p, { x: c.x + (prevMoves.left - prevMoves.right) / 2, y: c.y + (prevMoves.top - prevMoves.bottom) / 2 }, {
+      left: nextMoves.left - prevMoves.left, right: nextMoves.right - prevMoves.right,
+      top: nextMoves.top - prevMoves.top, bottom: nextMoves.bottom - prevMoves.bottom,
+    })) : null;
 
-  const attemptGap = async (gap: number): Promise<Candidate[]> => (await Promise.all(
-    Array.from({ length: placementTries + (squeeze ? 1 : 0) }, (_, k) => {
-      const i = squeeze ? k - 1 : k, seed = retry * (placementTries + 1) + i + 2, start = i === -1 ? squeeze! : fresh(seed);
-      return pool.place({ board, start, seed, settings: { ...settings, gap }, pinned }).then(p => ({ ...p, gap, seed }));
-    }))).filter(p => p.legal);
+  const attemptGap = async (gap: number) => Promise.all(
+    Array.from({ length: (sampleSeed === undefined ? placementTries : 1) + (squeeze ? 1 : 0) }, (_, k) => {
+      const i = squeeze ? k - 1 : k;
+      const seed = sampleSeed ?? retry * (placementTries + 1) + i + 2;
+      const start = i === -1 ? squeeze! : fresh(seed);
+      return pool.place({ board, start, seed, settings: { ...settings, gap, moveMountingHoles }, pinned, compiled: rules })
+        .then(p => ({ ...p, gap, seed }));
+    }));
   // Most sizes the search tries are simply too small. If the tightest spacing never fits, neither wider ones nor a retry will.
-  const candidates = await attemptGap(minGap);
-  if (!candidates.length) return fail('no legal placement', false);
-  candidates.push(...(await Promise.all([minGap + 0.1, minGap + 0.25].map(attemptGap))).flat());
+  const tight = await attemptGap(minGap);
+  if (!tight.some(p => p.legal)) {
+    const diagnosis = aggregateDiagnostics(tight);
+    const conflicts = diagnosis.unresolved.flatMap(p => [p.part, ...p.blockers.map(b => b.part)]);
+    const refs = [...new Set(conflicts)].map(i => board.parts[i].ref).slice(0, 12);
+    const hard = checkConstraints(board, rules, tight[0].poses).slice(0, 3)
+      .map(r => `${r.parts.join(', ')} ${r.detail}`);
+    return fail([diagnosis.proof ?? 'No legal placement found', refs.length && `Conflicting parts are ${refs.join(', ')}`,
+      ...diagnosis.restrictions, ...hard].filter(Boolean).join('. '), false);
+  }
+  const placed = [...tight, ...(await Promise.all([minGap + 0.1, minGap + 0.25].map(attemptGap))).flat()].filter(p => p.legal);
+  const spacing = placed.map(p => connectorSpacing(board, p.poses, minConnectorGap));
+  const candidates: Candidate[] = placed.filter((_, i) => !spacing[i]);
+  if (!candidates.length) return fail(spacing[0]!, true);
   candidates.sort((a, b) => a.cost - b.cost || a.gap - b.gap || a.seed - b.seed);
   const distinct = [...new Map(candidates.map(c => [JSON.stringify(c.poses), c])).values()];
   const threads = Math.min(jobs, distinct.length);
@@ -135,12 +185,16 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
   const ordered = [...selected, ...ranked.map(i => distinct[i]).filter(c => !picked.has(c))];
 
   let source = pcb;
+  let constraints = originalConstraints;
   if (dx || dy) {
     source = join(dir, 'resized.kicad_pcb');
+    constraints = sidecar(source, '.rubberband.json');
     const resized = await pool.run(() => runScript('resize.py', [pcb, source, '--dx', String(dx), '--dy', String(dy),
-      ...prefixes.flatMap(p => ['--pin', p])]));
-    if (!resized.ok) return fail(resized.stderr || resized.stdout);
+      '--edges', edges.join(','), '--constraints', originalConstraints,
+      ...(moveMountingHoles ? ['--move-mounting-holes'] : [])]));
+    if (!resized.ok) return fail(safeError(resized.stderr || resized.stdout), false);
   }
+  const routing = createRouting(out, pcb, { ...v, constraints }, { zones: 'rebuild', rough: roughRouter, placementReference: source });
   const failed: string[] = [];
   const rows: (Job & { candidate: Candidate; path: string })[] = ordered.map((candidate, index) => {
     const name = 'candidate-' + (index + 1);
@@ -160,7 +214,8 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
   }), j => { if (j.fast?.failed) failed.push(j.fast.error); },
   n => console.log('All candidates rejected by preflight; routing the ' + n + ' with the fewest faults'), jobs, () => passed);
   const screened = quick.routed.flatMap(j => !j.fast || j.fast.failed ? [] : [{
-    overall: overallSize(board, j.candidate.poses), route: j.fast, placed: j.board, path: j.path, poses: j.candidate.poses, area,
+    overall: overallSize(board, j.candidate.poses), route: j.fast, placed: j.board, path: j.path,
+    poses: j.candidate.poses, area, source, constraints, routing,
   }]);
   let accepted: Layout | null = screened.find(s => meetsGoals(s.route)) ?? null;
   if (!accepted && !screened.every(hopeless)) {
@@ -170,7 +225,10 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
     accepted = finals.filter(s => meetsGoals(s.route)).sort((a, b) => compareRoutes(a.route, b.route))[0] ?? null;
   }
   const closest = accepted ?? screened[0];
-  report({ ...attempt, pass: !!accepted, best: closest?.route, problem: failed.join('\n') });
+  const preflight = rows.find(j => j.rejection)?.rejection?.preflight;
+  report({ ...attempt, pass: !!accepted, best: closest?.route,
+    problem: accepted ? undefined : closest ? routeProblem(closest.route) :
+      [failed[0] ?? 'No routing result', ...constraintProblems(preflight?.constraints).slice(0, 3)].join('. ') });
   return { result: accepted, retry: !!closest && !hopeless(closest) };
 }
 
@@ -178,33 +236,85 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
 const SAMPLE = 12, NEAR = 3;
 const hopeless = (s: Layout) => s.route.unrouted > (goals.unrouted ?? 0) + NEAR;
 
-/** Only the optimizer uses several threads, so reserve fewer cores than that. */
+function constraintProblems(findings: unknown[] = []): string[] {
+  return findings.flatMap(item => {
+    const finding = item as { soft?: boolean; rule?: string; parts?: string[]; detail?: string };
+    return finding.soft ? [] : [[finding.rule, finding.parts?.join(', '), finding.detail].filter(Boolean).join(' ')];
+  });
+}
+
+function routeProblem(route: Route): string {
+  const faults = constraintProblems(route.constraints);
+  const hot = [...new Set((route.hot ?? []).map(p =>
+    `${p.kind.replaceAll('_', ' ')} near ${p.refs.length ? p.refs.join(', ') : `(${p.x.toFixed(2)}, ${p.y.toFixed(2)}) mm`}`))];
+  const missed = limits.filter(([key, max]) => route[key] > max).map(([key, max]) => `${key} exceeds ${max}`);
+  return [describeFaults(route), ...faults.slice(0, 3), ...hot.slice(0, 3), ...missed].join('. ');
+}
+
 async function finish(layout: Layout): Promise<Layout> {
   const path = layout.path.replace(/-fast\.kicad_pcb$/, '-routed.kicad_pcb');
-  const result = await pool.run(() => routing.route(layout.placed, path, { placed: true, threads: Math.min(4, jobs),
-    timeout: 600, giveUp: goals.unrouted === 0 ? 6 : undefined }), 2);
+  const threads = Math.min(4, jobs);
+  const result = await pool.run(() => layout.routing.route(layout.placed, path, { placed: true, threads,
+    timeout: 600, giveUp: 6 }), threads);
   if (result.failed) throw new Error(result.error);
   return { ...layout, path, route: result };
 }
 
-const best = await searchSizes({ width, height, minWidth, minHeight, axis, step, probes: Math.max(1, Math.floor(jobs / 5)) }, judge, entry => entry.result.area);
+const search: SearchOptions = { width, height, minWidth, minHeight, axis, edges, step, probes: Math.max(1, Math.floor(jobs / 5)) };
+const best = await searchSizes(search, judge, entry => entry.result.area);
 if (best && best.result.path.endsWith('-fast.kicad_pcb')) {
   // The search only asked whether it can be routed; tidy up the winner.
   const full = await finish(best.result).catch(() => null);
   if (full && meetsGoals(full.route) && compareRoutes(full.route, best.result.route) < 0) best.result = full;
 }
+const searchAttempts = attempts.slice();
+const smaller = (a: Reduction, b: Reduction) => a.dx >= b.dx && a.dy >= b.dy && (a.dx > b.dx || a.dy > b.dy);
+const limit = best ? searchAttempts.filter(a => !a.pass && smaller(a, best.reduction))
+  .sort((a, b) => a.dx + a.dy - b.dx - b.dy || b.retry - a.retry)[0] : searchAttempts.at(-1);
+const limiting = limit
+  ? { width: limit.width, height: limit.height, problem: limit.problem }
+  : { problem: 'Reached the smallest size allowed by the minimum dimensions and movable edges on this step grid' };
+console.log(`\nSize limit${limit ? ` at ${limit.width.toFixed(2)} × ${limit.height.toFixed(2)} mm` : ''}. ${limiting.problem}`);
+
+const measurements = [];
+if (best && repeat) {
+  const { nx, ny, sx, sy } = sizeGrid(search);
+  const x = Math.round(best.reduction.dx / sx), y = Math.round(best.reduction.dy / sy);
+  const neighbors = axis === 'fixed-aspect' ? [[1, 1]] : [[1, 0], [0, 1]].filter(([u, w]) => u ? nx > 0 : ny > 0);
+  const sizes = [best.reduction];
+  for (const direction of [-1, 1]) {
+    const candidate = neighbors.map(([u, w]) => [x + direction * u, y + direction * w])
+      .find(([a, b]) => a >= 0 && a <= nx && b >= 0 && b <= ny);
+    if (candidate) sizes.push({ dx: Math.round(candidate[0] * sx * 1e6) / 1e6, dy: Math.round(candidate[1] * sy * 1e6) / 1e6 });
+  }
+  for (const size of sizes) {
+    const first = attempts.length;
+    for (let i = 0; i < repeat; i++) await judge(size, 0, null, 1_000_001 + i);
+    const trials = attempts.slice(first);
+    const passed = trials.flatMap(a => a.pass && a.best ? [a.best] : []);
+    const spread = (key: 'score' | 'vias' | 'track_mm') => passed.length
+      ? [Math.min(...passed.map(r => r[key])), Math.max(...passed.map(r => r[key]))] : null;
+    const measure = { ...size, width: width - size.dx, height: height - size.dy,
+      passed: passed.length, trials: trials.length, score: spread('score'), vias: spread('vias'), track_mm: spread('track_mm') };
+    measurements.push(measure);
+    console.log(`Repeat ${measure.width.toFixed(2)} × ${measure.height.toFixed(2)} mm. ${measure.passed} of ${measure.trials} passed` +
+      (measure.track_mm ? `, track ${measure.track_mm.join('–')} mm, vias ${measure.vias!.join('–')}` : ''));
+  }
+}
 const seconds = (performance.now() - startTime) / 1000;
 console.log('\nSize (mm)           Area      Result       Score  Open  Viol  Vias  Track');
-for (const a of attempts) {
+for (const a of searchAttempts) {
   const size = `${a.width.toFixed(2)} × ${a.height.toFixed(2)}`.padEnd(19);
   const area = (a.areaPercent?.toFixed(1) ?? '—').padStart(6);
   const label = (a.pass ? 'pass' : 'fail') + (a.retry ? ' (retry)' : '');
   console.log(`${size} ${area}%  ${label.padEnd(12)} ${[a.best?.score, a.best?.unrouted, a.best?.violations, a.best?.vias, a.best?.track_mm].map(n => String(n ?? '—').padStart(5)).join(' ')}`);
 }
 writeFileSync(join(out, 'shrink.json'), JSON.stringify({
-  original: { width, height, area: originalArea }, goals, seconds, attempts,
+  original: { width, height, area: originalArea }, goals, axis, edges, step, minWidth, minHeight,
+  minConnectorGap, moveMountingHoles, seconds, limiting, attempts, measurements,
   best: best && { ...best.reduction, width: width - best.reduction.dx, height: height - best.reduction.dy,
     complete: isFaultFree(best.result.route), overall: best.result.overall, area: best.result.area,
+    reference: relative(out, best.result.source), constraints: relative(out, best.result.constraints),
     areaSavedPercent: 100 * (1 - best.result.area / originalArea), route: best.result.route },
 }, null, 2) + '\n');
 if (best) {

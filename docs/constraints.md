@@ -56,6 +56,14 @@ The checker reports `antenna` findings for parts, tracks, vias or filled pours i
 
 The Freerouting input also carries the isolation distance between the affected net classes for pairs involving tracks, vias and copper areas. Pad-to-pad isolation is left to the placement checker and KiCad, since Freerouting's class-pair rules cannot distinguish pads on the same footprint from pads on different footprints. A track still needs a path out of each pad that meets the requested spacing from other nets. The router-only classes are temporary. The saved project keeps its original net classes and KiCad applies the full isolation rules to the result.
 
+### Resizing
+
+For shrink results, use the winner's `reference` and `constraints` paths in `shrink.json` with `--reference` and `--constraints`. These point to the resized board before parts were placed and its resized rules. The original board still supplies the design pours for `--zones rebuild`.
+
+Shrinking removes a strip through the middle of the board, and everything on either side moves with it. Regions, enclosure keepouts and board-level KiCad rule areas do the same: one that lies on one side keeps its size, and one that crosses the middle loses the strip, unless it is narrower than the strip and stays whole. Footprint-owned areas follow their owners rigidly. Copper graphics and text stay at their artwork coordinates. Explicit keepout exceptions stay in force. Exceptions inferred from overlaps in KiCad rule areas are measured against the resized reference.
+
+Locked footprints, parts in `fixed`, command-line pins and detected mounting-hole footprints move rigidly with their side of the outline. An anchored locked group shares a single translation. A rigid feature that straddles the board's midpoint stays put along that axis. Use `roles: { "H1": "none" }` in the constraints file for an individual mounting-hole override, or `--move-mounting-holes` to allow all otherwise unpinned mounting-hole footprints to move. Cutouts remain rigid.
+
 ## Soft wishes
 
 These pull on the placement. The result reports how well each one was met.
