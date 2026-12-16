@@ -34,7 +34,8 @@ export async function runKicad(python: string, args: string[], seconds = 60, att
   for (let attempt = 1; ; attempt++) {
     const result = await new Promise<{ ok: boolean; hung: boolean; stdout: string; stderr: string }>(done =>
       execFile(python, args, { maxBuffer: 1 << 26, timeout: seconds * 1000, killSignal: 'SIGKILL' }, (error, stdout, stderr) =>
-        done({ ok: !error, hung: !!error?.killed, stdout, stderr: stderr || error?.message || '' })));
+        // route.py also stops itself when one step hangs, which is much sooner.
+        done({ ok: !error, hung: !!error?.killed || /^Timeout \(/m.test(stderr), stdout, stderr: stderr || error?.message || '' })));
     if (!result.hung || attempt === attempts) return result;
   }
 }

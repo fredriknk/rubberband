@@ -6,10 +6,19 @@ usage: python route.py BOARD.kicad_pcb OUT.kicad_pcb --router freerouting|krt --
 
 Run with KiCad's own Python. Old tracks and vias are removed and design pours are kept by default.
 """
-import argparse, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, faulthandler, json, os, re, shutil, subprocess, sys, tempfile, time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+
+def expect(seconds=90):
+    """KiCad now and then hangs when many copies run at once. Stop the script if its next step takes longer than this."""
+    if __name__ == "__main__":
+        faulthandler.dump_traceback_later(seconds, exit=True)
+
+
+expect()
 import pcbnew
 
 from constraints import check, find, load as load_constraints, nets, select, write_rules
@@ -19,7 +28,7 @@ from preflight import (cached_reference, drc, drc_file, fault_key, fault_points,
                        reference_counts, sort_points)
 from router_rules import edit_design, isolation_groups
 from route_faults import describe_faults
-from zones import compare_zones, design_zones, inventory, prepare_zones
+from zones import compare_zones, design_zones, fill_separately, inventory, prepare_zones
 
 
 # Score in "equivalent mm of track", lower is better. A missing connection or a rule violation is a
@@ -189,10 +198,32 @@ def wide_nets(board, reference):
     return {name: width for name, width in widths.items() if width > default}
 
 
-def fill(path):
-    b = load(path)
+FILL = """
+import sys, pcbnew
+for path in sys.argv[1:]:
+    b = pcbnew.LoadBoard(path)
     pcbnew.ZONE_FILLER(b).Fill(b.Zones())
-    save(b, path)
+    pcbnew.SaveBoard(path, b, True)
+    print(path, flush=True)
+"""
+
+
+def fill(*paths, seconds=20):
+    """Fill the pours. On some boards KiCad's filler waits on itself forever, so it runs in a process that can be stopped."""
+    paths = [str(p) for p in paths]
+    try:
+        subprocess.run([sys.executable, "-B", "-c", FILL, *paths], timeout=seconds, check=True, capture_output=True,
+                       encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+    except subprocess.CalledProcessError as error:
+        raise ValueError("KiCad could not fill the pours: " + error.stderr[-400:]) from error
+    except subprocess.TimeoutExpired as error:
+        output = error.stdout or ""
+        done = (output if isinstance(output, str) else output.decode("utf-8", "replace")).splitlines()
+        for path in paths:
+            if path not in done:
+                b = load(path)
+                fill_separately(b)
+                save(b, path)
 
 
 def hot_spots(bare, routed, counted):
@@ -313,8 +344,10 @@ def freerouting(a, src, dst, work):
         cmd.append("--router.fanout.enabled=false")
     patience = getattr(a, "give_up", None)
     timeout = remaining(a, a.timeout)
+    expect(timeout + 60)
     code = (run_until_stuck(cmd, timeout, work / "router.log", work, patience) if patience
             else run(cmd, timeout, work / "router.log", cwd=work))
+    expect()
     if code != 0 or not ses.is_file() or ses.stat().st_size == 0:
         return code
     if multilayer:
@@ -334,13 +367,21 @@ def freerouting(a, src, dst, work):
 
 
 def krt(a, src, dst, work):
-    return run([a.python, Path(a.tool) / "py_router" / "autoroute.py", src, dst, "--board-rules", "--keep-placement"],
-               remaining(a, a.timeout), work / "router.log", cwd=work)
+    timeout = remaining(a, a.timeout)
+    expect(timeout + 60)
+    code = run([a.python, Path(a.tool) / "py_router" / "autoroute.py", src, dst, "--board-rules", "--keep-placement"],
+               timeout, work / "router.log", cwd=work)
+    expect()
+    return code
 
 
 def score_layout(a, work):
     def check_board(path, *, full=False):
-        return drc(path, work, full=full, timeout=remaining(a, 180))
+        timeout = remaining(a, 180)
+        expect(timeout + 60)
+        report = drc(path, work, full=full, timeout=timeout)
+        expect()
+        return report
 
     bare, routed = work / "bare.kicad_pcb", work / "routed.kicad_pcb"
     rules = None
@@ -411,18 +452,17 @@ def score_layout(a, work):
             wanted.update(wide_nets(b, reference))
         widened = widen(b, wanted, isolation_groups(isolation, nets(b)) if isolation else ())
         save(b, routed)
-    fill(routed)
-    unrouted, after, routed_report = check_board(routed, full=True)
-    b = load(routed)
     original = work / "original.kicad_pcb"
     shutil.copyfile(a.reference or a.board, original)
     copy_rules(rules, original)
-    design = load(original)
     if mode == "standardized":
+        design = load(original)
         prepare_zones(design, mode, None, override, {})
-    if design_zones(design):
-        pcbnew.ZONE_FILLER(design).Fill(design.Zones())
-    zones, hard = compare_zones(mode, inventory(design), before, inventory(b), lineage, changes)
+        save(design, original)
+    fill(routed, original)
+    unrouted, after, routed_report = check_board(routed, full=True)
+    b = load(routed)
+    zones, hard = compare_zones(mode, inventory(load(original)), before, inventory(b), lineage, changes)
     for missing in zones["missing"]:
         if b.FindNet(missing["net"]) is None:
             missing["reason"] = "net_missing"
@@ -491,6 +531,7 @@ def better_of_both(a, work):
             return {"failed": True, "error": (done.stderr or done.stdout).strip()[-2000:]}, out
         return {**json.loads(line), "fanout": fanout}, out
 
+    faulthandler.cancel_dump_traceback_later()  # the attempts watch themselves
     with ThreadPoolExecutor(2) as pool:
         attempts = list(pool.map(attempt, ("on", "off")))
     routed = [x for x in attempts if not x[0].get("failed")]

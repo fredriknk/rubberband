@@ -18,6 +18,23 @@ def design_zones(board):
             if z.IsOnCopperLayer() and not z.GetIsRuleArea() and not z.IsTeardropArea()]
 
 
+def fill_separately(board):
+    """Fill one pour at a time, in KiCad's order. Unlike filling them together this cannot lock up."""
+    zones = [z for z in board.Zones() if not z.GetIsRuleArea()]
+    for zone in zones:
+        zone.UnFill()
+    teardrops = pcbnew.ZONES()
+    for zone in zones:
+        if zone.IsTeardropArea():
+            teardrops.append(zone)
+    pcbnew.ZONE_FILLER(board).Fill(teardrops)
+    for zone in sorted((z for z in zones if not z.IsTeardropArea()),
+                       key=lambda z: (z.GetAssignedPriority(), z.m_Uuid.AsString()), reverse=True):
+        single = pcbnew.ZONES()
+        single.append(zone)
+        pcbnew.ZONE_FILLER(board).Fill(single)
+
+
 def board_outline(board):
     outline = pcbnew.SHAPE_POLY_SET()
     if not board.GetBoardPolygonOutlines(outline, True) or not outline.OutlineCount():

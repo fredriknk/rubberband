@@ -60,4 +60,5 @@ It does not beat trying more random placements so far. `--rounds 0` gives the sa
 - Getters often return live references, not copies.
 - `PCB_TRACK(track)` makes an item without a net. Create it with `PCB_TRACK(board)` and set the layer, net and width.
 - Teardrops are stored as zones. Skip them with `IsTeardropArea()`.
+- KiCad's zone filler can wait on itself forever. It depends on the board: the same tracks and pours hang every time, also without other copies running. `route.py` fills in a separate process and falls back to one pour at a time.
 - KiCad now and then hangs when many copies run at once. `pool.ts` stops and retries such a script once.

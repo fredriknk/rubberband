@@ -95,6 +95,20 @@ class ZonesTests(unittest.TestCase):
         route.save(board, source)
         return route.load(source)
 
+    def test_a_stuck_fill_falls_back_to_one_pour_at_a_time(self):
+        board = board_with_pads(("VCC", 6, 10, True), ("GND", 14, 10, True))
+        add_zone(board, "VCC", "left", [pcbnew.F_Cu, pcbnew.B_Cu], 2, (3, 3, 11, 16))
+        add_zone(board, "GND", "right", [pcbnew.F_Cu], 2, (8, 3, 18, 16))
+        filled = []
+        for seconds in (30, 0.01):
+            path = self.work / f"fill-{seconds}.kicad_pcb"
+            route.save(board, path)
+            route.fill(path, seconds=seconds)
+            filled.append({z.GetZoneName(): round(z.GetFilledPolysList(pcbnew.F_Cu).Area() / 1e9)
+                           for z in route.load(path).Zones()})
+        self.assertEqual(*filled)
+        self.assertTrue(all(filled[0].values()))
+
     def test_follow_rotates_local_pour_and_leaves_large_and_untouched_pours(self):
         reference = board_with_pads(("VCC", 5, 5, True), ("VCC", 8, 5, True), ("GND", 15, 10, True))
         add_zone(reference, "VCC", "local", [pcbnew.F_Cu, pcbnew.B_Cu], 3, (3, 3, 10, 7))
