@@ -102,6 +102,7 @@ class Pour:
     outline: str
     settings: tuple
     filled: frozenset
+    used: frozenset  # layers where a pad of the net sits in the outline
 
     def describe(self):
         net, layers, name, priority = self.key
@@ -109,7 +110,9 @@ class Pour:
 
 
 def inventory(board):
-    pours = []
+    pours, pads = [], defaultdict(list)
+    for pad in board.GetPads():
+        pads[pad.GetNetCode()].append(pad)
     for zone in design_zones(board):
         if not zone.GetNetname():
             continue
@@ -125,7 +128,10 @@ def inventory(board):
                     zone.GetBorderHatchPitch(), zone.GetHatchStyle())
         filled = frozenset(str(board.GetStandardLayerName(layer)) for layer in layers
                            if zone.HasFilledPolysForLayer(layer) and zone.GetFilledPolysList(layer).Area() > 0)
-        pours.append(Pour(key, zone.m_Uuid.AsString(), str(zone.Outline().Format()), settings, filled))
+        inside = [p for p in pads[zone.GetNetCode()] if zone.Outline().Collide(p.GetPosition())]
+        used = frozenset(str(board.GetStandardLayerName(layer)) for layer in layers
+                         if any(p.IsOnLayer(layer) for p in inside))
+        pours.append(Pour(key, zone.m_Uuid.AsString(), str(zone.Outline().Format()), settings, filled, used))
     return pours
 
 
@@ -165,7 +171,7 @@ def compare_zones(mode, reference, before, after, lineage):
         actual = after[pairs[i]]
         for layer in zone.key[1]:
             if layer not in actual.filled:
-                fault = layer in zone.filled
+                fault = layer in zone.filled and layer in actual.used
                 report["unfilled"].append(dict(zone.describe(), layer=layer, fault=fault))
                 hard += int(fault)
     pairs, added = match_pours(before, after)

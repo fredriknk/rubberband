@@ -144,6 +144,9 @@ class ZonesTests(unittest.TestCase):
         self.assertEqual(hard, 1)
         self.assertEqual(report["missing"][0]["name"], "bottom and top")
         self.assertEqual(compare_zones("preserve", unfilled, unfilled, unfilled, {})[1], 0)
+        next(iter(board.GetPads())).SetPosition(point(20, 15))
+        report, hard = compare_zones("preserve", expected, expected, inventory(board), {})
+        self.assertEqual((hard, len(report["unfilled"])), (0, 2))
 
     def test_preflight_reject_report_and_reference_cache(self):
         board = board_with_pads(("GND", 5, 5, False), ("signal", 10, 5, False), ("signal", 20, 5, False))
