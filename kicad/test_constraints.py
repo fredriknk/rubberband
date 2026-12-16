@@ -132,6 +132,24 @@ class ConstraintsTests(unittest.TestCase):
         self.assertEqual(explicit.returncode, 0, explicit.stderr)
         self.assertEqual(json.loads(result.read_text(encoding="utf-8")), {**baseline, "constraints": data})
 
+    def test_export_copper_drawings_as_keepouts(self):
+        board = new_board()
+        part(board, "U1", 10, 10)
+        label = pcbnew.PCB_TEXT(board)
+        label.SetText("X")
+        label.SetTextSize(at(1, 1))
+        label.SetPosition(at(16, 16))
+        label.SetLayer(pcbnew.F_Cu)
+        board.Add(label)
+        rect(board, pcbnew.B_Cu, (20, 20), (22, 22))
+        self.save(board)
+        out = self.root / "board.json"
+        result = run_script("export.py", "synthetic", out, self.src)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        keepouts = json.loads(out.read_text(encoding="utf-8"))["keepouts"]
+        self.assertEqual({(k["name"], k["side"]) for k in keepouts}, {("copper text", "F"), ("copper graphic", "B")})
+        self.assertTrue(all(k["points"] and not k.get("except") for k in keepouts))
+
     def test_placement_rules_pass_and_fail(self):
         old, new = new_board(), new_board()
         for b in (old, new):

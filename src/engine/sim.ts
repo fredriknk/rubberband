@@ -2,6 +2,12 @@ import type { Band, Board, Box, Pose, Pt } from './types.ts';
 import { MAX_SIGNAL_PADS, OCT, boxCorners, edgeBox, inside, mst, netPads, octLength, quadInside, quadOverlap, segmentsCross, withinFrame } from './geometry.ts';
 import type { PadRef } from './geometry.ts';
 import { CongestionGrid } from './congestion.ts';
+import { angle, angleError } from './constraint-geometry.ts';
+import { checkConstraints, compileConstraints, composeGroups } from './constraints.ts';
+import type { CompiledConstraints } from './constraints.ts';
+import { ConstraintFit } from './constraint-fit.ts';
+import type { GroupComposition } from './locked-groups.ts';
+import { WishEnergy } from './wishes.ts';
 import { diagnosis, type Conflict, type Diagnosis } from './diagnosis.ts';
 import { SchematicGrouping } from './grouping.ts';
 import { isGround, netWeights } from './nets.ts';
@@ -108,6 +114,8 @@ export class Sim {
   private settlePriority = 0;
   private settleGrouping = 0;
   private schematicGrouping?: SchematicGrouping;
+  private readonly hard?: ConstraintFit;
+  private readonly wishes?: WishEnergy;
   private owners = new Map<string, NonNullable<Board['schematic']>['owners'][number]>();
   private congestionGrid: CongestionGrid | null = null;
   private congestionWeight = 0;
@@ -117,18 +125,32 @@ export class Sim {
   private shown: { cx: number; cy: number; rot: number }[] = [];
   private best: { cost: number; at: { cx: number; cy: number; rot: number }[] } | null = null;
 
-  constructor(board: Board, start: Pose[], seed = 1) {
+  constructor(board: Board, start: Pose[], seed = 1, compiled?: CompiledConstraints, composition?: GroupComposition) {
     this.board = board;
-    if (board.parts.some(p => p.connector)) {
+    if (!compiled && (board.constraints !== undefined || board.keepouts?.length || board.clearances)) {
+      const result = compileConstraints(board);
+      if (result.problems.length) throw new Error(result.problems.map(p => p.rule + ' ' + p.refs.join(', ') + '. ' + p.detail).join('\n'));
+      compiled = result.compiled;
+    }
+    if (compiled?.active) {
+      if (!composition && compiled.lockedGroups.length) throw new Error('Use composeGroups before placing a board with locked groups.');
+      const projection = composition ?? composeGroups(board, compiled);
+      this.hard = new ConstraintFit(projection, compiled, i => this.toPose(this.b[i], this.b[i]));
+      if (compiled.soft.length) this.wishes = new WishEnergy(projection.source, compiled, projection.map, i => this.hard!.pose(i));
+    }
+    if (board.parts.some(p => p.connector) || this.hard?.rails.some(r => r?.length)) {
       const runs = edgeRuns(board.outline);
       this.rails = board.parts.map((part, i) => {
+        const restricted = this.hard?.rails[i];
+        if (restricted) return restricted.length ? restricted : undefined;
         if (!part.connector) return;
-        const rails = connectorRails(runs, part);
+        const angles = this.hard?.rotations[i];
+        const rails = connectorRails(runs, part).filter(r => !angles || angles.some(a => angleError(a, r.rot) <= 0.01));
         if (rails.length) return rails;
         this.unrailed.push(i);
       });
     }
-    this.pinned = board.parts.map(p => p.locked);
+    this.pinned = board.parts.map((p, i) => p.locked || !!this.hard?.fixed[i]);
     this.b = board.parts.map(p => {
       const bx = (p.body.x0 + p.body.x1) / 2, by = (p.body.y0 + p.body.y1) / 2;
       const hw = (p.body.x1 - p.body.x0) / 2, hh = (p.body.y1 - p.body.y0) / 2;
@@ -172,6 +194,9 @@ export class Sim {
   /** Restart ghost-to-solid from the current poses. */
   restart(start?: Pose[], seed = 1): void {
     if (start) this.poses = start.map(p => ({ ...p }));
+    this.hard?.fixed.forEach((fixed, i) => {
+      if (fixed) { this.pinned[i] = true; this.poses[i] = { ...this.board.starts.human[i] }; }
+    });
     let s = (seed * 0x9e3779b1) >>> 0;
     this.rnd = () => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
     this.poses.forEach((p, i) => this.load(i, p));
@@ -196,9 +221,11 @@ export class Sim {
       });
     }
     this.progress = PHYSICS;
-    if (this.params.rails && this.rails?.some((_, i) => this.availableRails(i))) {
+    if (this.rails?.some((_, i) => this.availableRails(i))) {
       this.snapRails();
       if (!this.b.every((_, i) => this.fits(i))) this.legalize();
+    } else if (this.hard && !this.b.every((_, i) => this.pinned[i] || this.fits(i))) {
+      this.legalize();
     }
     this.prepareSettle();
     if (ticks <= 0) { this.progress = 1; this.finish(); }
@@ -239,7 +266,7 @@ export class Sim {
 
   /** Drag: the held part is pulled to (x, y), which is its origin; others react. Wakes a finished sim. */
   grab(part: number, x: number, y: number): void {
-    if (this.pinned[part] && this.board.parts[part].connector) return;
+    if (this.hard?.fixed[part] || this.pinned[part] && this.board.parts[part].connector) return;
     if (this.held !== part) {
       this.held = part; this.done = false; this.settling = false;
       this.poses.forEach((p, i) => {
@@ -257,9 +284,14 @@ export class Sim {
   }
   /** Rotate a part by 45-degree steps. */
   rotate(part: number, steps: number): void {
+    if (this.hard?.fixed[part] || this.hard?.rails[part]) return;
     if (this.board.parts[part].connector && (this.pinned[part] || this.availableRails(part))) return;
     this.poses.forEach((p, i) => { if (!this.availableRails(i)) this.load(i, p); });
-    this.b[part].rot = Math.round(this.b[part].rot / 45 + steps) * 45;
+    const allowed = this.hard?.rotations[part];
+    if (allowed?.length) {
+      const index = allowed.findIndex(a => angleError(a, this.b[part].rot) <= 0.01) + steps;
+      this.b[part].rot = allowed[(index % allowed.length + allowed.length) % allowed.length];
+    } else this.b[part].rot = Math.round(this.b[part].rot / 45 + steps) * 45;
     this.publish(true); this.wake();
   }
 
@@ -349,7 +381,7 @@ export class Sim {
   }
 
   private availableRails(i: number): Rail[] | undefined {
-    return this.rails && this.params.rails && !this.pinned[i] ? this.rails[i] : undefined;
+    return this.rails && (this.params.rails || this.hard?.rails[i]) && !this.pinned[i] ? this.rails[i] : undefined;
   }
 
   /** The active edge of a constrained part, also used to highlight it during dragging. */
@@ -385,7 +417,7 @@ export class Sim {
     }
     const standard = quadInside(this.board.outline, this.edgeQuad(b), this.board.holes) &&
       withinFrame(this.board.outline, this.board.parts[i], this.toPose(b, b));
-    if (standard || !rail) return standard;
+    if (standard || !rail || !this.board.parts[i].connector) return standard;
     const part = this.board.parts[i], pose = this.toPose(b, b);
     const e = (this.board.edgeClearance ?? 0) + 0.01, overhang = part.connector!.overhang;
     return part.pads.every(pad => railPadInside(this.board, rail, boxCorners(pose, {
@@ -462,7 +494,7 @@ export class Sim {
     const B = this.b, n = B.length, held = this.held >= 0;
     if (this.tick % 4 === 0 || held) this.relink();
     const fx = new Float64Array(n), fy = new Float64Array(n), tq = new Float64Array(n), cnt = new Float64Array(n);
-    const rails = this.params.rails ? this.rails : undefined;
+    const rails = this.params.rails || this.hard ? this.rails : undefined;
     const targets = rails?.map((_, i) => this.availableRails(i) ? { x: 0, y: 0, weight: 0 } : undefined);
     for (const set of [this.links, this.decaps]) for (const l of set) {
       if (l.a.part === l.b.part) continue;
@@ -484,11 +516,12 @@ export class Sim {
     }
     const grouping = this.groupingStrength();
     if (grouping) this.schematicGrouping?.addForces(fx, fy, grouping);
+    this.wishes?.addForces(fx, fy, tq);
     const pull = this.params.tension * this.diag * 0.004 * (1 - 0.7 * p), shake = this.params.shake * this.diag * 0.004 * (1 - smooth(p / 0.8));
     for (let i = 0; i < n; i++) {
       if (this.pinned[i]) continue;
       const b = B[i];
-      const spans = rails?.[i];
+      const spans = this.hard ? this.availableRails(i) : rails?.[i];
       if (spans) {
         const current = this.toPose(b, b);
         if (i === this.held) {
@@ -604,7 +637,13 @@ export class Sim {
   // --- phase 2: settle on the grid while the bands keep pulling ---------------------------------
   private beginSettle() {
     const shown = this.bodyPositions();
-    this.b.forEach((b, i) => { if (!this.pinned[i] && !this.availableRails(i)) { b.rot = ((Math.round(b.rot / 45) * 45) % 360 + 360) % 360; this.snap(b); } });
+    this.b.forEach((b, i) => {
+      if (this.pinned[i] || this.availableRails(i)) return;
+      const angles = this.hard?.rotations[i];
+      b.rot = angles?.reduce((best, a) => angleError(a, b.rot) < angleError(best, b.rot) ? a : best, angles[0])
+        ?? angle(Math.round(b.rot / 45) * 45);
+      this.snap(b);
+    });
     this.snapRails();
     this.legalize();
     this.prepareSettle(shown);
@@ -628,7 +667,7 @@ export class Sim {
     let proof: string | undefined;
     const area = { F: 0, B: 0 };
     this.b.forEach((b, i) => {
-      if (this.pinned[i]) return;
+      if (this.pinned[i] && (!this.hard || this.hardFits(i))) return;
       const c = { part: i, edge: false, rail: !!this.availableRails(i), blockers: [] };
       // Count only the portion required inside the board, inset for overlap tolerance.
       if (!c.rail && this.margin(i) >= 0) {
@@ -646,7 +685,14 @@ export class Sim {
     const frame = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
     for (const side of ['F', 'B'] as const) if (area[side] > frame + 1e-6)
       proof ??= 'Required area on ' + side + ' exceeds the board bounding box';
-    return diagnosis(this.board, unresolved, proof);
+    const result = diagnosis(this.board, unresolved, proof);
+    if (this.hard) {
+      const { composition, rules } = this.hard;
+      const poses = composition.expand(this.b.map(b => this.toPose(b, b)));
+      const broken = checkConstraints(composition.source, rules, poses);
+      result.restrictions.push(...new Set(broken.map(r => r.rule)));
+    }
+    return result;
   }
 
   private fits(i: number, others?: boolean[], conflict?: Conflict): boolean {
@@ -662,7 +708,19 @@ export class Sim {
         conflict.blockers.push({ part: j, pinned: this.pinned[j], through: b.side !== this.b[j].side });
       }
     }
+    if (!this.hardFits(i, others)) {
+      if (!conflict) return false;
+      conflict.edge = true;
+    }
     return !conflict || (!conflict.edge && !conflict.blockers.length);
+  }
+  private hardFits(i: number, others?: boolean[]): boolean {
+    return !this.hard || this.hard.fits(i, others, j => {
+      if (i === j || this.b[i].side !== this.b[j].side || this.hard!.composition.board !== this.hard!.composition.source ||
+        this.pinned[i] && this.pinned[j]) return -Infinity;
+      const a = this.margin(i), b = this.margin(j);
+      return a >= 0 && b >= 0 ? a + b - 0.001 : -Infinity;
+    });
   }
   private overlapDepth(i: number, j: number, q: Pt[], g: number): number {
     const b = this.b[i], o = this.b[j], opposite = o.side !== b.side;
@@ -680,6 +738,7 @@ export class Sim {
     for (const i of parts) {
       const b = this.b[i], g = this.margin(i), q = this.quad(b, 1, g);
       if (!this.padsFit(i)) v += 5;
+      if (!this.hardFits(i)) v += 5;
       for (let j = 0; j < this.b.length; j++) {
         if (j === i || (j < i && parts.includes(j))) continue;
         const d = this.overlapDepth(i, j, q, g);
@@ -702,8 +761,8 @@ export class Sim {
       }
       for (let r = 0.2; !spans && !ok && r < this.diag; r += r < 3 ? 0.2 : 0.5) {
         const n = Math.max(8, Math.ceil((6.28 * r) / 0.4));
-        for (let k = 0; !ok && k < n; k++) for (const turn of [0, 90]) {
-          b.rot = (or + turn) % 360; b.cx = ox + r * Math.cos((6.2832 * k) / n); b.cy = oy + r * Math.sin((6.2832 * k) / n); this.snap(b);
+        for (let k = 0; !ok && k < n; k++) for (const rot of this.hard?.rotations[i] ?? [or, (or + 90) % 360]) {
+          b.rot = rot; b.cx = ox + r * Math.cos((6.2832 * k) / n); b.cy = oy + r * Math.sin((6.2832 * k) / n); this.snap(b);
           if ((ok = this.fits(i, placed))) break;
         }
       }
@@ -712,7 +771,7 @@ export class Sim {
         const hasOppositePins = b.through || this.b.some(o => o.side !== b.side && o.through);
         for (const j of spans || hasOppositePins ? order : order.slice(0, 3)) {
           const o = this.b[j];
-          if (!placed[j] || (o.side !== b.side && !o.through && !b.through)) continue;
+          if (!placed[j] || (o.side !== b.side && !o.through && !b.through && !this.hard?.mates[i].includes(j))) continue;
           if ((ok = this.legalizePair(j, i, placed))) break;
         }
         if (!ok && !spans) {
@@ -731,6 +790,7 @@ export class Sim {
       board: this.board, pinned: this.pinned, grid: GRID, rnd: this.rnd,
       read: i => this.toPose(this.b[i], this.b[i]), put: (i, p) => this.load(i, p),
       margin: i => this.margin(i), fits: (i, placed) => this.fits(i, placed), trouble: parts => this.trouble(parts),
+      rotations: this.hard?.rotations, region: this.hard && ((i, rot) => this.hard!.regionAt(i, rot)),
       rails: i => {
         const spans = this.availableRails(i);
         return spans && this.legalRailSpots(i, this.pinned, spans).map(p => this.toPose(this.b[i], p));
@@ -767,19 +827,23 @@ export class Sim {
     const g = this.margin(i), radius = Math.hypot(b.hw, b.hh);
     const out: Spot[] = [];
     const axis = (lo: number, hi: number, origin: number) => {
+      const midpoint = (lo + hi) / 2, interval = hi - lo;
       lo = Math.ceil(lo / GRID); hi = Math.floor(hi / GRID);
-      if (lo > hi) return [];
+      if (lo > hi) return this.hard && interval >= 0 ? [midpoint] : [];
       const near = clamp(Math.round(origin / GRID), lo, hi);
       const steps = clamp(Math.ceil((hi - lo) / 10), 1, 40);
       const interior = Array.from({ length: steps - 1 }, (_, n) => Math.round(lo + (hi - lo) * (n + 1) / steps));
       return [...new Set([near, lo, Math.min(lo + 1, hi), Math.max(hi - 1, lo), hi, ...interior])].map(n => n * GRID);
     };
-    for (let turn = 0; turn < 360; turn += 45) {
-      b.rot = (at.rot + turn) % 360; b.cx = 0; b.cy = 0;
+    const rotations = this.hard?.rotations[i] ?? Array.from({ length: 8 }, (_, k) => (at.rot + k * 45) % 360);
+    for (const rot of rotations) {
+      const turn = angle(rot - at.rot);
+      b.rot = rot; b.cx = 0; b.cy = 0;
       const offsets = this.edgeQuad(b), p = this.toPose(b, b);
       const dx = offsets.map(v => v.x - p.x), dy = offsets.map(v => v.y - p.y);
-      const x = axis(Math.min(...xs) - Math.min(...dx), Math.max(...xs) - Math.max(...dx), at.cx + p.x);
-      const y = axis(Math.min(...ys) - Math.min(...dy), Math.max(...ys) - Math.max(...dy), at.cy + p.y);
+      const r = this.hard?.regionAt(i, rot);
+      const x = axis(Math.max(Math.min(...xs) - Math.min(...dx), r?.x0 ?? -Infinity), Math.min(Math.max(...xs) - Math.max(...dx), r?.x1 ?? Infinity), at.cx + p.x);
+      const y = axis(Math.max(Math.min(...ys) - Math.min(...dy), r?.y0 ?? -Infinity), Math.min(Math.max(...ys) - Math.max(...dy), r?.y1 ?? Infinity), at.cy + p.y);
       const spin = Math.min(turn, 360 - turn) / 90 * radius;
       for (const px of x) for (const py of y) {
         b.cx = px - p.x; b.cy = py - p.y;
@@ -796,6 +860,7 @@ export class Sim {
   private legalizePair(i: number, j: number, placed: boolean[]): boolean {
     const fixed = placed.slice();
     fixed[i] = false;
+    if (this.hard) fixed[j] = false;
     const a = this.legalSpots(i, fixed);
     if (!a.length) return false;
     const b = this.legalSpots(j, fixed);
@@ -803,6 +868,7 @@ export class Sim {
     const opposite = this.b[i].side !== this.b[j].side;
     const radius = this.pairRadius(this.b[i], this.b[j], this.margin(i), this.margin(j));
     let cost = Infinity, bestA, bestB;
+    const save = this.hard ? [i, j].map(k => ({ cx: this.b[k].cx, cy: this.b[k].cy, rot: this.b[k].rot })) : undefined;
     for (const u of a) {
       if (u.cost + b[0].cost >= cost) break;
       for (const v of b) {
@@ -811,11 +877,20 @@ export class Sim {
           const overlap = opposite ? this.oppositeOverlap(u.quad, v.quad, u.pins, v.pins) : quadOverlap(u.quad, v.quad);
           if (overlap.depth > 0.001) continue;
         }
+        if (this.hard) {
+          Object.assign(this.b[i], { cx: u.cx, cy: u.cy, rot: u.rot });
+          Object.assign(this.b[j], { cx: v.cx, cy: v.cy, rot: v.rot });
+          fixed[i] = fixed[j] = true;
+          if (!this.fits(i, fixed) || !this.fits(j, fixed)) continue;
+        }
         cost = u.cost + v.cost; bestA = u; bestB = v;
         break;
       }
     }
-    if (!bestA || !bestB) return false;
+    if (!bestA || !bestB) {
+      if (save) [i, j].forEach((k, n) => Object.assign(this.b[k], save[n]));
+      return false;
+    }
     const { cx, cy, rot } = bestA;
     Object.assign(this.b[i], { cx, cy, rot });
     Object.assign(this.b[j], { cx: bestB.cx, cy: bestB.cy, rot: bestB.rot });
@@ -879,6 +954,7 @@ export class Sim {
     for (const i of parts) if (this.b[i].rot % 90 && !this.availableRails(i)) c += 0.3 * this.params.detent; // 45s are fine, 90s are nicer
     if (this.settleGrouping && this.schematicGrouping) c += this.settleGrouping * this.schematicGrouping.local(parts);
     if (this.routingMargins) c += this.routingSpace(parts, this.routingMargins);
+    if (this.wishes) c += this.wishes.local(parts);
     return c;
   }
 
@@ -941,7 +1017,9 @@ export class Sim {
       const spans = this.availableRails(i);
       const parts = [i]; let j = -1;
       if (kind > 0.85) {
-        j = free[(this.rnd() * free.length) | 0];
+        const mates = this.hard?.mates[i].filter(k => !this.pinned[k]);
+        const partners = mates?.length && this.rnd() < 0.75 ? mates : free;
+        j = partners[(this.rnd() * partners.length) | 0];
         if (j === i || !!spans !== !!this.availableRails(j) || (!spans && this.b[j].side !== b.side)) continue;
         parts.push(j);
       }
@@ -950,8 +1028,12 @@ export class Sim {
         const rail = this.railFor(i)!, current = this.toPose(b, b);
         if (j >= 0) {
           const theirs = this.railFor(j)!;
-          const to = spans.find(span => span.a === theirs.a);
-          const from = this.availableRails(j)!.find(span => span.a === rail.a);
+          const paired = this.hard?.mates[i].includes(j);
+          const same = (a: Rail, b: Rail) => a.a === b.a || !!this.hard &&
+            (paired || a.a.x === b.a.x && a.a.y === b.a.y) &&
+            Math.abs(a.outward.x - b.outward.x) < 1e-5 && Math.abs(a.outward.y - b.outward.y) < 1e-5;
+          const to = spans.find(span => same(span, theirs));
+          const from = this.availableRails(j)!.find(span => same(span, rail));
           if (!to || !from) continue;
           this.load(i, railPose(to, railDistance(to, this.toPose(this.b[j], this.b[j])), GRID));
           this.load(j, railPose(from, railDistance(from, current), GRID));
@@ -964,7 +1046,11 @@ export class Sim {
           this.load(i, railPose(rail, railDistance(rail, current) + slide, GRID));
         }
       } else if (j >= 0) { const o = this.b[j]; [b.cx, o.cx] = [o.cx, b.cx]; [b.cy, o.cy] = [o.cy, b.cy]; if (this.rnd() < 0.5) [b.rot, o.rot] = [o.rot, b.rot]; this.snap(b); this.snap(o); }
-      else if (kind < 0.2) { b.rot = (b.rot + 45 * (1 + ((this.rnd() * 7) | 0))) % 360; this.snap(b); }
+      else if (kind < 0.2) {
+        const angles = this.hard?.rotations[i] ?? this.hard?.preferred[i];
+        b.rot = angles?.length ? angles[(this.rnd() * angles.length) | 0] : (b.rot + 45 * (1 + ((this.rnd() * 7) | 0))) % 360;
+        this.snap(b);
+      }
       else if (kind < 0.4 && this.partNets[i].length) {
         // Let one band snap: hop next to the pad at its other end.
         const n = this.nets[this.partNets[i][(this.rnd() * this.partNets[i].length) | 0]];
@@ -1032,6 +1118,10 @@ export class Sim {
     this.relink();
     // Where the user pinned a part is their choice; a round hole in a rounded corner must not fail every layout.
     this.legal = this.b.every((_, i) => this.pinned[i] || this.fits(i));
+    if (this.legal && this.hard) {
+      const { composition, rules } = this.hard;
+      this.legal = !checkConstraints(composition.source, rules, composition.expand(this.poses)).length;
+    }
     this.congestionGrid = null;
     this.done = true;
   }
