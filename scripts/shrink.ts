@@ -10,7 +10,7 @@ import { scramble } from './scramble.ts';
 import { CORES, Pool, routeLimit, runKicad } from './pool.ts';
 
 interface Route { score: number; unrouted: number; violations: number; vias: number; track_mm: number; seconds: number }
-interface Layout { overall: { width: number; height: number }; route: Route; path: string; poses: Pose[]; area: number }
+interface Layout { overall: { width: number; height: number }; route: Route; placed: string; path: string; poses: Pose[]; area: number }
 interface Candidate { poses: Pose[]; gap: number; seed: number; cost: number }
 interface Attempt extends Reduction {
   width: number; height: number; areaPercent: number | null; retry: number;
@@ -132,45 +132,70 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
     await run('resize', [pcb, source, '--dx', String(dx), '--dy', String(dy),
       ...prefixes.flatMap(p => ['--pin', p])]);
   }
-  const failed: string[] = [];
-  const route = async (placed: string, path: string, fast: boolean): Promise<Route | null> => {
-    try {
-      // Only the optimizer at the end of a full route uses several threads, so reserve fewer cores than that.
-      const threads = fast ? 1 : Math.min(4, jobs), limit = fast ? 300 : 600;
-      const output = await run('route', [placed, path, '--tool', freerouting!, '--reference', reference, '--threads', String(threads), '--json',
-        '--timeout', String(limit), ...(fast ? ['--fast'] : goals.unrouted === 0 ? ['--give-up', '6'] : [])], fast ? 1 : 2, routeLimit(limit));
-      const line = output.split(/\r?\n/).reverse().find(l => l.startsWith('{'));
-      if (!line) throw new Error('router returned no score');
-      const route: Route = JSON.parse(line);
-      if (![route.score, route.unrouted, route.violations, route.vias, route.track_mm].every(Number.isFinite))
-        throw new Error('router returned an invalid score');
-      return route;
-    } catch (error) {
-      failed.push(String(error));
-      return null;
-    }
-  };
-  // Band length hardly predicts routing, so every distinct layout gets a quick route and the best get a full one.
+  // Band length hardly predicts routing, so every distinct layout may get a quick route. Most answers come much
+  // sooner: one that meets the goals settles the size, and so does a first handful that is nowhere near.
+  const failed: string[] = [], screened: Layout[] = [];
+  let settled: ((layout: Layout | null) => void) | undefined, done = false;
+  const decided = new Promise<Layout | null>(resolve => { settled = layout => { done = true; resolve(layout); }; });
   const distinct = [...new Map(candidates.map(c => [JSON.stringify(c.poses), c])).values()];
-  const screened = await Promise.all(distinct.map(async (candidate, index) => {
-    const base = join(dir, `candidate-${index + 1}`), placed = `${base}.kicad_pcb`;
+  const quick = Promise.all(distinct.map(async (candidate, index) => {
+    const base = join(dir, `candidate-${index + 1}`), placed = `${base}.kicad_pcb`, path = `${base}-fast.kicad_pcb`;
     writeFileSync(`${base}.json`, JSON.stringify({ poses: Object.fromEntries(board.parts.flatMap((p, i) => pinned[i] ? [] : [[p.id, candidate.poses[i]]])) }));
-    await run('apply', [source, `${base}.json`, placed, '--clear-routing']);
-    return { candidate, base, placed, fast: await route(placed, `${base}-fast.kicad_pcb`, true) };
-  }));
-  const finalists = screened.flatMap(s => s.fast ? [{ ...s, fast: s.fast }] : [])
-    .sort((a, b) => a.fast.score - b.fast.score).slice(0, keep);
-  const layouts = (await Promise.all(finalists.map(async ({ candidate, base, placed }) => {
-    const path = `${base}-routed.kicad_pcb`, full = await route(placed, path, false);
-    return full ? [{ overall: overallSize(board, candidate.poses), route: full, path, poses: candidate.poses, area }] : [];
-  }))).flat().sort((a, b) => a.route.score - b.route.score);
-  const best: Layout | null = layouts[0] ?? null, accepted = layouts.find(l => meetsGoals(l.route)) ?? null;
-  const closest = screened.flatMap(s => s.fast ?? []).sort((a, b) => a.score - b.score)[0];
-  report({ ...attempt, pass: !!accepted, best: (accepted ?? best)?.route ?? closest, problem: failed.join('\n') });
-  return { result: accepted };
+    const route = await pool.run(async () => {
+      if (done) return null;
+      const applied = await runKicad(python, [kicad('apply'), source, `${base}.json`, placed, '--clear-routing']);
+      if (!applied.ok) throw new Error(applied.stderr);
+      return done ? null : routeBoard(placed, path, true);
+    }).catch(error => { failed.push(String(error)); return null; });
+    if (!route || done) return;
+    const layout = { overall: overallSize(board, candidate.poses), route, placed, path, poses: candidate.poses, area };
+    screened.push(layout);
+    if (meetsGoals(route)) settled!(layout);
+    else if (screened.length >= SAMPLE && screened.every(hopeless)) settled!(null);
+  })).then(() => settled!(null));
+  let accepted = await decided;
+  screened.sort((a, b) => a.route.score - b.route.score);
+  if (!accepted && !screened.every(hopeless)) {
+    await quick;
+    // Close: the full router may find the last few.
+    const finals = await Promise.all(screened.filter(s => !hopeless(s)).slice(0, keep).map(s => finish(s).catch(error => { failed.push(String(error)); return s; })));
+    screened.push(...finals);
+    screened.sort((a, b) => a.route.score - b.route.score);
+    accepted = finals.filter(s => meetsGoals(s.route)).sort((a, b) => a.route.score - b.route.score)[0] ?? null;
+  }
+  const closest = accepted ?? screened[0];
+  report({ ...attempt, pass: !!accepted, best: closest?.route, problem: failed.join('\n') });
+  return { result: accepted, retry: !!closest && !hopeless(closest) };
+}
+
+/** Too many missing connections for the full router or another handful of layouts to make up. */
+const SAMPLE = 12, NEAR = 3;
+const hopeless = (s: Layout) => s.route.unrouted > (goals.unrouted ?? 0) + NEAR;
+
+async function routeBoard(placed: string, path: string, fast: boolean): Promise<Route> {
+  const threads = fast ? 1 : Math.min(4, jobs), limit = fast ? 300 : 600;
+  const result = await runKicad(python, [kicad('route'), placed, path, '--tool', freerouting!, '--reference', reference, '--threads', String(threads), '--json',
+    '--timeout', String(limit), ...(fast ? ['--fast'] : goals.unrouted === 0 ? ['--give-up', '6'] : [])], routeLimit(limit));
+  const line = result.stdout.split(/\r?\n/).reverse().find(l => l.startsWith('{'));
+  if (!result.ok || !line) throw new Error(result.stderr.trim() || 'router returned no score');
+  const route: Route = JSON.parse(line);
+  if (![route.score, route.unrouted, route.violations, route.vias, route.track_mm].every(Number.isFinite))
+    throw new Error('router returned an invalid score');
+  return route;
+}
+
+/** Route a layout in full, including the optimizer. Only that uses several threads, so reserve fewer cores than that. */
+async function finish(layout: Layout): Promise<Layout> {
+  const path = layout.path.replace(/-fast\.kicad_pcb$/, '-routed.kicad_pcb');
+  return { ...layout, path, route: await pool.run(() => routeBoard(layout.placed, path, false), 2) };
 }
 
 const best = await searchSizes({ width, height, minWidth, minHeight, axis, step, probes: Math.max(1, Math.floor(jobs / 5)) }, judge, entry => entry.result.area);
+if (best && best.result.path.endsWith('-fast.kicad_pcb')) {
+  // The search only asked whether it can be routed; tidy up the winner.
+  const full = await finish(best.result).catch(() => null);
+  if (full && meetsGoals(full.route) && full.route.score < best.result.route.score) best.result = full;
+}
 const seconds = (performance.now() - startTime) / 1000;
 console.log('\nSize (mm)           Area      Result       Score  Open  Viol  Vias  Track');
 for (const a of attempts) {
