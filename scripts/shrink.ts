@@ -71,7 +71,7 @@ for (const item of v.goal.split(',')) {
   goals[key === 'track' ? 'track_mm' : key] = limit;
 }
 const limits = Object.entries(goals) as [keyof typeof goals, number][];
-const meetsGoals = (r: Route) => limits.every(([key, max]) => r[key] <= max);
+const meetsGoals = (r: Route) => !r.hard && limits.every(([key, max]) => r[key] <= max);
 const original: Board = JSON.parse(readFileSync(json, 'utf8'));
 const settings = simSettings(new Sim(original, original.starts.human).params, v.set);
 const minGap = numeric(settings.gap === undefined ? v['min-gap'] : String(settings.gap), '--min-gap', 0);
