@@ -9,7 +9,9 @@ import unittest
 import pcbnew
 
 import route
+from areas import overlaps
 from ground import ground_nets, is_ground
+from route_faults import describe_faults
 from zones import compare_zones, inventory, prepare_zones, repour
 
 
@@ -87,6 +89,91 @@ class ZonesTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", route.__file__, str(board), *map(str, args)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=90, env={**os.environ, "TEMP": str(self.work), "TMP": str(self.work)})
+
+    def placed_copy(self, board):
+        source = self.work / "source.kicad_pcb"
+        route.save(board, source)
+        return route.load(source)
+
+    def test_follow_rotates_local_pour_and_leaves_large_and_untouched_pours(self):
+        reference = board_with_pads(("VCC", 5, 5, True), ("VCC", 8, 5, True), ("GND", 15, 10, True))
+        add_zone(reference, "VCC", "local", [pcbnew.F_Cu, pcbnew.B_Cu], 3, (3, 3, 10, 7))
+        add_zone(reference, "GND", "plane", [pcbnew.F_Cu], 0, (0.1, 0.1, 29.9, 19.9))
+        placed = self.placed_copy(reference)
+        changes = {}
+        before = {z.key: z for z in inventory(placed)}
+        prepare_zones(placed, "follow", reference, (), {}, changes)
+        self.assertEqual(changes, {})
+        self.assertEqual(before, {z.key: z for z in inventory(placed)})
+        for f in placed.GetFootprints():
+            if f.GetReference() in {"U1", "U2"}:
+                f.SetOrientationDegrees(90)
+                f.SetPosition(point(20, 12 if f.GetReference() == "U1" else 9))
+        lineage = {}
+        prepare_zones(placed, "follow", reference, (), lineage, changes)
+        zones = {z.GetZoneName(): z for z in placed.Zones()}
+        self.assertEqual(zones["local"].Outline().BBox().GetLeft(), pcbnew.FromMM(18))
+        self.assertEqual(zones["local"].Outline().BBox().GetTop(), pcbnew.FromMM(7))
+        self.assertAlmostEqual(zones["local"].Outline().Area() / 1e12, 28)
+        after = {z.key: z for z in inventory(placed)}
+        self.assertEqual([z for z in before.values() if z.key[2] == "plane"],
+                         [z for z in after.values() if z.key[2] == "plane"])
+        local = next(k for k in before if k[2] == "local")
+        self.assertEqual(after[local].settings, before[local].settings)
+        self.assertEqual(changes, {after[local].uuid: {"action": "moved"}})
+
+    def test_follow_refits_clips_and_reports_separated_pads(self):
+        reference = board_with_pads(("VCC", 5, 5, True), ("VCC", 8, 5, True), ("GND", 15, 5, True))
+        add_zone(reference, "VCC", "local", [pcbnew.F_Cu], 3, (3, 3, 10, 7))
+        add_zone(reference, "GND", "other", [pcbnew.F_Cu], 3, (14, 3, 17, 7))
+        rule = add_zone(reference, "GND", "exclusion", [pcbnew.F_Cu], 0, (10, 5.8, 14, 8))
+        rule.SetIsRuleArea(True)
+        rule.SetDoNotAllowZoneFills(True)
+        rule.SetNetCode(0)
+        placed = self.placed_copy(reference)
+        parts = {f.GetReference(): f for f in placed.GetFootprints()}
+        parts["U1"].SetPosition(point(10, 5))
+        parts["U2"].SetPosition(point(13, 5))
+        parts["U2"].SetOrientationDegrees(90)
+        changes = {}
+        prepare_zones(placed, "follow", reference, (), {}, changes)
+        zones = {z.GetZoneName(): z for z in placed.Zones()}
+        local = zones["local"]
+        self.assertEqual(changes[local.m_Uuid.AsString()], {"action": "refit"})
+        self.assertFalse(overlaps(local.Outline(), zones["other"].Outline()))
+        self.assertFalse(overlaps(local.Outline(), zones["exclusion"].Outline()))
+        self.assertTrue(all(local.Outline().Collide(p.GetPosition())
+                            for p in placed.GetPads() if p.GetNetname() == "VCC"))
+
+        placed = self.placed_copy(reference)
+        parts = {f.GetReference(): f for f in placed.GetFootprints()}
+        parts["U2"].SetPosition(point(26, 5))
+        changes = {}
+        prepare_zones(placed, "follow", reference, (), {}, changes)
+        pcbnew.ZONE_FILLER(reference).Fill(reference.Zones())
+        before = inventory(placed)
+        pcbnew.ZONE_FILLER(placed).Fill(placed.Zones())
+        report, hard = compare_zones("follow", inventory(reference), before, inventory(placed), {}, changes)
+        self.assertEqual(report["missing"][0]["reason"], "pads too far apart")
+        self.assertEqual(hard, 1)
+
+    def test_corridor_reports_ends_and_blocks_on_other_nets_and_rule_areas(self):
+        board = board_with_pads(("VCC", 4, 5, False), ("VCC", 16, 5, False), ("GND", 7, 5, True),
+                                ("GND", 10, 5, False), ("GND", 9, 9, False))
+        add_zone(board, "GND", "foreign", [pcbnew.B_Cu], 3, (6, 4, 8, 6))
+        add_zone(board, "VCC", "same", [pcbnew.F_Cu], 3, (5, 4, 6, 6))
+        rule = add_zone(board, "GND", "blocked", [pcbnew.F_Cu], 0, (13, 4, 14, 6))
+        rule.SetIsRuleArea(True)
+        rule.SetDoNotAllowTracks(True)
+        ends = [p for p in board.GetPads() if p.GetNetname() == "VCC"]
+        report = {"unconnected_items": [{"items": [
+            {"description": "Pad 1 [VCC]", "uuid": p.m_Uuid.AsString(),
+             "pos": {"x": p.GetPosition().x / 1e6, "y": p.GetPosition().y / 1e6}} for p in ends]}], "violations": []}
+        fault, = describe_faults(board, report, report, {}, {})
+        self.assertEqual(fault["nets"], ["VCC"])
+        self.assertEqual(set(e["ref"] for e in fault["endpoints"]), {"U1", "U2"})
+        self.assertEqual(set(b["kind"] for b in fault["blockers"]), {"pad", "hole", "body", "pour", "rule area"})
+        self.assertFalse({"same", "U5"} & {b["ref"] for b in fault["blockers"]})
 
     def test_ground_domains_and_standardized_pours(self):
         for name in ("GND", "AGND", "DGND", "PGND", "GNDA", "GNDD", "GNDREF", "GND1",

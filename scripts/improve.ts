@@ -1,14 +1,14 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import type { CompiledConstraints } from '../src/engine/constraints.ts';
 import { loadBoard, wishReport } from './board.ts';
 import { criticalWeights, withCriticalScore } from './critical.ts';
 import { compareRoutes, isFaultFree } from './ranking.ts';
-import { place } from './place-worker.ts';
 import { CORES, simSettings } from './pool.ts';
-import type { SimParams } from '../src/engine/sim.ts';
-import type { Board, Pose, Pt } from '../src/engine/types.ts';
+import type { Pose } from '../src/engine/types.ts';
+import { clearedFault, faultHistory, repairProposer, strategyTable } from './repair.ts';
+import type { Attempt } from './repair.ts';
+import { DUPLICATE_DISTANCE, layoutDistance } from './rough.ts';
 
 import { constraintsFile, createRouting, routingFlags, saveBest } from './routing.ts';
 import type { RouteScore, RoutingResult as Routing } from './routing.ts';
@@ -20,8 +20,9 @@ export interface Candidate {
   variant?: string;
   parent?: string;
   seed?: number;
+  attempt?: Attempt;
 }
-interface Ranked { candidate: Candidate; full: RouteScore }
+interface Ranked { candidate: Candidate; full: RouteScore; fast?: RouteScore }
 interface Trial { candidate: Candidate; fast?: Routing; rejection?: Routing; full?: Routing }
 interface Round {
   number: number;
@@ -36,6 +37,8 @@ interface SearchOptions {
   beam: number;
   jobs: number;
   expired?: () => boolean;
+  distance?: (a: Pose[], b: Pose[]) => number;
+  observe?: (route: RouteScore) => void;
 }
 type Propose = (parent: Ranked, seed: number, child: number, shake: boolean) => Candidate | undefined;
 type Judge = (candidate: Candidate, mode: 'fast' | 'full', fallback?: boolean) => Promise<Routing>;
@@ -55,12 +58,22 @@ export async function improve(
 ) {
   const full = await judge(start, 'full');
   if (full.failed) throw new Error(`starting layout failed: ${full.error}${full.log ? ` (${full.log})` : ''}`);
+  options.observe?.(full);
   let beam: Ranked[] = [{ candidate: start, full }];
   const history: Round[] = [];
   const record = (number: number, shake: boolean, trials: Trial[]) => {
     const round = { number, shake, best: beam[0], beam, trials };
     history.push(round);
     report(round);
+  };
+  const distinct = <T extends { candidate: Candidate }>(ranked: T[], limit: number) => {
+    const keep: T[] = [];
+    for (const entry of ranked) {
+      if (keep.length >= limit) break;
+      if (!options.distance || keep.every(k => options.distance!(k.candidate.poses, entry.candidate.poses) > DUPLICATE_DISTANCE))
+        keep.push(entry);
+    }
+    return keep;
   };
   const seen = new Set([poseKey(start.poses)]);
   const expired = options.expired ?? (() => false);
@@ -75,7 +88,10 @@ export async function improve(
         const candidate = propose(parent, ++seed, child, shake);
         if (!candidate) continue;
         const key = poseKey(candidate.poses);
-        if (seen.has(key)) continue;
+        if (seen.has(key)) {
+          if (candidate.attempt) candidate.attempt.outcome = 'duplicate';
+          continue;
+        }
         seen.add(key);
         trials.push({ candidate });
       }
@@ -94,15 +110,34 @@ export async function improve(
         }
       });
     }
-    const shortlist = trials.flatMap(trial => trial.fast && !trial.fast.failed ? [{ trial, fast: trial.fast }] : [])
-      .sort((a, b) => compareRoutes(a.fast, b.fast))
-      .slice(0, Math.max(2, options.beam)).map(({ trial }) => trial);
-    await parallel(shortlist, options.jobs, async trial => {
+    const screened = trials.flatMap(trial => trial.fast && !trial.fast.failed ? [{ trial, candidate: trial.candidate, fast: trial.fast }] : [])
+      .sort((a, b) => compareRoutes(a.fast, b.fast));
+    const shortlist = distinct(screened, Math.max(2, options.beam));
+    await parallel(shortlist, options.jobs, async ({ trial }) => {
       if (!expired()) trial.full = await judge(trial.candidate, 'full');
     });
-    const entrants = shortlist.flatMap(({ candidate, full }) => full && !full.failed ? [{ candidate, full }] : []);
+    for (const { candidate, fast, full } of trials) {
+      const previous = beam.find(p => p.candidate.id === candidate.parent);
+      const attempt = candidate.attempt;
+      const routed = full && !full.failed ? full : fast && !fast.failed ? fast : undefined;
+      if (routed) options.observe?.(routed);
+      if (!attempt || !previous || !routed) continue;
+      const evidence = routed === full ? 'full' : 'fast';
+      const before = previous[evidence];
+      if (!before) continue;
+      if (attempt.fault) {
+        const cleared = clearedFault(attempt.fault, before, routed);
+        if (cleared === undefined) continue;
+        attempt.outcome = cleared ? 'cleared' : 'still present';
+      } else {
+        attempt.outcome = compareRoutes(routed, before) < 0 ? 'improved' : 'unchanged';
+      }
+      attempt.evidence = evidence;
+    }
+    const entrants = shortlist.flatMap(({ candidate, fast, trial: { full } }) =>
+      full && !full.failed ? [{ candidate, full, fast }] : []);
     const previous = beam[0].full;
-    beam = [...beam, ...entrants].sort((a, b) => compareRoutes(a.full, b.full)).slice(0, options.beam);
+    beam = distinct([...beam, ...entrants].sort((a, b) => compareRoutes(a.full, b.full)), options.beam);
     record(number, shake, trials);
     if (compareRoutes(beam[0].full, previous) < 0) stalled = 0;
     else if (shake) break;
@@ -110,54 +145,6 @@ export async function improve(
     shake = stalled >= 2;
   }
   return { best: beam[0], history };
-}
-
-const distance = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
-
-function placementProposer(board: Board, compiled: CompiledConstraints, pinned: boolean[], params: Partial<SimParams>): Propose {
-  return ({ candidate: parent, full }, seed, child, shake) => {
-    const faulted = !isFaultFree(full);
-    const points = faulted ? full.hot : full.via_positions;
-    const local = [...new Map(points.map(p => [`${p.x},${p.y}`, p])).values()];
-    // Every shaken child loosens the parts around another crowded spot.
-    const crowded = shake ? local.map(point => ({ point, count: points.filter(p => distance(p, point) <= 4).length }))
-      .sort((a, b) => b.count - a.count) : [];
-    const worst = crowded[Math.floor(child * crowded.length / 11) % (crowded.length || 1)]?.point;
-    const strategy = child % 4;
-    const variants = faulted ? ['local', 'wider', 'space', 'congestion'] : ['shorter', 'fewer-vias', 'space', 'congestion'];
-    const variant = shake ? 'shake' : variants[strategy];
-    const settings = { layers: board.layers ?? 2, ...params };
-    if (variant === 'space') settings.halo = (params.halo ?? 0) + 0.25;
-    if (variant === 'congestion') settings.congestion = (params.congestion ?? 0) + 0.8;
-    if (variant === 'shorter') settings.crossCost = (params.crossCost ?? 1.5) * 0.5;
-    if (variant === 'fewer-vias') settings.crossCost = (params.crossCost ?? 1.5) + 1.5;
-    let start = parent.poses;
-    let fixed = pinned;
-    if (shake) {
-      const focus = worst ?? start.find((_, i) => !pinned[i] && !board.parts[i].connector);
-      if (!focus) return;
-      const neighbors = start.map((pose, i) => ({ i, d: distance(pose, focus) }))
-        .filter(({ i }) => !pinned[i] && !board.parts[i].connector)
-        .sort((a, b) => a.d - b.d).slice(0, 6);
-      const selected = new Map(neighbors.map(({ i }, rank) => [i, rank]));
-      fixed = pinned.map((pin, i) => pin || !selected.has(i));
-      start = start.map((pose, i) => {
-        const rank = selected.get(i);
-        if (rank === undefined) return pose;
-        const angle = 2 * Math.PI * (rank / selected.size + (seed * 0.618) % 1);
-        return { x: focus.x + 6 * Math.cos(angle), y: focus.y + 6 * Math.sin(angle), rot: pose.rot + 90 };
-      });
-      const settled = place({ board, start, seed, settings, pinned: fixed }, compiled);
-      if (!settled.legal) return;
-      start = settled.poses;
-    }
-    const hot = !faulted ? local : variant === 'local' && local.length ? [local[(seed - 1) % local.length]] : local;
-    const heat = shake ? 0.85 : [0.12, 0.32, 0.48, 0.6][strategy];
-    const hotRadius = shake ? 7 : [2.5, 5, 3.5, 4.5][strategy];
-    const placed = place({ board, start, seed, settings, pinned: fixed,
-      refine: { ticks: 180, heat, hot: shake && worst ? [worst] : hot, hotRadius } }, compiled);
-    if (placed.legal) return { id: `child-${seed}`, poses: placed.poses, variant, parent: parent.id, seed };
-  };
 }
 
 async function main() {
@@ -220,8 +207,13 @@ async function main() {
     return result.failed ? result : withCriticalScore(result, weights);
   };
   const history: Round[] = [];
+  const attempts: Attempt[] = [];
+  const failures = faultHistory();
+  const propose = repairProposer(board, compiled, pinned, settings, failures, attempts, values.zones === 'follow');
   let saved: string | undefined;
-  const results = await improve({ id: 'start', poses }, options, placementProposer(board, compiled, pinned, settings), judge, round => {
+  const results = await improve({ id: 'start', poses },
+    { ...options, distance: layoutDistance(board), observe: failures.observe },
+    ({ candidate, full }, seed, _child, shake) => propose(candidate, full, seed, shake), judge, round => {
     const { full, candidate } = round.best;
     if (saved !== candidate.id) {
       saveBest(out, file(candidate.id, '-full.kicad_pcb'), file(candidate.id, '.json'), [json, reference, ...routing.inputs]);
@@ -234,7 +226,9 @@ async function main() {
     console.log(`${label}  ${isFaultFree(full) ? 'best' : 'best incomplete'} ${candidate.id}  score ${full.score.toFixed(1)}${critical}  hard ${full.hard ?? 0}  unrouted ${full.unrouted}  violations ${full.violations}  vias ${full.vias}  track ${full.track_mm.toFixed(1)} mm`);
   });
   for (const line of wishReport(board, compiled, results.best.candidate.poses)) console.log(line);
-  if (weights) writeFileSync(file('results', '.json'), JSON.stringify(results, null, 2));
+  const strategies = strategyTable(attempts);
+  if (strategies.length) console.table(strategies);
+  writeFileSync(file('results', '.json'), JSON.stringify({ ...results, attempts, strategies, faults: failures.summary() }, null, 2));
 }
 
 if (import.meta.main) await main();

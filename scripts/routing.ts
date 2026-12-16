@@ -23,6 +23,15 @@ export function atomicWrite(file: string, data: string) {
 export const writeJson = (file: string, data: unknown) => atomicWrite(file, JSON.stringify(data, null, 2) + '\n');
 export const readJson = <T>(file: string): T => JSON.parse(readFileSync(file, 'utf8'));
 
+export interface RouteFault {
+  kind: string;
+  nets: string[];
+  parts: string[];
+  pins: string[];
+  endpoints: (Pt & { part?: string; pad?: string; ref?: string; kind: string; net: string })[];
+  blockers: { kind: string; parts: string[]; net: string; layers: string[]; ref: string }[];
+}
+
 export interface RouteScore extends CriticalRoute, RouteFaults {
   failed?: false;
   score: number;
@@ -32,6 +41,7 @@ export interface RouteScore extends CriticalRoute, RouteFaults {
   track_mm: number;
   seconds?: number;
   hot: (Pt & { kind: string; refs: string[] })[];
+  fault_details?: RouteFault[];
   via_positions: Pt[];
   constraints?: unknown[];
 }
@@ -175,7 +185,8 @@ export function createRouting(out: string, source: string, flags: Flags, default
   const rules = flags.rules ? resolve(flags.rules) : existsSync(project) ? project : undefined;
   const constraints = constraintsFile(source, flags);
   const zones = flags.zones ?? defaults.zones;
-  if (zones && !['preserve', 'rebuild', 'standardized'].includes(zones)) throw new Error('--zones must be preserve, rebuild or standardized');
+  if (zones && !['preserve', 'follow', 'rebuild', 'standardized'].includes(zones))
+    throw new Error('--zones must be preserve, follow, rebuild or standardized');
   if (flags.fanout && !['on', 'off', 'both'].includes(flags.fanout)) throw new Error('--fanout must be on, off or both');
   const passes = positive(flags.passes, 'passes'), threads = positive(flags.threads, 'threads');
   const timeout = positive(flags.timeout, 'timeout'), fastTimeout = positive(flags['fast-timeout'], 'fast-timeout');
