@@ -2,7 +2,7 @@ import { bounds, enters } from './constraint-geometry.ts';
 import { boxCorners } from './geometry.ts';
 import { edgeRuns, connectorRails, nearestRail } from './rails.ts';
 import type { Rail } from './rails.ts';
-import type { Board, Box, Part, Pose, Pt } from './types.ts';
+import type { Board, Box, Part, Pose } from './types.ts';
 import type { PartRole } from './roles.ts';
 
 export interface Antenna {
@@ -71,7 +71,7 @@ export function bodyEnters(box: Box, at: Pose, other: Part, pose: Pose): boolean
   return q.x0 < s.x1 && q.x1 > s.x0 && q.y0 < s.y1 && q.y1 > s.y0 && enters(points, quad);
 }
 
-export function marginStrips(box: Box, keepout: Box): Box[] {
+function marginStrips(box: Box, keepout: Box): Box[] {
   return [
     { ...box, x1: keepout.x0 }, { ...box, x0: keepout.x1 },
     { ...keepout, y0: box.y0, y1: keepout.y0 }, { ...keepout, y0: keepout.y1, y1: box.y1 },

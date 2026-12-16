@@ -19,7 +19,7 @@ const mounting = /mounting[ _-]?hole/i;
 export const isMountingHole = (p: Part) => mounting.test([p.footprint, p.symbol].join(' ')) ||
   !!p.through?.length && mounting.test(p.value) ||
   /^(?:H|MH)\d/i.test(p.ref) && (!!p.through?.length || p.pads.length <= 1 && p.pads.every(q => !q.net));
-export const isAntennaModule = (p: Part) => !!p.antennaKeepout && /^U\d/i.test(p.ref) ||
+const isAntennaModule = (p: Part) => !!p.antennaKeepout && /^U\d/i.test(p.ref) ||
   /(?:ESP[\w-]*[-_]WROOM[-_](?:02|32E?)(?![\w-])|antenna[ _-]+module)/i.test(metadata(p));
 const ground = (board: Board, net: string) => isGround(net) || /^GNDREF$/i.test(net) ||
   (board.constraints as { groundNets?: string[] } | undefined)?.groundNets?.some(pattern => glob(pattern).test(net));

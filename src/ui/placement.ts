@@ -31,7 +31,7 @@ export function parseBoard(value: unknown): Board {
   return board;
 }
 
-export const samePose = (a: Pose, b: Pose) =>
+const samePose = (a: Pose, b: Pose) =>
   Math.hypot(a.x - b.x, a.y - b.y) <= 0.001 && angleError(a.rot, b.rot) <= 0.001;
 
 export function makeSimulation(prepared: Prepared, layout: Layout, movable?: Set<number>) {

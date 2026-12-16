@@ -1,8 +1,8 @@
 import { prepareBoard } from '../engine/board.ts';
 import { glob } from '../engine/constraint-schema.ts';
-import { boxCorners, quadOverlap, toWorld } from '../engine/geometry.ts';
+import { boxCorners, quadOverlap } from '../engine/geometry.ts';
 import { netWeights } from '../engine/nets.ts';
-import type { Board, Box, Pose, Pt } from '../engine/types.ts';
+import type { Board, Box, Pt } from '../engine/types.ts';
 import { drawBoard, drawOrder, fitBounds, hit, pointerWorld, rectangle, theme } from './board-view.ts';
 import type { Camera } from './board-view.ts';
 import { comparison, writeMetrics } from './compare.ts';
@@ -10,7 +10,7 @@ import { commit, editRules, historyFor, poseExport, redo, undo } from './editor-
 import type { History, Layout } from './editor-state.ts';
 import { control, inspector, keepouts } from './inspector.ts';
 import { bandSource, congestion, inspect, makeSimulation, parseBoard } from './placement.ts';
-import type { Finding, Prepared } from './placement.ts';
+import type { Prepared } from './placement.ts';
 
 declare const BOARDS: Board[];
 

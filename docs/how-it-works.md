@@ -23,6 +23,7 @@ Other forces and rules can be added on top:
 
 - Connectors slide along the board edge, facing out.
 - Copper-free antenna areas that belong to a part move with it and keep other parts out.
+- A [constraints file](constraints.md) adds hard rules, which every legal layout keeps, and wishes, which count toward the placement cost.
 - Schematic hints tie capacitors to their chip and gather related parts.
 - Critical nets can pull harder.
 
@@ -34,18 +35,19 @@ Short bands alone do not make a board that routes: the tightest layouts often fa
 
 1. **Placement cost.** Band length and crossings, known as soon as a run ends.
 2. **Rough router** (optional, in Rust). A coarse grid router that ranks a layout in milliseconds. Its tracks are never used.
-3. **Quick route.** Freerouting with at most six passes and no optimiser.
-4. **Full route.** Freerouting with all its passes, judged by KiCad's rule check.
+3. **Placement check.** KiCad checks the unrouted board, and layouts with new faults are skipped.
+4. **Quick route.** Freerouting with at most six passes and no optimiser.
+5. **Full route.** Freerouting with all its passes, judged by KiCad's rule check.
 
-The final score is:
+Fewer faults always win, in this order: failed routes, hard faults, new rule violations, missing connections. A broken hard rule and a lost copper pour are hard faults. The score decides between layouts with equal faults:
 
 ```
 track in mm  +  5 per via  +  200 per missing connection or new rule violation
 ```
 
-Every layout gets the same treatment, the original included. Old tracks, vias and copper areas are removed, and one ground pour covers the whole board on every copper layer. Faults the reference board already has are excused.
+Every layout gets the same treatment, the original included. Old tracks and vias are removed, and the board's own copper pours are kept and refilled. Faults the reference board already has are excused.
 
-The score cannot see anything KiCad's rules do not cover, such as antennas, heat, current or high-voltage spacing.
+The checks cannot see anything that KiCad's rules and your constraints do not cover, such as heat, current or an unmarked high-voltage net.
 
 ## Routing thin, then widening
 

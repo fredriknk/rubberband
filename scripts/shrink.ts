@@ -280,7 +280,7 @@ const measurements = [];
 if (best && repeat) {
   const { nx, ny, sx, sy } = sizeGrid(search);
   const x = Math.round(best.reduction.dx / sx), y = Math.round(best.reduction.dy / sy);
-  const neighbors = axis === 'fixed-aspect' ? [[1, 1]] : [[1, 0], [0, 1]].filter(([u, w]) => u ? nx > 0 : ny > 0);
+  const neighbors = axis === 'fixed-aspect' ? [[1, 1]] : [[1, 0], [0, 1]].filter(([u]) => u ? nx > 0 : ny > 0);
   const sizes = [best.reduction];
   for (const direction of [-1, 1]) {
     const candidate = neighbors.map(([u, w]) => [x + direction * u, y + direction * w])

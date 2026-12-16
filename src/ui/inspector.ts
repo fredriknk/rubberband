@@ -8,7 +8,7 @@ export function control<T extends HTMLElement>(id: string): T {
 }
 
 const dimensions = ['x0', 'y0', 'x1', 'y1'] as const;
-export const keepoutName = (area: Keepout, i: number) => area.name ?? 'Keepout ' + (i + 1);
+const keepoutName = (area: Keepout, i: number) => area.name ?? 'Keepout ' + (i + 1);
 export function keepouts(raw: unknown): { area: Keepout; index: number }[] {
   const stored = ruleObject(raw).keepouts;
   return Array.isArray(stored) ? stored.flatMap((area, index) => area && dimensions.every(k => Number.isFinite(area[k])) &&

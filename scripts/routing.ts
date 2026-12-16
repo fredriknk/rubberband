@@ -164,7 +164,7 @@ function placedHash(board: string, dependencies: string[]) {
   return createHash('sha256').update(normalized).digest('hex');
 }
 
-export function cacheKey(inputs: { role: string; sha256: string }[], parameters: unknown, tools: unknown, scripts: unknown) {
+function cacheKey(inputs: { role: string; sha256: string }[], parameters: unknown, tools: unknown, scripts: unknown) {
   return digest({ inputs, parameters, tools, scripts });
 }
 

@@ -3,7 +3,6 @@ import { parentPort } from 'node:worker_threads';
 import { score } from '../src/engine/geometry.ts';
 import { Sim } from '../src/engine/sim.ts';
 import { compileConstraints, composeGroups } from '../src/engine/constraints.ts';
-import type { CompiledConstraints } from '../src/engine/constraints.ts';
 import { wishCost } from '../src/engine/wishes.ts';
 import { formatProblems } from './board.ts';
 import type { Placement, PlaceJob } from './pool.ts';

@@ -15,7 +15,7 @@ export const centreOf = (points: Pt[]): Pt => {
   const b = bounds(points);
   return { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
 };
-export const signedArea = (ring: Pt[]): number => {
+const signedArea = (ring: Pt[]): number => {
   const origin = ring[0];
   return ring.reduce((sum, a, i) => {
     const b = ring[(i + 1) % ring.length];
@@ -25,7 +25,7 @@ export const signedArea = (ring: Pt[]): number => {
 export const boardArea = (board: Board): number =>
   Math.abs(signedArea(board.outline)) - (board.holes ?? []).reduce((a, h) => a + Math.abs(signedArea(h)), 0);
 
-export const isPinned = (part: Part, prefixes: string[] = [], role?: string, moveMountingHoles = false): boolean =>
+const isPinned = (part: Part, prefixes: string[] = [], role?: string, moveMountingHoles = false): boolean =>
   part.locked || prefixes.some(prefix => prefix && part.ref.startsWith(prefix)) ||
   (!moveMountingHoles && (role === undefined ? isMountingHole(part) : role === 'mounting-hole'));
 

@@ -13,8 +13,8 @@ Rubberband places the parts on a circuit board. It treats the connections betwee
 This is an experiment, not a finished tool. It often beats a human placement on track length, vias and missing connections, but that score is blind to much of what makes a good board. **Have someone check every layout before you order it**, especially:
 
 - **Antennas.** The antenna's matching network and feed are placed like any other parts.
-- **High voltage.** Spacing is only kept if your KiCad rules ask for it.
-- **Heat.** A temperature sensor can end up beside a hot chip.
+- **High voltage.** Spacing is only kept if your KiCad rules or a [constraints file](docs/constraints.md) ask for it.
+- **Heat.** A temperature sensor can end up beside a hot chip unless you add an `apart` rule.
 - **Very full boards.** Some cannot be placed at all.
 
 [Results](docs/results.md) has the measurements, including the ideas that did not work.
@@ -37,12 +37,12 @@ You also need [KiCad](https://www.kicad.org) 10. Run the Python scripts with the
 ```powershell
 $py = 'C:\Program Files\KiCad\10.0\bin\python.exe'
 & $py kicad/export.py "My board" board.json my.kicad_pcb
-node scripts/place.ts board.json poses.json --pin H
+node scripts/place.ts board.json poses.json
 & $py kicad/apply.py my.kicad_pcb poses.json placed.kicad_pcb --clear-routing
 & $py kicad/check.py placed.kicad_pcb
 ```
 
-`--pin H` holds parts whose reference starts with `H`, usually the mounting holes. Without it they move like everything else. Parts locked in KiCad never move.
+Mounting holes and parts locked in KiCad stay where they are. Add `--pin J` to also hold every part whose reference starts with `J`. A [constraints file](docs/constraints.md) describes the rest: board edges, enclosure areas, groups, distances and high-voltage spacing.
 
 For better results, let an autorouter judge many layouts. [The guide](docs/guide.md) shows how.
 
@@ -51,8 +51,8 @@ For better results, let an autorouter judge many layouts. [The guide](docs/guide
 | Script | Use it to |
 | --- | --- |
 | `scripts/place.ts` | Place a board once, without routing |
-| `scripts/route-score.ts` | Place many layouts, route the best ones and rank them |
-| `scripts/improve.ts` | Polish one layout by nudging parts and routing again |
+| `scripts/route-score.ts` | Place many layouts, route the best ones and rank them for the goal you choose |
+| `scripts/improve.ts` | Repair one layout by moving the parts that block its connections, and routing again |
 | `scripts/shrink.ts` | Find the smallest board that still routes |
 | `scripts/blocks.ts` | Lay out a repeated schematic sheet once and copy it in a grid |
 | `kicad/route.py` | Autoroute and score one board |
@@ -63,6 +63,7 @@ For better results, let an autorouter judge many layouts. [The guide](docs/guide
 ## Documentation
 
 - [Guide](docs/guide.md): setup, every workflow and its options
+- [Constraints](docs/constraints.md): the rules a layout must keep and the wishes it should meet
 - [How it works](docs/how-it-works.md): the placement engine, the score and the file format
 - [Results](docs/results.md): what was measured, what helped and what did not
 - [Development](docs/development.md): tests, code layout and KiCad pitfalls
