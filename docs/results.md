@@ -70,6 +70,70 @@ Average distance from a supply capacitor to its chip, from placement-only runs:
 
 In one later run per board with the same random starts, 0.5 was better on the analog board (632 against 705) and worse on the more crowded digital board (1953 against 1428). Try both on a full board.
 
+## Diverse shortlist
+
+The first full-route comparison used a 90-second router timeout, fanout on, 20 passes and one router thread per layout. Every run timed out, so this comparison gave no winner.
+
+| Board | Legal placements out of 24 | Routes attempted, including human | Timeouts |
+| --- | ---: | ---: | ---: |
+| Relay board | 2 | 3 | 3 |
+| Analog board | 24 | 20 | 20 |
+| Digital board | 24 | 20 | 20 |
+
+The matched rerun used the same 24 random starts at a 0.2 mm gap, with a 360-second timeout, fanout off, eight passes and two threads per route. Each shortlist had 12 places. Shared layouts were routed once, and four layouts outside both shortlists were also routed. A result lists hard faults, new DRC violations, open connections and score, in that priority order.
+
+| Board | Rough routes returned | Diverse routes returned | Best rough | Best diverse | Best discarded | Better shortlist |
+| --- | ---: | ---: | --- | --- | --- | --- |
+| Analog board | 8 / 12 | 8 / 12 | 0 / 0 / 2 / 1,166.5 | 0 / 0 / 2 / 1,166.5 | 0 / 1 / 16 / 4,217.0 | Tie |
+| Digital board | 12 / 12 | 12 / 12 | 0 / 0 / 6 / 2,064.0 | 0 / 0 / 10 / 2,784.7 | 0 / 0 / 25 / 5,803.9 | Rough |
+
+Both shortlists picked the same analog winner. Rough picked it by rough score and diverse picked it by placement cost. On the digital board the rough winner was picked by placement cost, and the diverse winner was picked by rough score. Each board had 20 distinct attempts including the human layout. Fifteen finished on the analog board and all 20 finished on the digital board. All eight discarded attempts finished. The human layouts had one and six open connections with scores of 722.5 and 1,940.7, respectively.
+
+Rough remains the default because diverse tied on the analog board and left four more open connections on the digital board. Every winning automatic placement in this comparison still had open connections.
+
+### Duplicate threshold
+
+Distances were measured within each start group on three boards, using up to 16 legal placements from the human start and up to 24 from random starts at a 0.2 mm gap. Each distance is to the nearest other layout in the group.
+
+| Board | Start | Legal layouts | Smallest | Upper median | Kept at 0.01 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Relay board | Human | 4 | 0.6731 | 0.6735 | 4 |
+| Relay board | Random | 2 | 0.9015 | 0.9015 | 2 |
+| Analog board | Human | 16 | 0.3260 | 0.3786 | 16 |
+| Analog board | Random | 24 | 0.3979 | 0.5116 | 24 |
+| Digital board | Human | 16 | 0.2345 | 0.4124 | 16 |
+| Digital board | Random | 24 | 0.4160 | 0.5320 | 24 |
+
+The smallest measured distance was 0.2345. The 0.01 cutoff stays well below that gap and only merges layouts when every footprint has moved by at most 1% of the board diagonal and turned by at most 9°. That is about 0.38 mm on these boards. The sample contained no near-duplicates and gives no estimate of the fraction of routing time deduplication saves. Two identical legal placements in a pinned smoke test resulted in one candidate route shared by both shortlists. The focused tests cover small shifts and rotations near the cutoff.
+
+## Adaptive routing
+
+An adaptive smoke run on a synthetic three-footprint board used a five-minute budget, a 20-second router timeout and two jobs. The ordinary pass routed the human board and one finalist. All five attempts on the finalist were fault-free.
+
+| Finalist strategy | Pass limit | Fanout | Score | Wall seconds |
+| --- | ---: | --- | ---: | ---: |
+| Ordinary | 4 | Off | 34.6 | 6.2 |
+| Opposite fanout | 4 | On | 35.3 | 2.9 |
+| Different pass limit | 2 | Off | 34.6 | 2.6 |
+| Reference widths from the start | 4 | Off | 34.5 | 2.8 |
+| Thin then widen | 4 | Off | 34.6 | 3.0 |
+
+The ordinary route used 0.2 mm tracks on the target net, and both width strategies finished with 0.5 mm tracks. Widening reached that width along all 17.6 mm of the target net. The reference-width attempt won by 0.1 score on this fixture. Resuming the run kept all six attempts and the same winner. A fresh run with the warm cache reused six out of six routes. A three-minute budget for the same settings was rejected before the first route because it could not cover an ordinary wave.
+
+A bridge fixture routed both nets with a 0.95 mm isolation rule and no new faults. The ordinary DSN produced a clearance violation when judged against the same KiCad rule.
+
+On the analog board, eight random placements produced one finalist picked by placement cost. The adaptive run used an 18-minute budget, a 300-second router timeout and two routing threads. Each attempt below had zero hard faults and zero new DRC violations.
+
+| Finalist strategy | Pass limit | Fanout | Open connections | Score | Wall seconds |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Ordinary | 8 | Off | 2 | 1,166.5 | 61.8 |
+| Opposite fanout | 8 | On | 6 | 2,035.0 | 175.0 |
+| Different pass limit | 4 | Off | 3 | 1,313.0 | 82.0 |
+| Reference widths from the start | 8 | Off | 9 | 2,499.0 | 79.4 |
+| Thin then widen | 8 | Off | 3 | 1,378.4 | 38.8 |
+
+The ordinary route won on this finalist. Thin routing followed by widening left six fewer connections open than starting wide. The human placement had one connection open after its ordinary route.
+
 ## Known problems
 
 - The ground net is found by name. `GND`, `AGND`, `DGND`, `PGND`, `VSS` and `Earth` work, but `GNDREF` does not, so such a board is routed without a ground pour.
