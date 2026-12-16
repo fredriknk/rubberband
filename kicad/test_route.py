@@ -58,7 +58,7 @@ class WidthTests(unittest.TestCase):
 
     def test_widths_use_length_renamed_pad_set_pours_and_pad_limits(self):
         ref = self.board([("input", 1, 1_200_000), ("power", 2, 1_200_000),
-                          ("signal", 3, 300_000), ("qfn", 4, 230_000)])
+                          ("signal", 3, 300_000), ("qfn", 4, 180_000)])
         for _ in range(4):
             self.track(ref, "input", 100_000, 300_000)
         self.track(ref, "input", 4_000_000, 800_000)
@@ -72,12 +72,12 @@ class WidthTests(unittest.TestCase):
             zone.Outline().Append(x, y)
         ref.Add(zone)
         board = self.board([("renamed", 1, 1_200_000), ("power", 2, 1_200_000),
-                            ("signal", 3, 300_000), ("qfn", 4, 230_000), ("new", 5, 1_200_000)])
+                            ("signal", 3, 300_000), ("qfn", 4, 180_000), ("new", 5, 1_200_000)])
         board.GetDesignSettings().m_TrackMinWidth = 150_000
         default = board.GetDesignSettings().m_NetSettings.GetDefaultNetclass().GetTrackWidth()
         self.assertEqual(route.reference_widths(board, ref), {
             "renamed": 800_000, "power": next(w for w in route.WIDE_STEPS if w > default),
-            "signal": 150_000, "qfn": max(225_000, default),
+            "signal": 150_000, "qfn": 175_000,
         })
 
     def test_saved_width_is_exposed_in_the_dsn_and_checked_by_kicad(self):
