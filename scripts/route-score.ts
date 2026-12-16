@@ -13,8 +13,10 @@ import { parseArgs } from 'node:util';
 import { Sim } from '../src/engine/sim.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import { score } from '../src/engine/geometry.ts';
-import { criticalWeights, routedRank, withCriticalScore } from './critical.ts';
+import { criticalWeights, withCriticalScore } from './critical.ts';
 import type { CriticalRoute } from './critical.ts';
+import { compareRoutes, describeFaults, faults, isFaultFree } from './ranking.ts';
+import type { RouteFaults } from './ranking.ts';
 import { CORES, Pool, routeLimit, runKicad } from './pool.ts';
 import type { Placement } from './pool.ts';
 import { scramble } from './scramble.ts';
@@ -22,9 +24,9 @@ import { findRoughRouter, rank as roughRank, shortlist } from './rough.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 
 interface Job { name: string; board: string; bands?: number; crossings?: number; variant?: string; roughScore?: number; fast?: Routed; result?: Routed }
-type Routed =
+type Routed = RouteFaults & (
   | (CriticalRoute & { failed?: false; score: number; unrouted: number; violations: number; vias: number; track_mm: number; seconds: number })
-  | { failed: true; error: string; log?: string };
+  | { failed: true; error: string; log?: string });
 
 const { values: v, positionals: [json, pcb, out] } = parseArgs({ allowPositionals: true, options: {
   start: { type: 'string', default: 'human' }, tries: { type: 'string', default: '8' }, keep: { type: 'string', default: '3' },
@@ -33,6 +35,8 @@ const { values: v, positionals: [json, pcb, out] } = parseArgs({ allowPositional
   critical: { type: 'boolean' }, weight: { type: 'string', multiple: true, default: [] },
   widths: { type: 'boolean' }, reference: { type: 'string' } } });
 if (!json || !pcb || !out) throw new Error('usage: route-score.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]');
+const bestJson = join(out, 'best.json');
+if (resolve(json).toLowerCase() === resolve(bestJson).toLowerCase()) throw new Error('best.json would overwrite the input board JSON');
 const workers = Number(v.jobs);
 if (!Number.isSafeInteger(workers) || workers < 1) throw new Error('--jobs must be a positive integer');
 const pool = new Pool(workers);
@@ -52,7 +56,6 @@ const route = async (j: Job, fast: boolean): Promise<Routed> => {
   return result && (r.ok || result.failed) ? (result.failed ? result : withCriticalScore(result, weights))
     : { failed: true, error: [r.stdout, r.stderr].join('\n').trim() || 'missing routing result' };
 };
-const rank = (result: Routed) => result.failed ? Infinity : routedRank(result);
 mkdirSync(out, { recursive: true });
 
 const board: Board = JSON.parse(readFileSync(json, 'utf8'));
@@ -113,39 +116,42 @@ const entries = await Promise.all(variants.map(async ([variant, settings]) => {
     return job;
   }));
   screened.push(...quick);
-  return quick.sort((a, b) => rank(a.fast!) - rank(b.fast!)).slice(0, +v.keep);
+  return quick.sort((a, b) => compareRoutes(a.fast!, b.fast!)).slice(0, +v.keep);
 }));
 jobs.push(...entries.flat());
-if (v.screen) writeFileSync(join(out, 'screened.json'), JSON.stringify(screened.sort((a, b) => rank(a.fast!) - rank(b.fast!)), null, 1));
+if (v.screen) writeFileSync(join(out, 'screened.json'), JSON.stringify(screened.sort((a, b) => compareRoutes(a.fast!, b.fast!)), null, 1));
 
 if (new Set(jobs.map(j => j.name.toLowerCase())).size !== jobs.length) {
   throw new Error('layout names must be unique');
 }
 await Promise.all(jobs.map(async j => { j.result = await route(j, false); }));
-jobs.sort((a, b) => rank(a.result!) - rank(b.result!));
-console.log(`\n${board.name}, start ${v.start}\n${'layout'.padEnd(16)}  score${weights ? '  critical  ranked' : ''}  open  viol  vias  track  | bands  cross`);
+jobs.sort((a, b) => compareRoutes(a.result!, b.result!));
+console.log(`\n${board.name}, start ${v.start}\n${'layout'.padEnd(16)}  score${weights ? '  critical  ranked' : ''}  hard  open  viol  vias  track  | bands  cross`);
 for (const j of jobs) {
   const r = j.result!;
   if (r.failed) {
     console.log(`${j.name.padEnd(16)}  router failed: ${r.error}${r.log ? ` (${r.log})` : ''}`);
     continue;
   }
-  const critical = weights ? ` ${r.critical!.toFixed(1).padStart(9)} ${routedRank(r).toFixed(1).padStart(7)}` : '';
-  console.log(`${j.name.padEnd(16)} ${r.score.toFixed(1).padStart(6)}${critical} ${String(r.unrouted).padStart(5)} ${String(r.violations).padStart(5)} ${String(r.vias).padStart(5)} ${r.track_mm.toFixed(1).padStart(6)}  | ${(j.bands?.toFixed(0) ?? '-').padStart(5)} ${String(j.crossings ?? '-').padStart(6)}`);
+  const critical = weights ? ` ${r.critical!.toFixed(1).padStart(9)} ${r.critical_score!.toFixed(1).padStart(7)}` : '';
+  console.log(`${j.name.padEnd(16)} ${r.score.toFixed(1).padStart(6)}${critical} ${String(r.hard ?? 0).padStart(5)} ${String(r.unrouted).padStart(5)} ${String(r.violations).padStart(5)} ${String(r.vias).padStart(5)} ${r.track_mm.toFixed(1).padStart(6)}  | ${(j.bands?.toFixed(0) ?? '-').padStart(5)} ${String(j.crossings ?? '-').padStart(6)}`);
 }
 writeFileSync(join(out, 'results.json'), JSON.stringify(jobs, null, 1));
 console.log(`\n${'strategy'.padEnd(16)}   best  median  clean`);
+const summaryScore = (r: Routed) => r.failed ? 'failed' : (r.critical_score ?? r.score).toFixed(0);
 for (const [variant] of variants) {
-  const s = jobs.filter(j => j.variant === variant).map(j => j.result!), n = s.map(rank).sort((a, b) => a - b);
-  if (n.length) console.log(`${variant.padEnd(16)} ${n[0].toFixed(0).padStart(6)} ${n[n.length >> 1].toFixed(0).padStart(7)}  ${s.filter(x => !x.failed && !x.unrouted && !x.violations).length}/${n.length}`);
+  const s = jobs.filter(j => j.variant === variant).map(j => j.result!);
+  if (s.length) console.log(`${variant.padEnd(16)} ${summaryScore(s[0]).padStart(6)} ${summaryScore(s[s.length >> 1]).padStart(7)}  ${s.filter(isFaultFree).length}/${s.length}`);
 }
 const best = jobs.find(j => j.variant !== undefined && !j.result!.failed);
-if (best) {
+if (best?.result && !best.result.failed) {
   const routed = parse(resolve(out, `${best.name}-routed.kicad_pcb`));
   for (const extension of ['.kicad_pcb', '.kicad_pro', '.kicad_dru']) {
     const file = join(routed.dir, routed.name + extension);
     if (existsSync(file)) copyFileSync(file, join(out, 'best' + extension));
   }
-  console.log(`best: ${best.name} -> ${join(out, 'best.kicad_pcb')}`);
+  const complete = isFaultFree(best.result);
+  writeFileSync(bestJson, JSON.stringify({ name: best.name, complete, ...faults(best.result), score: best.result.score }, null, 2) + '\n');
+  console.log(`${complete ? 'best' : 'best incomplete'}: ${best.name}${complete ? '' : `, ${describeFaults(best.result)}`} -> ${join(out, 'best.kicad_pcb')}`);
 }
 if (jobs.every(j => j.result!.failed)) process.exitCode = 1;

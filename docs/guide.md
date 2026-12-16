@@ -72,13 +72,13 @@ Start with your original position only if you want something close to it. Use `-
 
 ### Reading the score
 
-The score is millimetres of track, plus 5 for each via, plus 200 for each missing connection or new rule violation. Lower is better. Faults that the original board also has do not count.
+The score is millimetres of track, plus 5 for each via, plus 200 for each missing connection or new rule violation. Failed routes rank last. Among routed layouts, fewer hard design faults come first, then fewer new rule violations, then fewer missing connections. Ties go to the lower critical-net score when enabled, then to the lower score. Faults that the original board also has do not count toward new violations.
 
 Your original is listed as `human`. Its placement is kept, but its tracks are removed and it goes through the same autorouter, so the comparison is fair. This also means its score says nothing about the tracks you drew yourself.
 
 ## Polish a layout
 
-`improve.ts` starts from one layout, nudges the parts around missing connections and crowded spots, and routes again. It keeps only changes that lower the score.
+`improve.ts` starts from one layout, nudges the parts around missing connections and crowded spots, and routes again. It keeps the best layouts using the same ranking, so clearing a fault can improve a layout even if its score goes up.
 
 ```powershell
 node scripts/improve.ts board.json my.kicad_pcb improved --from scores/even-seed7.json --pin H

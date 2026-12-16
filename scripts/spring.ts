@@ -10,12 +10,14 @@ import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 import { CORES, Pool, routeLimit, runKicad } from './pool.ts';
 import { scramble } from './scramble.ts';
+import { compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
+import type { RouteFaults } from './ranking.ts';
 
 interface Candidate { seed: number; round: number; poses: Pose[]; rough: Estimate }
 interface Search { board: Board; pinned: boolean[]; settings: Partial<SimParams>; seeds: number[]; rounds: number; keep: number }
 interface SearchResult { candidates: Candidate[]; legal: number; baseMs: number; springMs: number }
-type Judgement = { failed?: false; score: number; unrouted: number; violations: number; vias: number; track_mm: number }
-  | { failed: true; error: string };
+type Judgement = RouteFaults & ({ failed?: false; score: number; unrouted: number; violations: number; vias: number; track_mm: number }
+  | { failed: true; error: string });
 
 const wasmPath = new URL('../router/rough_router.wasm', import.meta.url);
 const rank = (a: Candidate, b: Candidate) => a.rough.score - b.rough.score || a.seed - b.seed || a.round - b.round;
@@ -144,15 +146,17 @@ async function main() {
     console.log(`${name} rough ${rough.score.toFixed(1)} ${real.failed ? `failed: ${real.error}` : `real ${real.score.toFixed(1)} (${real.unrouted} open, ${real.violations} violations)`}`);
     return { name, seed, round, rough, real };
   }, threads)));
-  const realRank = (result: Judgement) => result.failed ? Infinity : result.score;
-  const best = judged.filter(row => !row.real.failed).sort((a, b) => realRank(a.real) - realRank(b.real))[0];
-  writeFileSync(join(out, 'results.json'), JSON.stringify({ ...stats, fast: !!values.fast, best: best?.name ?? null, finalists: judged }, null, 2));
+  judged.sort((a, b) => compareRoutes(a.real, b.real));
+  const best = judged.find(row => !row.real.failed);
+  const complete = !!best && isFaultFree(best.real);
+  writeFileSync(join(out, 'results.json'), JSON.stringify({ ...stats, fast: !!values.fast, best: best?.name ?? null, complete, finalists: judged }, null, 2));
   if (!best) { process.exitCode = 1; return; }
   copyFileSync(join(out, `${best.name}.json`), join(out, 'best.json'));
   for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru']) {
     const source = join(out, `${best.name}-routed${ext}`);
     if (existsSync(source)) copyFileSync(source, join(out, `best${ext}`));
   }
+  console.log(`${complete ? 'best' : 'best incomplete'}: ${best.name}${complete ? '' : `, ${describeFaults(best.real)}`} -> ${join(out, 'best.kicad_pcb')}`);
 }
 
 if (!isMainThread && parentPort && workerData) {
