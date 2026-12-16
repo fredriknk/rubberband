@@ -7,9 +7,11 @@ Extra boards must hold the same footprints; only their positions are read.
 import argparse
 import json
 from math import cos, radians, sin
+import sys
 import pcbnew
-from areas import owned_areas, restricts_parts
+from areas import area_name, area_side, area_warnings, bans_parts, bounds, classify_areas, corners, overlaps, polygon, restricts_parts
 from connectors import detect
+from constraints import find, load, validate_matches
 from schematic import hints
 
 MM = 1e6
@@ -122,10 +124,10 @@ def beyond(edge, body, at):
     return round(max(0, past - COURTYARD_AIR), 2)
 
 
-def owned_boxes(b):
+def owned_boxes(owned):
     """Antenna areas drawn on the board, as boxes in the frame of the part they belong to."""
     boxes = {}
-    for f, zone in owned_areas(b):
+    for f, zone in owned:
         if not restricts_parts(zone):
             continue  # only keeps the pour away
         at, shape = pose(f), zone.Outline()
@@ -138,6 +140,29 @@ def owned_boxes(b):
         boxes.setdefault(f.m_Uuid.AsString(), []).append(
             dict(x0=round(min(xs), 4), y0=round(min(ys), 4), x1=round(max(xs), 4), y1=round(max(ys), 4)))
     return boxes
+
+
+def board_keepouts(zones, parts, poses):
+    areas = []
+    bodies = [(part, polygon(corners(part["body"], at))) for part, at in zip(parts, poses)] if zones else []
+    for zone in zones:
+        if not bans_parts(zone):
+            continue
+        side, shape = area_side(zone), zone.Outline()
+        for i in range(shape.OutlineCount()):
+            ring = shape.COutline(i)
+            outer = pcbnew.SHAPE_POLY_SET(ring)
+            x0, y0, x1, y1 = bounds(outer.BBox())
+            area = dict(name=area_name(zone), x0=r(x0), y0=r(y0), x1=r(x1), y1=r(y1), side=side)
+            if outer.Area() < (x1 - x0) * (y1 - y0) - 1:
+                area["points"] = [{"x": r(ring.CPoint(j).x), "y": r(ring.CPoint(j).y)}
+                                  for j in range(ring.PointCount())]
+            excepted = sorted({p["ref"] for p, body in bodies
+                               if side in ("both", p["side"]) and overlaps(body, outer)})
+            if excepted:
+                area["except"] = excepted
+            areas.append(area)
+    return areas
 
 
 def rules(b):
@@ -161,11 +186,16 @@ def repeats(paths, parts):
     return [found for found in kinds.values() if len(found) > 1]
 
 
-def main(name, out, src, *extra, schematic=None):
+def main(name, out, src, *extra, schematic=None, constraint_path=None):
     b = pcbnew.LoadBoard(src)
+    if b is None:
+        raise ValueError(f"could not load {src}")
+    path = constraint_path or find(src)
+    constraints = load(path) if path else None
     edge, holes = outline(b)
     clearance = r(b.GetDesignSettings().m_CopperEdgeClearance)
-    parts, human, paths, antennas = [], [], [], owned_boxes(b)
+    owned, unowned, ambiguous = classify_areas(b, constraints)
+    parts, human, paths, antennas = [], [], [], owned_boxes(owned)
     for f in b.GetFootprints():
         ps = pose(f)
         pads, body, through, connector = local(f, clearance)
@@ -193,6 +223,15 @@ def main(name, out, src, *extra, schematic=None):
         starts[k] = [by[p["id"]] for p in parts]
     data = {"name": name, "outline": edge, "holes": holes, "edgeClearance": clearance,
             "layers": b.GetCopperLayerCount(), "rules": rules(b), "parts": parts, "starts": starts}
+    if constraints is not None:
+        validate_matches(constraints, b, [p["ref"] for p in parts])
+        data["constraints"] = constraints
+    if keepouts := board_keepouts(unowned, parts, human):
+        data["keepouts"] = keepouts
+    if warnings := area_warnings(ambiguous):
+        data["warnings"] = warnings
+        for warning in warnings:
+            print(f"Warning: {warning}", file=sys.stderr)
     if copies := repeats(paths, parts):
         data["repeats"] = copies
     if schematic:
@@ -209,5 +248,9 @@ if __name__ == "__main__":
     parser.add_argument("src")
     parser.add_argument("extra", nargs="*")
     parser.add_argument("--schematic")
+    parser.add_argument("--constraints")
     args = parser.parse_intermixed_args()
-    main(args.name, args.out, args.src, *args.extra, schematic=args.schematic)
+    try:
+        main(args.name, args.out, args.src, *args.extra, schematic=args.schematic, constraint_path=args.constraints)
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.exit(1, f"error: {error}\n")

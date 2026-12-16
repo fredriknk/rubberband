@@ -31,6 +31,8 @@ Save it next to the board as `my.rubberband.json`. The exporter finds it and cop
 
 Everything is optional. References and nets accept `*` and ignore case. Positions are board coordinates in mm, as KiCad shows them, with y pointing down.
 
+The export also includes board-level rule areas that ban pads or footprints. Nonrectangular outer contours include polygon points, and parts already overlapping them are listed as exceptions. Interior holes are treated as part of the keepout. When a restrictive area partly overlaps a part or sits within about 1 mm beside it, the exporter suggests a `keepoutOwners` entry if the area has no inferred owner. Explicit entries take priority over the zone name's owner prefix and the 60% overlap heuristic.
+
 ## Hard rules
 
 A layout that breaks one of these is never accepted as finished.
@@ -46,6 +48,8 @@ A layout that breaks one of these is never accepted as finished.
 | `keepoutOwners` | A copper-free area, by zone name or UUID, moves with this part. `null` means it belongs to the board and stays |
 | `isolation` | Copper of the listed `nets` keeps `distance` mm from copper of every other net, or only from the nets in `from`. Pads of one part are not compared with each other |
 | `lockedGroups` | The parts keep their arrangement from the original board and move as one |
+
+Run `python kicad/constraints.py PLACED.kicad_pcb --reference ORIGINAL.kicad_pcb --json` with KiCad's Python to check a placement. The checker reads the original board's constraints file by default and accepts `--constraints FILE`. It checks isolation between pads of different footprints on shared copper layers. The generated KiCad design rules check the remaining copper clearances, using the greatest matching isolation distance.
 
 ## Soft wishes
 

@@ -1,14 +1,14 @@
 """Keep-out areas drawn on the board that really belong to a part, such as the one at a module's antenna."""
 
 import json
-import re
+from math import cos, radians, sin
 
 import pcbnew
 
-from constraints import matches
+from constraints import MM, matches
 
 OWNER = "rubberband-owner:"  # zone name prefix that ties an area to a part it does not lie under
-RADIO = re.compile(r"antenna|radio|wireless|bluetooth|zigbee|wi.?fi|ESP32|ESP8266|NRF52|RFM9|Ebyte|LoRa", re.I)
+
 
 def restricts_parts(zone):
     return zone.GetIsRuleArea() and (zone.GetDoNotAllowTracks() or zone.GetDoNotAllowVias()
@@ -34,6 +34,33 @@ def bounds(box):
 
 def overlap(a, b):
     return tuple(min(a[i + 2], b[i + 2]) - max(a[i], b[i]) for i in (0, 1))
+
+
+def corners(box, at, inset=0):
+    x0, y0, x1, y1 = (box[k] + d for k, d in zip(("x0", "y0", "x1", "y1"), (inset, inset, -inset, -inset)))
+    if x0 >= x1 or y0 >= y1:
+        return []
+    a = radians(at["rot"])
+    c, s = cos(a), sin(a)
+    return [(at["x"] + x * c + y * s, at["y"] - x * s + y * c)
+            for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+
+
+def polygon(points):
+    shape = pcbnew.SHAPE_POLY_SET()
+    if points:
+        shape.NewOutline()
+        for x, y in points:
+            shape.Append(round(x * MM), round(y * MM))
+    return shape
+
+
+def overlaps(shape, other):
+    if not shape.OutlineCount() or min(overlap(bounds(shape.BBox()), bounds(other.BBox()))) <= 0:
+        return False
+    intersection = pcbnew.SHAPE_POLY_SET(shape)
+    intersection.BooleanIntersection(other)
+    return intersection.Area() > 0
 
 
 def part_area(footprint):
@@ -63,12 +90,7 @@ def classify_areas(board, constraints=None):
     overrides = (constraints or {}).get("keepoutOwners", {})
     footprints = list(board.GetFootprints())
     named = {f.m_Uuid.AsString(): f for f in footprints}
-    parts = []
-    for f in footprints:
-        shape = part_area(f)
-        if shape.Area():
-            description = " ".join((str(f.GetFPID().GetLibItemName()), f.GetValue(), f.GetLibDescription()))
-            parts.append((f, shape, bounds(shape.BBox()), bool(RADIO.search(description))))
+    parts = [(f, shape, bounds(shape.BBox())) for f in footprints if (shape := part_area(f)).Area()]
     pairs, unowned, ambiguous = [], [], []
     for zone in zones:
         outline = zone.Outline()
@@ -89,7 +111,7 @@ def classify_areas(board, constraints=None):
             continue
         shares, candidates = [], []
         restrictive = restricts_parts(zone) or zone.GetDoNotAllowZoneFills()
-        for f, shape, part_box, radio in parts:
+        for f, shape, part_box in parts:
             dx, dy = overlap(box, part_box)
             shared = 0
             if dx > 0 and dy > 0:
@@ -99,11 +121,9 @@ def classify_areas(board, constraints=None):
             if shared >= 0.6 * area:
                 shares.append((shape.Area(), f))
                 continue
-            # Use the narrower projected span when a strip extends beyond the part.
-            beside = any(along >= 0.5 * min(box[i + 2] - box[i], part_box[i + 2] - part_box[i])
-                         and across >= -1_000_000 for i, (along, across) in enumerate(((dx, dy), (dy, dx))))
-            meeting = dx >= 0 and dy >= 0 and shape.Collide(outline, 1)
-            if restrictive and (shared or (beside and (radio or meeting))):
+            beside = any(along >= 0.5 * (part_box[i + 2] - part_box[i]) and -MM <= across <= 0
+                         for i, (along, across) in enumerate(((dx, dy), (dy, dx))))
+            if restrictive and f.GetReference() and (shared or beside):
                 candidates.append(f)
         if shares:
             pairs.append((min(shares, key=lambda s: s[0])[1], zone))
@@ -118,7 +138,7 @@ def area_warnings(ambiguous):
     warnings = []
     for zone, candidates in ambiguous:
         name = area_name(zone)
-        refs = sorted(f.GetReference() for f in candidates)
+        refs = sorted({f.GetReference() for f in candidates})
         fix = '"keepoutOwners": ' + json.dumps({name: refs[0]}, ensure_ascii=False)
         warnings.append(f"Rule area {name!r} has no owner and may belong to {', '.join(refs)}. Set {fix}")
     return warnings
