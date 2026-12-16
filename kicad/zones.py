@@ -1,10 +1,16 @@
 """Prepare design pours and check that they survive routing and refill."""
 from collections import defaultdict
 from dataclasses import dataclass, replace
+from itertools import combinations
+from math import cos, hypot, radians, remainder, sin
 
 import pcbnew
 
+from areas import bounds, overlaps
 from ground import ground_nets
+
+MM = 1_000_000
+RIGID_TOLERANCE = 1000
 
 
 def design_zones(board):
@@ -17,6 +23,12 @@ def board_outline(board):
     if not board.GetBoardPolygonOutlines(outline, True) or not outline.OutlineCount():
         raise ValueError("board has no closed Edge.Cuts outline")
     return outline
+
+
+def board_plane(zone, outline):
+    area = pcbnew.SHAPE_POLY_SET(zone.Outline())
+    area.BooleanIntersection(outline)
+    return area.Area() >= 0.5 * outline.Area()
 
 
 def place_zone(board, source, area, *, original=None, layers=None, lineage=None):
@@ -60,12 +72,165 @@ def repour(board, template=None, override=()):
     return outline.OutlineCount()
 
 
-def prepare_zones(board, mode, template, override, lineage):
+def zone_pads(zone, pads):
+    layers = zone.GetLayerSet().Seq()
+    return [p for p in pads if p.GetNetname() == zone.GetNetname()
+            and any(p.IsOnLayer(layer) for layer in layers) and zone.Outline().Collide(p.GetPosition())]
+
+
+def rigid_transform(pairs):
+    old, new = (p.GetParentFootprint() for p in pairs[0])
+    origin, target = old.GetPosition(), new.GetPosition()
+    turn = remainder(new.GetOrientationDegrees() - old.GetOrientationDegrees(), 360)
+    c, s = cos(radians(turn)), sin(radians(turn))
+    for original, placed in pairs:
+        a, b = original.GetParentFootprint(), placed.GetParentFootprint()
+        angle = b.GetOrientationDegrees() - a.GetOrientationDegrees()
+        offset = original.GetPosition() - origin
+        x, y = target.x + c * offset.x + s * offset.y, target.y - s * offset.x + c * offset.y
+        point = placed.GetPosition()
+        if (a.IsFlipped() != b.IsFlipped() or abs(remainder(angle - turn, 360)) > 0.01
+                or hypot(point.x - x, point.y - y) > RIGID_TOLERANCE):
+            return None
+    return origin, target, pcbnew.EDA_ANGLE(turn, pcbnew.DEGREES_T)
+
+
+def pad_box(pad):
+    return bounds(pad.GetBoundingBox())
+
+
+def pad_hull(pads):
+    corners = sorted({(x, y) for p in pads for x0, y0, x1, y1 in [pad_box(p)]
+                      for x in (x0, x1) for y in (y0, y1)})
+
+    def chain(points):
+        side = []
+        for x, y in points:
+            while len(side) >= 2:
+                a, b = side[-2:]
+                if (b[0] - a[0]) * (y - a[1]) > (b[1] - a[1]) * (x - a[0]):
+                    break
+                side.pop()
+            side.append((x, y))
+        return side[:-1]
+
+    area = pcbnew.SHAPE_POLY_SET()
+    area.NewOutline()
+    for x, y in chain(corners) + chain(reversed(corners)):
+        area.Append(x, y)
+    return area
+
+
+def refit_zone(source, pairs):
+    x0, y0, x1, y1 = bounds(source.Outline().BBox())
+    old_hull = pad_hull([old for old, _ in pairs])
+    a, b, c, d = bounds(old_hull.BBox())
+    new_pads = [p for _, p in pairs]
+    positions = [p.GetPosition() for p in new_pads]
+    span = max(x1 - x0, y1 - y0)
+    if any(hypot(p.x - q.x, p.y - q.y) > span for p, q in combinations(positions, 2)):
+        return None
+    area = pad_hull(new_pads)
+    margin = max(0, min(a - x0, b - y0, x1 - c, y1 - d))
+    if margin:
+        area.Inflate(margin, pcbnew.CORNER_STRATEGY_ROUND_ALL_CORNERS, 5000)
+    return area
+
+
+def shared_layers(a, b):
+    return not set(a.GetLayerSet().Seq()).isdisjoint(b.GetLayerSet().Seq())
+
+
+def follow_zones(board, template, lineage, changes):
+    sources = {z.m_Uuid.AsString(): z for z in design_zones(template) if z.GetNetname()}
+    if not sources:
+        return
+    original_pads = list(template.GetPads())
+    placed_pads = {p.m_Uuid.AsString(): p for p in board.GetPads()}
+    outline = None
+    moving, fixed = [], []
+    for zone in sorted(design_zones(board), key=lambda z: z.m_Uuid.AsString()):
+        uuid = zone.m_Uuid.AsString()
+        source = sources.get(uuid)
+        fixed.append(zone)
+        if (source is None or zone.GetNetname() != source.GetNetname()
+                or set(zone.GetLayerSet().Seq()) != set(source.GetLayerSet().Seq())):
+            continue
+        if zone.Outline().Format() != source.Outline().Format():
+            continue
+        pads = zone_pads(source, original_pads)
+        pairs = [(p, placed_pads.get(p.m_Uuid.AsString())) for p in pads]
+        if not pairs or any(new is None or new.GetNetname() != zone.GetNetname() for _, new in pairs):
+            continue
+        if all(p.GetPosition() == q.GetPosition() and
+               p.GetParentFootprint().GetOrientationDegrees() == q.GetParentFootprint().GetOrientationDegrees()
+               and p.GetParentFootprint().IsFlipped() == q.GetParentFootprint().IsFlipped() for p, q in pairs):
+            continue
+        if outline is None:
+            outline = board_outline(template)
+        if board_plane(source, outline):
+            continue
+        fixed.pop()
+        moving.append((zone, source, pairs))
+
+    if not moving:
+        return
+    board_edge = board_outline(board)
+    avoid = [z for z in board.Zones() if z.GetIsRuleArea() and z.GetDoNotAllowZoneFills()]
+    for zone, source, pairs in moving:
+        uuid = zone.m_Uuid.AsString()
+        transform = rigid_transform(pairs)
+        if transform:
+            origin, target, turn = transform
+            area = pcbnew.SHAPE_POLY_SET(zone.Outline())
+            area.Rotate(turn, origin)
+            area.Move(target - origin)
+            action = "moved"
+        else:
+            area = refit_zone(source, pairs)
+            action = "refit"
+        reason = "pads too far apart"
+        if area is not None:
+            area.BooleanIntersection(board_edge)
+            for rule in avoid:
+                if shared_layers(zone, rule) and overlaps(area, rule.Outline()):
+                    area.BooleanSubtract(rule.Outline())
+            for other in fixed:
+                if (other.GetNetname() == zone.GetNetname() or other.GetAssignedPriority() != zone.GetAssignedPriority()
+                        or not shared_layers(zone, other)):
+                    continue
+                obstacle = pcbnew.SHAPE_POLY_SET(other.Outline())
+                obstacle.Inflate(1000, pcbnew.CORNER_STRATEGY_ROUND_ALL_CORNERS, 100)
+                if overlaps(area, obstacle):
+                    area.BooleanSubtract(obstacle)
+            reason = "no room for the original pads"
+        # A clipped outline is useful only if at least one of its original pads can still anchor it.
+        pads = [p for _, p in pairs if any(p.IsOnLayer(layer) for layer in zone.GetLayerSet().Seq())]
+        kept = pcbnew.SHAPE_POLY_SET()
+        if area is not None:
+            for i in range(area.OutlineCount()):
+                piece = area.UnitSet(i)
+                if any(piece.Collide(p.GetPosition()) for p in pads):
+                    kept.Append(piece)
+        if not kept.OutlineCount():
+            changes[uuid] = dict(action="omitted", reason=reason)
+            board.Delete(zone)
+            continue
+        uncovered = [f"{p.GetParentFootprint().GetReference()}:{p.GetNumber()}" for _, p in pairs
+                     if p not in pads or not kept.Collide(p.GetPosition())]
+        changes[uuid] = dict(action=action, **({"uncovered": sorted(uncovered)} if uncovered else {}))
+        place_zone(board, zone, kept, original=zone, lineage=lineage)
+        fixed.extend(z for z in design_zones(board) if lineage.get(z.m_Uuid.AsString()) == uuid)
+
+
+def prepare_zones(board, mode, template, override, lineage, changes=None):
     if mode == "standardized":
         return repour(board, template, override)
     for zone in list(board.Zones()):
         if zone.IsTeardropArea():
             board.Delete(zone)
+    if mode == "follow" and template is not None:
+        follow_zones(board, template, lineage, {} if changes is None else changes)
     if mode == "rebuild" and template is not None and design_zones(template):
         old, new = board_outline(template), board_outline(board)
         difference = pcbnew.SHAPE_POLY_SET(old)
@@ -152,16 +317,25 @@ def match_pours(expected, actual):
     return pairs, [actual[i] for indices in by_key.values() for i in indices]
 
 
-def compare_zones(mode, reference, before, after, lineage):
-    expected = []
+def compare_zones(mode, reference, before, after, lineage, following=None):
+    expected, omitted, followed = [], [], []
+    following = following or {}
     for zone in reference:
+        change = following.get(zone.uuid)
+        if change:
+            followed.append(dict(zone.describe(), **change))
+            if change["action"] == "omitted":
+                omitted.append(dict(zone.describe(), reason=change["reason"], fault=bool(zone.filled)))
+                continue
         pieces = [z for z in before if lineage.get(z.uuid) == zone.uuid]
         expected.extend(replace(z, filled=zone.filled) for z in pieces)
         if not pieces:
             expected.append(zone)
     pairs, _ = match_pours(expected, after)
     report = dict(mode=mode, expected=len(expected), kept=len(pairs), missing=[], unfilled=[], changed=[])
-    hard = 0
+    if mode == "follow":
+        report.update(expected=len(expected) + len(omitted), followed=followed, missing=omitted[:])
+    hard = sum(z["fault"] for z in omitted)
     for i, zone in enumerate(expected):
         if i not in pairs:
             fault = bool(zone.filled)

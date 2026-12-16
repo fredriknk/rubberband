@@ -75,14 +75,33 @@ Open `scores/report.html` for the run status, metrics, route results and a previ
 | `--variant NAME:key=value,...` | three gaps | A named set of [placement settings](#placement-settings). Repeat it to compare sets |
 | `--gaps 0,0.3,0.6` | `0,0.3,0.6` | The gaps to try when no variant is given |
 | `--start NAME` | `human` | Where the parts start. `random` gives every try its own start, which crowded boards need |
+| `--profile NAME` | `balanced` | Choose what to favor. Repeat it to compare profiles |
+| `--alternatives N` | 3 with `--profile`, otherwise 1 | Maximum layouts to save, including `best/`. Use 1 to skip extra boards |
 | `--pin H,J` | none | Hold parts whose reference starts with these letters |
 | `--compare NAME=FILE` | none | Rank another layout alongside. Repeatable |
 | `--reference FILE` | the input board | Board whose existing faults are excused |
 | `--widths` | off | Widen [power tracks](#power-tracks) afterwards |
-| `--critical`, `--weight` | off | Favour [critical nets](#critical-nets) |
+| `--critical`, `--weight`, `--no-critical` | on for `signal` | Enable, customize or disable [critical-net weighting](#critical-nets) |
 | `--jobs N` | all threads but two | How much of the computer to use |
 
 Use `--resume` with the same output folder, inputs and search options to continue an interrupted run. `--audit-rejects N` routes up to N preflight rejects as a check. If preflight rejects the entire shortlist and all its replacements, the candidates with the fewest faults get a route anyway.
+
+### Optimization profiles
+
+Pass `--profile compact --profile low-cost` to compare two objectives in one run. Profiles share identical placements and routes. Every ranking compares failed routes, hard faults, new violations and missing connections before applying its preference.
+
+| Profile | Preference among routes with equal faults |
+| --- | --- |
+| `balanced` | Lowest score, with weighted critical-net score first when enabled |
+| `compact` | Smallest upright rectangle around all part bodies, including fixed parts. Tries tighter gaps. The board outline stays the same. Use `scripts/shrink.ts` to resize it |
+| `low-cost` | Fewer vias, then score, among routes within 10% of the shortest track length for those faults |
+| `signal` | Weighted critical-net score, then plain score |
+| `mechanical` | Fewer unmet connector, alignment and symmetry wishes, then smaller total shortfall in mm and lower score. Edge, opposite-edge and region rules remain hard constraints |
+| `preserve` | Refines the original placement by default. Among layouts that lower the routed original's score without worsening its fault rank, favors the smallest mean footprint translation, then the smallest maximum translation |
+
+Explicit `--start`, `--gaps` and variant settings override profile defaults. Choose `--gaps` or `--variant` for a run. Use `--no-critical` to turn off signal weighting.
+
+The first profile with an eligible result supplies `best/`. The report and terminal list up to `--alternatives N` distinct layouts from the profiles in the order requested. Extra boards must be fault-free and pass the same distance test as the shortlist. They appear in `alternative-2/` and subsequent folders beside `best/`. The table reports movement as translation in mm from the original footprint positions. If the preserve profile finds no qualifying improvement, it supplies no layout.
 
 ### Compare shortlists
 
@@ -104,7 +123,7 @@ Every attempt refills pours and runs KiCad DRC with the same saved project rules
 
 ### Shared routing options
 
-`route-score.ts`, `improve.ts`, `shrink.ts`, `blocks.ts` and `spring.ts` accept `--zones preserve|rebuild|standardized`, repeatable `--ground-net NAME`, `--constraints FILE`, `--reference FILE`, `--rules FILE` and `--widths`. `shrink.ts` defaults to `--zones rebuild` because it changes the outline. Use `--fanout on|off|both`, `--threads N`, `--passes N`, `--timeout SECONDS` and `--fast-timeout SECONDS` to override routing limits.
+`route-score.ts`, `improve.ts`, `shrink.ts`, `blocks.ts` and `spring.ts` accept `--zones preserve|follow|rebuild|standardized`, repeatable `--ground-net NAME`, `--constraints FILE`, `--reference FILE`, `--rules FILE` and `--widths`. `shrink.ts` defaults to `--zones rebuild` because it changes the outline. Use `--fanout on|off|both`, `--threads N`, `--passes N`, `--timeout SECONDS` and `--fast-timeout SECONDS` to override routing limits.
 
 `--cache DIR` reuses placed boards and successful routes across runs with matching inputs and settings. Each search uses a `best/board.kicad_pcb` output when it finds a winner.
 
@@ -118,7 +137,9 @@ Your original is listed as `human`. Its placement is kept, but its tracks are re
 
 ## Polish a layout
 
-`improve.ts` starts from one layout, nudges the parts around missing connections and crowded spots, and routes again. It keeps the best layouts using the same ranking, so clearing a fault can improve a layout even if its score goes up.
+`improve.ts` starts from one layout, tracks which parts, nets and locations recur in routing faults, and reroutes local repairs. It looks along each missing connection for obstructing pads, through holes, bodies, pours and rule areas. It can move blockers aside, turn or bring connected parts closer, shift a nearby functional group together, or spread neighboring parts. Other parts stay fixed during the repair. The search favors strategies that have cleared faults in the current run and keeps trying the alternatives.
+
+The best layout still comes from the fault-first ranking. The search keeps geometrically distinct layouts for the next round. `results.json` lists each strategy attempt, its target, and whether a comparable route showed the fault had cleared. Quick routes and full routes can give different answers, so the attempt also records which kind of route it used as evidence. When KiCad reports a track as an endpoint, the search estimates the associated pin from nearby pads on the same net.
 
 ```powershell
 node scripts/improve.ts board.json my.kicad_pcb improved --from scores/even-seed7.json --pin H
@@ -214,8 +235,15 @@ The ranking uses the same weights for track length and vias. The output shows th
 
 ## Copper areas and checks
 
-`kicad/route.py` keeps and refills the board's copper zones by default (`--zones preserve`). Use
-`--zones rebuild` to take zones from `--reference` and fit them to a changed outline. Board-wide
+`kicad/route.py` keeps and refills the board's copper zones by default (`--zones preserve`).
+Use `--zones follow` after placement to move local copper with the original pads of its net. It
+moves and rotates the outline with pads that kept their arrangement, or draws a new outline
+around nearby pads with the original margin. It clips moved pours to the board, copper-fill
+keepouts and same-priority pours of other nets. A local pour with widely separated pads or no
+room after clipping is omitted and listed in the route summary. The mode keeps board-wide
+pours and leaves untouched placements' pour outlines as drawn. See the [zone comparison](results.md#copper-pours-following-placement).
+
+Use `--zones rebuild` to take zones from `--reference` and fit them to a changed outline. Board-wide
 pours follow the new outline and local pours are clipped to it. Use `--zones standardized` for
 benchmarks that need one ground pour across all copper layers. Repeat `--ground-net NAME` to
 specify the ground domains. Standardized mode pours the selected net with the most pads.
@@ -229,9 +257,8 @@ screen a placement without a router. It prints JSON and exits 1 on new placement
 Each routed board has a complete KiCad report beside it as `<output stem>.drc.json`. The route
 summary includes missing and unfilled pours. A [constraints file](constraints.md) beside the reference board is
 read as well, and every broken hard rule counts toward `hard`. Pours the reference can fill contribute to `hard`
-when they are lost, independently of the routing score. Pours stay where the reference has them, so a local pour
-can end up with no pad of its net left inside. It is then listed under `unfilled` but is not a fault. Move such
-pours in KiCad if the net needs the copper.
+when they are lost, independently of the routing score. With `preserve`, a local pour can end up
+with no pad of its net left inside. In that case the report lists it under `unfilled` without adding a fault.
 
 ## Connectors, holes and antennas
 

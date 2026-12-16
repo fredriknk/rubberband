@@ -157,10 +157,22 @@ On the analog board, eight random placements produced one finalist picked by pla
 
 The ordinary route won on this finalist. Thin routing followed by widening left six fewer connections open than starting wide. The human placement had one connection open after its ordinary route.
 
+## Copper pours following placement
+
+The same generated placement on each board was routed with `preserve` and `follow`. Both modes used eight passes, two threads, fanout off and the optimizer disabled. Every route had zero new DRC violations.
+
+| Board | Preserve open | Follow open | Preserve hard | Follow hard | Preserve score | Follow score | Follow changes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Relay board | 16 | 18 | 0 | 5 | 3,880.6 | 4,256.2 | 2 moved, 5 omitted |
+| Analog board | 3 | 6 | 0 | 2 | 1,164.4 | 1,729.0 | 1 moved, 1 refit, 2 omitted |
+| Digital board | 7 | 5 | 0 | 3 | 2,180.7 | 1,676.7 | 1 moved, 3 omitted |
+
+The digital board routed two more connections with following, but lost three pours that the reference could fill. The relay and analog boards lost pours and had more open connections. `preserve` remains the default.
+
 ## Known problems
 
 - The ground net is found by name. Use `--ground-net` or `groundNets` in the constraints file if yours is unusual.
-- Copper areas stay where the original board has them, even when their parts move away.
+- By default copper areas stay where the original board has them. With `--zones follow`, local pours can be omitted if their pads spread too far apart.
 - A copper-free area that is not mostly under its module does not move with it unless you [name its owner](constraints.md#hard-rules).
 - Rubberband does not work out heat or high voltage by itself. Describe them with `apart` and `isolation` in the [constraints file](constraints.md).
 - Parts never move to the other side of the board.

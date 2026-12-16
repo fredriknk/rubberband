@@ -26,7 +26,7 @@ function measure(board: Board, rule: WishRule, pose: (i: number) => Pose, report
   });
   const n = c.length;
   const center = { x: c.reduce((s, q) => s + q.x, 0) / n, y: c.reduce((s, q) => s + q.y, 0) / n };
-  let measured = 0, wanted = 0, error = 0, weight = 0.4;
+  let measured = 0, wanted = 0, error = 0, weight = 0.4, alignmentMm: number | undefined;
   switch (rule.rule) {
     case 'groups': {
       const area = rule.parts.reduce((s, i) => {
@@ -47,7 +47,8 @@ function measure(board: Board, rule: WishRule, pose: (i: number) => Pose, report
       const dy = c.reduce((s, q, j) => s + (j - middle) * (q.y - center.y), 0) / variance;
       const deviations = c.map((q, j) => Math.hypot(q.x - center.x - (j - middle) * dx, q.y - center.y - (j - middle) * dy));
       const spin = p.map(q => angleError(q.rot, p[0].rot) / 45);
-      measured = Math.max(...deviations, ...spin);
+      alignmentMm = Math.max(...deviations);
+      measured = Math.max(alignmentMm, ...spin);
       error = deviations.reduce((s, d, j) => s + smoothCost(d) + smoothCost(spin[j]), 0);
       break;
     }
@@ -69,7 +70,15 @@ function measure(board: Board, rule: WishRule, pose: (i: number) => Pose, report
       break;
   }
   const ok = rule.rule === 'apart' ? measured >= wanted - 0.01 : measured <= wanted + (rule.rule === 'align' ? 0.15 : 0.01);
-  return { measured, wanted, ok, cost: weight * error };
+  return { measured, wanted, ok, cost: weight * error, alignmentMm };
+}
+
+/** Angular alignment errors affect the unmet count. Shortfalls are distances in mm. */
+export function mechanicalShortfalls(board: Board, rules: WishRule[], poses: Pose[]): number[] {
+  return rules.flatMap(rule => {
+    const { ok, measured, alignmentMm } = measure(board, rule, i => poses[i], true);
+    return ok ? [] : [alignmentMm ?? measured];
+  });
 }
 
 export function wishes(board: Board, compiled: CompiledConstraints, poses: Pose[]): WishResult[] {

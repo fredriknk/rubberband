@@ -21,13 +21,17 @@ export function isFaultFree(r: RouteFaults): boolean {
   return !routeFailed(r) && hard === 0 && violations === 0 && unrouted === 0;
 }
 
-export function compareRoutes(a: RankableRoute, b: RankableRoute): number {
+export function compareFaults(a: RouteFaults, b: RouteFaults): number {
   const x = faults(a), y = faults(b);
-  const aScore = a.score ?? Infinity, bScore = b.score ?? Infinity;
   return Number(routeFailed(a)) - Number(routeFailed(b))
     || x.hard - y.hard
     || x.violations - y.violations
-    || x.unrouted - y.unrouted
+    || x.unrouted - y.unrouted;
+}
+
+export function compareRoutes(a: RankableRoute, b: RankableRoute): number {
+  const aScore = a.score ?? Infinity, bScore = b.score ?? Infinity;
+  return compareFaults(a, b)
     || (a.critical_score ?? aScore) - (b.critical_score ?? bScore)
     || aScore - bScore
     || 0;

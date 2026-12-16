@@ -18,6 +18,7 @@ from ground import ground_nets
 from preflight import (cached_reference, drc, drc_file, fault_key, fault_points, placement_report,
                        reference_counts, sort_points)
 from router_rules import edit_design, isolation_groups
+from route_faults import describe_faults
 from zones import compare_zones, design_zones, inventory, prepare_zones
 
 
@@ -79,7 +80,8 @@ def run_until_stuck(cmd, timeout, log, cwd, patience):
                 process.wait()
 
 
-def prepare(src, dst, rules, template=None, *, mode="preserve", override=(), lineage=None):
+def prepare(src, dst, rules, template=None, *, mode="preserve", override=(), lineage=None, changes=None,
+            antenna=None):
     """Strip routing and prepare the design pours. Returns the number of pours."""
     shutil.copyfile(src, dst)
     copy_rules(rules, dst)
@@ -93,7 +95,9 @@ def prepare(src, dst, rules, template=None, *, mode="preserve", override=(), lin
         for p in f.Pads():
             if p.GetAttribute() == pcbnew.PAD_ATTRIB_PTH and p.GetSizeX() <= p.GetDrillSizeX() and p.GetSizeY() <= p.GetDrillSizeY():
                 p.SetNetCode(0)  # a locating peg without copper cannot be connected
-    pours = prepare_zones(b, mode, template, override, {} if lineage is None else lineage)
+    if antenna:
+        add_rule_areas(b, *antenna)
+    pours = prepare_zones(b, mode, template, override, {} if lineage is None else lineage, changes)
     save(b, dst)
     return pours
 
@@ -351,22 +355,19 @@ def score_layout(a, work):
             write_rules(a.limits, load(a.board), rules.with_suffix(".kicad_dru"))
     mode, override = a.zones, a.ground_net
     same_reference = a.reference and a.reference.resolve() == a.board.resolve()
-    template = None
+    placement_reference = getattr(a, "placement_reference", None)
+    reference_board = load(placement_reference or a.reference or a.board)
+    usage = reference_usage(reference_board, a.limits)
+    template = reference_board if mode == "follow" else None
     started = time.monotonic()
     if a.reference and not same_reference and mode in {"rebuild", "standardized"}:
         template = load(a.reference)
         if mode == "standardized":
             prepare_zones(template, mode, None, override, {})
-    lineage = {}
-    pours = prepare(a.board, bare, rules, template, mode=mode, override=override, lineage=lineage)
+    lineage, changes = {}, {}
+    pours = prepare(a.board, bare, rules, template, mode=mode, override=override, lineage=lineage, changes=changes,
+                    antenna=(a.limits, usage) if usage else None)
     placement_board = load(a.board)
-    placement_reference = getattr(a, "placement_reference", None)
-    reference_board = load(placement_reference or a.reference or a.board)
-    usage = reference_usage(reference_board, a.limits)
-    if usage:
-        guarded = load(bare)
-        add_rule_areas(guarded, a.limits, usage)
-        save(guarded, bare)
     needed, own, bare_report = check_board(bare)
     bare_board = load(bare)
     grounds = ground_nets(bare_board, override)
@@ -421,7 +422,7 @@ def score_layout(a, work):
         prepare_zones(design, mode, None, override, {})
     if design_zones(design):
         pcbnew.ZONE_FILLER(design).Fill(design.Zones())
-    zones, hard = compare_zones(mode, inventory(design), before, inventory(b), lineage)
+    zones, hard = compare_zones(mode, inventory(design), before, inventory(b), lineage, changes)
     for missing in zones["missing"]:
         if b.FindNet(missing["net"]) is None:
             missing["reason"] = "net_missing"
@@ -448,6 +449,7 @@ def score_layout(a, work):
               "nets": {net: round(size / 1e6, 3) for net, size in sorted(lengths.items())},
               "net_vias": dict(sorted(Counter(v.GetNetname() for v in vias).items())),
               "hot": hot_spots(bare_report, routed_report, counted),
+              "fault_details": describe_faults(b, bare_report, routed_report, counted, a.limits, broken),
               "via_positions": sorted(({"x": v.GetPosition().x / 1e6, "y": v.GetPosition().y / 1e6}
                                        for v in vias), key=lambda p: (p["x"], p["y"])),
               "pours": pours, "ground_nets": grounds, "zones": zones,
@@ -523,8 +525,8 @@ def main():
     p.add_argument("--finish-by", type=float, help=argparse.SUPPRESS)
     p.add_argument("--json", action="store_true"); p.add_argument("--keep-work", action="store_true")
     p.add_argument("--constraints", type=Path, help="constraints file (default: BOARD.rubberband.json beside the reference)")
-    p.add_argument("--zones", choices=["preserve", "rebuild", "standardized"],
-                   help="keep design pours, refit reference pours, or use one ground pour (default: preserve)")
+    p.add_argument("--zones", choices=["preserve", "follow", "rebuild", "standardized"],
+                   help="keep design pours, move local pours with their pads, refit to the board, or use one ground pour")
     p.add_argument("--ground-net", action="append", default=[], metavar="NAME",
                    help="override ground detection with a net name (repeatable)")
     p.add_argument("--preflight", choices=["reject", "report", "off"], default="report",
