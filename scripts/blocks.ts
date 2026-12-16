@@ -1,12 +1,12 @@
 // Lay out a repeated schematic sheet once, repeat it in a grid, and place everything else around the grid.
 // usage: node scripts/blocks.ts BOARD.json BOARD.kicad_pcb OUTDIR [--tries N] [--most N] [--keep N] [--gap MM] [--set k=v,...]
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { arrange, bandLength, blockBoard, grids, stamp, trimBlock } from '../src/engine/blocks.ts';
 import type { Block, Grid } from '../src/engine/blocks.ts';
-import { Sim } from '../src/engine/sim.ts';
-import type { Board, Pose } from '../src/engine/types.ts';
+import type { Pose } from '../src/engine/types.ts';
+import { loadBoard } from './board.ts';
 import { CORES, Pool, simSettings } from './pool.ts';
 import { findRoughRouter, rank } from './rough.ts';
 import { scramble } from './scramble.ts';
@@ -32,15 +32,15 @@ const number = (name: 'tries' | 'most' | 'keep' | 'gap' | 'widest' | 'jobs') => 
 const tries = number('tries'), most = number('most'), keep = number('keep'), gap = number('gap'), widest = number('widest');
 const routing = createRouting(out, pcb, v);
 const pool = new Pool(number('jobs'));
-const board: Board = JSON.parse(readFileSync(json, 'utf8'));
+const { board, pinned: locked, compiled } = loadBoard(json, routing.constraints);
 const copies = [...board.repeats ?? []].sort((a, b) => b.length * b[0].length - a.length * a[0].length)[0];
 if (!copies) throw new Error('no repeated sheet on this board; export it again if the JSON is old');
-const settings = simSettings(new Sim(board, board.starts.human).params, v.set);
+const settings = simSettings(v.set);
 mkdirSync(out, { recursive: true });
 
 const human = board.starts.human, repeated = new Set(copies.flat());
-const locked = board.parts.map(part => part.locked);
-const pinned = board.parts.map((part, i) => part.locked || repeated.has(i));
+if (compiled.lockedGroups.some(group => group.some(i => repeated.has(i)))) throw new Error('a locked group shares parts with the repeated sheet; place this board with route-score.ts');
+const pinned = locked.map((pin, i) => pin || repeated.has(i));
 const loose = pinned.map(p => !p);
 console.log(`${copies.length} copies of ${copies[0].map(i => board.parts[i].ref).join(' ')}`);
 

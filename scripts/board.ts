@@ -1,15 +1,18 @@
 import { readFileSync } from 'node:fs';
-import { compileConstraints } from '../src/engine/constraints.ts';
-import type { Problem } from '../src/engine/constraints.ts';
+import { compileConstraints, wishes } from '../src/engine/constraints.ts';
+import type { CompiledConstraints, Problem } from '../src/engine/constraints.ts';
 import { glob, validateConstraints } from '../src/engine/constraint-schema.ts';
 import type { RawConstraints } from '../src/engine/constraint-schema.ts';
 import { bounds } from '../src/engine/constraint-geometry.ts';
 import { toWorld } from '../src/engine/geometry.ts';
-import type { Board } from '../src/engine/types.ts';
+import type { Board, Pose } from '../src/engine/types.ts';
 
 export function formatProblems(problems: Problem[]): string {
   return problems.map(p => [p.rule, p.refs.join(', '), p.detail].filter(Boolean).join('  ')).join('\n');
 }
+
+export const wishReport = (board: Board, compiled: CompiledConstraints, poses: Pose[]) => wishes(board, compiled, poses).map(w =>
+  `${w.rule} ${w.name ?? w.parts.join(', ')}  ${w.measured.toFixed(2)} measured, ${w.wanted.toFixed(2)} wanted  ${w.ok ? 'met' : 'unmet'}`);
 
 function reassignKeepouts(board: Board, raw: RawConstraints): Board {
   if (!board.ruleAreas?.length) return board;

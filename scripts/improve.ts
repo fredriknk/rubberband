@@ -1,14 +1,16 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { RUN_TICKS, Sim } from '../src/engine/sim.ts';
+import type { CompiledConstraints } from '../src/engine/constraints.ts';
+import { loadBoard, wishReport } from './board.ts';
 import { criticalWeights, withCriticalScore } from './critical.ts';
 import { compareRoutes, isFaultFree } from './ranking.ts';
+import { place } from './place-worker.ts';
 import { CORES, simSettings } from './pool.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose, Pt } from '../src/engine/types.ts';
 
-import { createRouting, routingFlags, saveBest } from './routing.ts';
+import { constraintsFile, createRouting, routingFlags, saveBest } from './routing.ts';
 import type { RouteScore, RoutingResult as Routing } from './routing.ts';
 export type { RouteScore } from './routing.ts';
 
@@ -112,7 +114,7 @@ export async function improve(
 
 const distance = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
 
-function placementProposer(board: Board, pinned: boolean[], params: Partial<SimParams>): Propose {
+function placementProposer(board: Board, compiled: CompiledConstraints, pinned: boolean[], params: Partial<SimParams>): Propose {
   return ({ candidate: parent, full }, seed, child, shake) => {
     const faulted = !isFaultFree(full);
     const points = faulted ? full.hot : full.via_positions;
@@ -145,23 +147,16 @@ function placementProposer(board: Board, pinned: boolean[], params: Partial<SimP
         const angle = 2 * Math.PI * (rank / selected.size + (seed * 0.618) % 1);
         return { x: focus.x + 6 * Math.cos(angle), y: focus.y + 6 * Math.sin(angle), rot: pose.rot + 90 };
       });
-      const settle = new Sim(board, start, seed);
-      Object.assign(settle.params, settings);
-      settle.pinned = fixed;
-      settle.restart(start, seed);
-      settle.step(RUN_TICKS);
-      if (!settle.legal) return;
-      start = settle.poses;
+      const settled = place({ board, start, seed, settings, pinned: fixed }, compiled);
+      if (!settled.legal) return;
+      start = settled.poses;
     }
-    const sim = new Sim(board, start, seed);
-    Object.assign(sim.params, settings);
-    sim.pinned = fixed;
     const hot = !faulted ? local : variant === 'local' && local.length ? [local[(seed - 1) % local.length]] : local;
     const heat = shake ? 0.85 : [0.12, 0.32, 0.48, 0.6][strategy];
     const hotRadius = shake ? 7 : [2.5, 5, 3.5, 4.5][strategy];
-    sim.refine(start, { seed, ticks: 180, heat, hot: shake && worst ? [worst] : hot, hotRadius });
-    while (!sim.done) sim.step(100);
-    if (sim.legal) return { id: `child-${seed}`, poses: sim.poses, variant, parent: parent.id, seed };
+    const placed = place({ board, start, seed, settings, pinned: fixed,
+      refine: { ticks: 180, heat, hot: shake && worst ? [worst] : hot, hotRadius } }, compiled);
+    if (placed.legal) return { id: `child-${seed}`, poses: placed.poses, variant, parent: parent.id, seed };
   };
 }
 
@@ -189,7 +184,7 @@ async function main() {
     rounds: positive('rounds'), children: positive('children'), beam: positive('beam'), jobs: positive('jobs'),
     expired: () => Date.now() >= deadline,
   };
-  const board: Board = JSON.parse(readFileSync(json, 'utf8'));
+  const { board, pinned, compiled } = loadBoard(json, constraintsFile(pcb, values), values.pin.split(',').filter(Boolean));
   const weights = criticalWeights(board, values.critical, values.weight);
   const reference = resolve(pcb), out = resolve(directory);
   if (dirname(reference).toLowerCase() === out.toLowerCase() &&
@@ -207,10 +202,8 @@ async function main() {
   if (start.length !== board.parts.length || start.some(p => !p || ![p.x, p.y, p.rot].every(Number.isFinite))) {
     throw new Error('starting poses must include finite x, y and rot for every footprint');
   }
-  const prefixes = values.pin.split(',').filter(Boolean);
-  const pinned = board.parts.map(part => part.locked || prefixes.some(prefix => part.ref.startsWith(prefix)));
   const poses = start.map((pose, i) => pinned[i] ? board.starts.human[i] : pose);
-  const settings = { ...(weights ? { priority: 1 } : {}), ...simSettings(new Sim(board, poses).params, values.set) };
+  const settings = { ...(weights ? { priority: 1 } : {}), ...simSettings(values.set) };
   const routing = createRouting(out, reference, values);
   mkdirSync(out, { recursive: true });
   const file = (id: string, name: string) => join(out, id + name);
@@ -228,7 +221,7 @@ async function main() {
   };
   const history: Round[] = [];
   let saved: string | undefined;
-  const results = await improve({ id: 'start', poses }, options, placementProposer(board, pinned, settings), judge, round => {
+  const results = await improve({ id: 'start', poses }, options, placementProposer(board, compiled, pinned, settings), judge, round => {
     const { full, candidate } = round.best;
     if (saved !== candidate.id) {
       saveBest(out, file(candidate.id, '-full.kicad_pcb'), file(candidate.id, '.json'), [json, reference, ...routing.inputs]);
@@ -240,6 +233,7 @@ async function main() {
     const critical = weights ? `  critical ${full.critical!.toFixed(1)} mm  ranked ${full.critical_score!.toFixed(1)}` : '';
     console.log(`${label}  ${isFaultFree(full) ? 'best' : 'best incomplete'} ${candidate.id}  score ${full.score.toFixed(1)}${critical}  hard ${full.hard ?? 0}  unrouted ${full.unrouted}  violations ${full.violations}  vias ${full.vias}  track ${full.track_mm.toFixed(1)} mm`);
   });
+  for (const line of wishReport(board, compiled, results.best.candidate.poses)) console.log(line);
   if (weights) writeFileSync(file('results', '.json'), JSON.stringify(results, null, 2));
 }
 

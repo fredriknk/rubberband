@@ -2,19 +2,20 @@
 import { execFile } from 'node:child_process';
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
-import type { SimParams } from '../src/engine/sim.ts';
+import { DEFAULT_PARAMS } from '../src/engine/sim.ts';
+import type { RefineOptions, SimParams } from '../src/engine/sim.ts';
 import type { Diagnosis } from '../src/engine/diagnosis.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 
-export interface PlaceJob { board: Board; start: Pose[]; seed: number; settings: Partial<SimParams>; pinned: boolean[] }
+export interface PlaceJob { board: Board; start: Pose[]; seed: number; settings: Partial<SimParams>; pinned: boolean[]; refine?: Omit<RefineOptions, 'seed' | 'routingMargins'> }
 export interface Placement { diagnosis?: Diagnosis; poses: Pose[]; legal: boolean; length: number; crossings: number; cost: number }
 
-export function simSettings(defaults: SimParams, list: string): Partial<SimParams> {
+export function simSettings(list: string): Partial<SimParams> {
   return Object.fromEntries(list.split(',').filter(Boolean).map(setting => {
     const [key, raw, extra] = setting.split('=');
     const value = raw === 'true' ? true : raw === 'false' ? false : Number(raw);
-    if (!Object.hasOwn(defaults, key) || !raw?.trim() || extra !== undefined ||
-        typeof value !== typeof defaults[key as keyof SimParams] || (typeof value === 'number' && !Number.isFinite(value))) {
+    if (!Object.hasOwn(DEFAULT_PARAMS, key) || !raw?.trim() || extra !== undefined ||
+        typeof value !== typeof DEFAULT_PARAMS[key as keyof SimParams] || (typeof value === 'number' && !Number.isFinite(value))) {
       throw new Error(`invalid simulation setting "${setting}"`);
     }
     return [key, value];

@@ -9,7 +9,7 @@ export interface Grid { x: number; y: number; dx: number; dy: number; cols: numb
 export function blockBoard(board: Board, copy: number[], w: number, h: number): Board {
   const parts = copy.map(i => ({ ...board.parts[i], connector: undefined, overhangs: undefined, beyond: undefined }));
   return {
-    name: board.name, parts, edgeClearance: 0, layers: board.layers, rules: board.rules,
+    name: board.name, parts, edgeClearance: 0, layers: board.layers, rules: board.rules, clearances: board.clearances,
     outline: [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }],
     starts: { human: parts.map(() => ({ x: w / 2, y: h / 2, rot: 0 })) },
   };

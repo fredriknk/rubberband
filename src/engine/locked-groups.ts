@@ -9,7 +9,8 @@ export interface GroupComposition {
   members: number[][];
   map: number[];
   offsets: Pose[];
-  collapse(poses: Pose[]): Pose[];
+  /** With `pinned`, a group keeps its pinned member where it is. */
+  collapse(poses: Pose[], pinned?: boolean[]): Pose[];
   expand(poses: Pose[]): Pose[];
   pin(pinned: boolean[]): boolean[];
 }
@@ -34,7 +35,13 @@ export function composeGroups(board: Board, compiled: CompiledConstraints): Grou
     for (const j of group) map[j] = idx;
     members.push(group);
   });
-  const collapse = (poses: Pose[]) => members.map(group => poses[group[0]]);
+  const collapse = (poses: Pose[], pinned?: boolean[]) => members.map(group => {
+    const held = pinned && group.length > 1 ? group.find(i => pinned[i]) : undefined;
+    if (held === undefined) return poses[group[0]];
+    const rot = angle(poses[held].rot - offsets[held].rot);
+    const by = toWorld({ x: 0, y: 0, rot }, offsets[held].x, offsets[held].y);
+    return { x: poses[held].x - by.x, y: poses[held].y - by.y, rot };
+  });
   const expand = (poses: Pose[]) => map.map((j, i) => members[j].length > 1 ? memberPose(poses[j], offsets[i]) : poses[j]);
   const pin = (pinned: boolean[]) => members.map(group => group.some(i => pinned[i] || board.parts[i].locked || compiled.parts[i].fixed));
   if (!groups.size) return { board, source: board, members, map, offsets, collapse, expand, pin };

@@ -78,11 +78,13 @@ interface Seg { net: string; a: Pt; b: Pt }
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 const smooth = (v: number) => { const t = clamp(v, 0, 1); return t * t * (3 - 2 * t); };
 
+export const DEFAULT_PARAMS: Readonly<SimParams> = { tension: 1, priority: 0, grouping: 0, detent: 1, gap: 0, shake: 1, crossCost: 1.5, halo: 0, congestion: 0, layers: 2, rails: true };
+
 export class Sim {
   readonly board: Board;
   /** Live poses, parallel to board.parts. Read-only for callers. */
   poses: Pose[];
-  params: SimParams = { tension: 1, priority: 0, grouping: 0, detent: 1, gap: 0, shake: 1, crossCost: 1.5, halo: 0, congestion: 0, layers: 2, rails: true };
+  params: SimParams = { ...DEFAULT_PARAMS };
   /** Connector indices with no sufficiently long straight edge. */
   readonly unrailed: number[] = [];
   /** Parts that may not move. Callers may toggle entries at any time. */

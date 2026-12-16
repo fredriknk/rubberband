@@ -7,7 +7,8 @@ import type { Estimate, RoutingMargin } from '../src/engine/router.ts';
 import { Sim } from '../src/engine/sim.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
-import { CORES, Pool } from './pool.ts';
+import { loadBoard } from './board.ts';
+import { CORES, Pool, simSettings } from './pool.ts';
 import { scramble } from './scramble.ts';
 import { compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
 import { createRouting, routingFlags, saveBest } from './routing.ts';
@@ -97,19 +98,9 @@ async function main() {
   }
   if (!existsSync(wasmPath)) throw new Error('run npm run build:router first');
   const routing = createRouting(out, reference, values);
-  const board: Board = JSON.parse(readFileSync(source, 'utf8'));
-  const prefixes = values.pin.split(',').filter(Boolean);
-  const pinned = board.parts.map(({ locked, ref }) => locked || prefixes.some(prefix => ref.startsWith(prefix)));
-  const defaults = new Sim(board, board.starts.human).params;
-  const settings = Object.fromEntries(values.set.flatMap(s => s.split(',')).map(setting => {
-    const [key, raw, extra] = setting.split('=');
-    const value = raw === 'true' ? true : raw === 'false' ? false : Number(raw);
-    if (!Object.hasOwn(defaults, key) || !raw?.trim() || extra !== undefined ||
-        typeof value !== typeof defaults[key as keyof SimParams] || (typeof value === 'number' && !Number.isFinite(value))) {
-      throw new Error(`invalid simulation setting "${setting}"`);
-    }
-    return [key, value];
-  }));
+  const { board, pinned, compiled } = loadBoard(source, routing.constraints, values.pin.split(',').filter(Boolean));
+  if (compiled.lockedGroups.length) throw new Error('spring.ts cannot move locked groups; use route-score.ts');
+  const settings = simSettings(values.set.join(','));
 
   const pool = new Pool(jobs), shards = Array.from({ length: Math.min(jobs, tries) }, () => [] as number[]);
   for (let i = 0; i < tries; i++) shards[i % shards.length].push(i + 1);

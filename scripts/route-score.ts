@@ -2,19 +2,18 @@
 import { existsSync, renameSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { Sim } from '../src/engine/sim.ts';
 import { aggregateDiagnostics, formatDiagnosis } from '../src/engine/diagnosis.ts';
 import { score } from '../src/engine/geometry.ts';
+import { loadBoard, wishReport } from './board.ts';
 import { criticalWeights, withCriticalScore } from './critical.ts';
 import { describeFaults, isFaultFree } from './ranking.ts';
 import { CORES, Pool, simSettings } from './pool.ts';
 import type { Placement } from './pool.ts';
 import { scramble } from './scramble.ts';
 import { findRoughRouter, rank as roughRank, shortlist } from './rough.ts';
-import { boardInputs, createRouting, preview, readJson, routingFlags, saveBest, sidecar, writeJson } from './routing.ts';
+import { boardInputs, constraintsFile, createRouting, preview, routingFlags, saveBest, sidecar, writeJson } from './routing.ts';
 import { byFast, byFull, openRun, runDirectory, screen, winner } from './runs.ts';
 import type { Job, PlacementRecord } from './runs.ts';
-import type { Board } from '../src/engine/types.ts';
 
 const { values: v, positionals: [json, pcb, directory, extra] } = parseArgs({ allowPositionals: true, options: {
   start: { type: 'string', default: 'human' }, tries: { type: 'string', default: '8' }, keep: { type: 'string', default: '3' },
@@ -36,9 +35,9 @@ if (audit && !v.screen) throw new Error('--audit-rejects requires --screen');
 const pool = new Pool(workers), applyPool = new Pool(1);
 const rough = v.screen ? findRoughRouter() : null;
 const most = number('most', v.most ?? (rough ? '12' : '40'));
-const board = readJson<Board>(json), input = resolve(pcb);
+const input = resolve(pcb), prefixes = v.pin.split(',').filter(Boolean);
+const { board, pinned: pin, compiled } = loadBoard(json, constraintsFile(input, v), prefixes);
 const weights = criticalWeights(board, v.critical, v.weight);
-const prefixes = v.pin.split(',').filter(Boolean), pin = board.parts.map(p => p.locked || prefixes.some(x => p.ref.startsWith(x)));
 if (v.start !== 'random' && !board.starts[v.start]) {
   const n = /^scramble(\d+)$/.exec(v.start)?.[1];
   if (!n) throw new Error('unknown start "' + v.start + '"');
@@ -47,11 +46,10 @@ if (v.start !== 'random' && !board.starts[v.start]) {
 const startFor = (seed: number) => (v.start === 'random' ? scramble(board, seed) : board.starts[v.start])
   .map((p, i) => pin[i] ? board.starts.human[i] : p);
 
-const defaults = new Sim(board, board.starts.human).params;
 const variants = v.variant.length ? v.variant.map(s => {
   const [name, list = ''] = s.split(':');
-  return [name, simSettings(defaults, list)] as const;
-}) : v.gaps.split(',').map(g => ['gap' + g, simSettings(defaults, 'gap=' + g)] as const);
+  return [name, simSettings(list)] as const;
+}) : v.gaps.split(',').map(g => ['gap' + g, simSettings('gap=' + g)] as const);
 const human = score(board, board.starts.human);
 const baseline: Job[] = [{ name: 'human', board: basename(input), bands: human.length, crossings: human.crossings }];
 const sources = new Map([['human', input]]);
@@ -216,6 +214,8 @@ try {
     if (!existsSync(run.path('best/preview.svg'))) await preview(run.path('best/preview.svg'), ['Human', input], ['Best', dest]);
     run.setPreview();
     console.log((isFaultFree(best.result!) ? 'best: ' : 'best incomplete: ') + dest);
+    const poses = placementByName.get(best.name)?.poses;
+    if (poses) for (const line of wishReport(board, compiled, poses)) console.log(line);
   }
   console.log('Report: ' + run.path('report.html'));
   if (run.results.every(j => j.result!.failed)) throw new Error('all full routes failed');

@@ -149,13 +149,20 @@ export function cacheKey(inputs: { role: string; sha256: string }[], parameters:
   return digest({ inputs, parameters, tools, scripts });
 }
 
+/** The constraints file given, or the one beside the reference board. */
+export function constraintsFile(source: string, flags: Pick<Flags, 'reference' | 'constraints'>): string | undefined {
+  if (flags.constraints) return resolve(flags.constraints);
+  const beside = sidecar(resolve(flags.reference ?? source), '.rubberband.json');
+  return existsSync(beside) ? beside : undefined;
+}
+
 export function createRouting(out: string, source: string, flags: Flags, defaults: { zones?: string; rough?: string | null; record?: boolean; run?: typeof runScript } = {}) {
   const tool = process.env.FREEROUTING;
   if (!tool) throw new Error('set FREEROUTING to the freerouting-cli executable');
   const reference = resolve(flags.reference ?? source);
-  const project = sidecar(reference, '.kicad_pro'), limits = sidecar(reference, '.rubberband.json');
+  const project = sidecar(reference, '.kicad_pro');
   const rules = flags.rules ? resolve(flags.rules) : existsSync(project) ? project : undefined;
-  const constraints = flags.constraints ? resolve(flags.constraints) : existsSync(limits) ? limits : undefined;
+  const constraints = constraintsFile(source, flags);
   const zones = flags.zones ?? defaults.zones;
   if (zones && !['preserve', 'rebuild', 'standardized'].includes(zones)) throw new Error('--zones must be preserve, rebuild or standardized');
   if (flags.fanout && !['on', 'off', 'both'].includes(flags.fanout)) throw new Error('--fanout must be on, off or both');

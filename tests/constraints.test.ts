@@ -133,6 +133,9 @@ test('locked groups expand exactly, retain other-side bodies and follow anchors'
   assert.ok(moved.legal);
   assert.deepEqual(checkConstraints(b, compile(b), moved.poses), []);
   assert.ok(moved.poses[1].x > 18);
+  const here = moved.poses.map((p, i) => i === 2 ? at(6, 6) : p);
+  const nudged = place({ ...options, start: here, pinned: [false, true, false], refine: { ticks: 60 } });
+  for (const i of [0, 1]) assert.ok(Math.hypot(nudged.poses[i].x - here[i].x, nudged.poses[i].y - here[i].y) < 1e-6);
 });
 
 test('constraints file override reassigns a rule area and validates pin prefixes', t => {

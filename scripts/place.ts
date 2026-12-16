@@ -2,9 +2,7 @@
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { aggregateDiagnostics, formatDiagnosis } from '../src/engine/diagnosis.ts';
-import { wishes } from '../src/engine/constraints.ts';
-import { wishCost } from '../src/engine/wishes.ts';
-import { loadBoard } from './board.ts';
+import { loadBoard, wishReport } from './board.ts';
 import { place } from './place-worker.ts';
 import type { Placement } from './pool.ts';
 
@@ -20,19 +18,16 @@ function main() {
   if (!Number.isSafeInteger(tries) || tries < 1) throw new Error('Expected a positive integer for --tries.');
   const start = board.starts[v.start].map((p, i) => pinned[i] ? board.starts.human[i] : p);
   const runs: Placement[] = [];
-  let best: Placement | undefined, bestCost = Infinity;
+  let best: Placement | undefined;
   for (let seed = 1; seed <= tries; seed++) {
     const run = place({ board, start, seed, settings: {}, pinned }, compiled);
     runs.push(run);
-    if (!run.legal) continue;
-    const cost = run.cost + wishCost(board, compiled, run.poses);
-    if (cost < bestCost) { best = run; bestCost = cost; }
+    if (run.legal && run.cost < (best?.cost ?? Infinity)) best = run;
   }
   if (!best) throw new Error(formatDiagnosis(board, aggregateDiagnostics(runs)));
   writeFileSync(output, JSON.stringify({ poses: Object.fromEntries(board.parts.map((p, i) => [p.id, best!.poses[i]]).filter((_, i) => !pinned[i])) }, null, 1));
   console.log(`${board.name} ${v.start} pinned ${board.parts.filter((_, i) => pinned[i]).map(p => p.ref).join(',') || '-'} legal true ${best.length.toFixed(1)} mm, ${best.crossings} crossings`);
-  for (const w of wishes(board, compiled, best.poses))
-    console.log(`${w.rule} ${w.name ?? w.parts.join(', ')}  ${w.measured.toFixed(2)} measured, ${w.wanted.toFixed(2)} wanted  ${w.ok ? 'met' : 'unmet'}`);
+  for (const line of wishReport(board, compiled, best.poses)) console.log(line);
 }
 
 try { main(); }
