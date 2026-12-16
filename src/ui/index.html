@@ -3,46 +3,147 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rubberband</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Rubberband placement editor</title>
 <style>/* styles */</style>
 </head>
 <body>
 <main>
-  <div class="tools">
-    <select id="board" aria-label="Board"></select>
-    <select id="start" aria-label="Starting layout"></select>
-    <button id="play"></button>
-    <button id="restart">Restart</button>
-    <select id="speed" aria-label="Speed">
-      <option value=".25">0.25×</option><option value=".5">0.5×</option>
-      <option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
-    </select>
-    <label class="check"><input id="connectors" type="checkbox">Pin connectors</label>
-    <label class="check"><input id="rails" type="checkbox" checked>Connectors on edge</label>
-  </div>
-  <section aria-label="Placement">
-    <div class="scores">
-      <div>Band length<strong id="length"></strong></div>
-      <canvas id="plot" aria-label="Band length history, dashed line marks human length"></canvas>
-      <div>Human<strong id="human"></strong></div>
-      <div>Crossings<strong id="crossings"></strong></div>
-      <div>Overlaps<strong id="overlaps"></strong></div>
-      <div>Outside<strong id="outside"></strong></div>
+  <header>
+    <h1>Rubberband</h1>
+    <div class="tools files">
+      <select id="board" aria-label="Board"></select>
+      <button id="open-board">Open board…</button>
+      <input id="board-file" type="file" accept=".json,application/json" hidden>
+      <details id="files">
+        <summary>Project files</summary>
+        <div class="file-menu">
+          <button id="open-rules">Load constraints…</button>
+          <button id="save-rules">Save constraints</button>
+          <button id="save-poses">Save poses</button>
+        </div>
+      </details>
+      <input id="rules-file" type="file" accept=".json,application/json" hidden>
     </div>
-    <canvas id="view" tabindex="0" aria-label="PCB layout. Use arrow keys to select a part, R to rotate and P to pin."></canvas>
-    <div class="status">
-      <span class="legend">Relaxed<i></i>Taut</span>
-      <span id="hint">Drag parts · Double-tap to rotate</span>
-      <div id="edit" hidden>
-        <b id="part" aria-live="polite"></b>
-        <button id="rotate" title="Rotate 45° (R)">↺ 45°</button>
-        <button id="pin" title="Toggle pin (P)">Pin</button>
+    <div class="tools actions">
+      <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
+      <button id="redo" title="Redo (Ctrl+Shift+Z or Ctrl+Y)">Redo</button>
+      <button id="compare" aria-pressed="false">Compare</button>
+      <div class="optimize">
+        <select id="scope" aria-label="Optimization scope">
+          <option value="board">Whole board</option>
+          <option value="selection">Selection</option>
+        </select>
+        <button id="optimize" class="primary">Optimize</button>
       </div>
     </div>
+  </header>
+  <div id="status" role="status" hidden></div>
+  <div id="workspace">
+    <section class="placement" aria-label="Placement">
+      <div class="board-bar">
+        <div class="tools">
+          <button id="box-select" aria-pressed="false">Box select</button>
+          <button id="draw-keepout" aria-pressed="false">Draw keepout</button>
+        </div>
+        <div class="tools overlays">
+          <label><input id="heat" type="checkbox"> Congestion</label>
+          <label><input id="critical" type="checkbox"> Critical nets</label>
+        </div>
+      </div>
+      <canvas id="view" tabindex="0" aria-label="PCB layout. Arrow keys select parts. Shift extends selection. R rotates, P pins, and Escape clears."></canvas>
+      <div class="board-footer">
+        <div id="metrics" class="metrics" aria-label="Placement metrics"></div>
+        <span class="legend">Relaxed<i></i>Taut</span>
+      </div>
+    </section>
+    <aside id="inspector" aria-label="Placement inspector">
+      <section>
+        <h2>Selection</h2>
+        <div id="selection-summary" aria-live="polite">Select parts on the board</div>
+        <div id="selection-tools" hidden>
+          <div class="tools">
+            <button id="rotate" title="Rotate (R)">Rotate</button>
+            <button id="pin" title="Pin or unpin (P)">Pin here</button>
+            <button id="fix">Fix original</button>
+            <button id="restore">Restore original</button>
+          </div>
+          <small>Fix uses the original pose. Pins hold here for this session.</small>
+          <details id="add-rule">
+            <summary>Add constraint</summary>
+            <form id="rule-form">
+              <label>Rule
+                <select id="rule-kind">
+                  <option value="edges">Board edge</option>
+                  <option value="orientation">Allowed rotations</option>
+                  <option value="groups">Group</option>
+                  <option value="lockedGroups">Locked group</option>
+                  <option value="align">Align</option>
+                </select>
+              </label>
+              <fieldset id="edge-options">
+                <legend>Allowed edges</legend>
+                <label><input type="checkbox" name="edge" value="left"> Left</label>
+                <label><input type="checkbox" name="edge" value="right"> Right</label>
+                <label><input type="checkbox" name="edge" value="top"> Top</label>
+                <label><input type="checkbox" name="edge" value="bottom"> Bottom</label>
+              </fieldset>
+              <label id="rotation-options" hidden>Angles in degrees, comma-separated
+                <input id="angles" type="text" value="0, 90, 180, 270" spellcheck="false">
+              </label>
+              <small id="group-note" hidden>Uses the original relative placement.</small>
+              <button type="submit">Add rule</button>
+            </form>
+          </details>
+          <ul id="active-rules" class="items"></ul>
+        </div>
+      </section>
+      <section>
+        <h2>Keepouts</h2>
+        <div id="keepout-list" class="tools"></div>
+        <form id="keepout-form" hidden>
+          <label>Name <input id="keepout-name" type="text"></label>
+          <label>Side
+            <select id="keepout-side"><option value="both">Both sides</option><option value="F">Front</option><option value="B">Back</option></select>
+          </label>
+          <fieldset id="keepout-bounds" class="coordinates">
+            <legend>Board coordinates (mm)</legend>
+            <label>X min <input id="x0" type="number" step="any" required></label>
+            <label>Y min <input id="y0" type="number" step="any" required></label>
+            <label>X max <input id="x1" type="number" step="any" required></label>
+            <label>Y max <input id="y1" type="number" step="any" required></label>
+          </fieldset>
+          <div class="tools"><button type="submit">Apply</button><button id="delete-keepout" type="button">Delete keepout</button></div>
+        </form>
+        <button id="add-keepout">Add by coordinates</button>
+      </section>
+      <section>
+        <h2 id="findings-heading">Violations</h2>
+        <ul id="problems" class="items problems"></ul>
+        <ul id="findings" class="items"></ul>
+        <button id="more-findings" hidden>Show all violations</button>
+      </section>
+    </aside>
+  </div>
+  <section id="comparison" aria-label="Compare layouts" hidden>
+    <div class="tools snapshots">
+      <label>Snapshot name <input id="snapshot-name" type="text" maxlength="60" placeholder="Optional"></label>
+      <button id="snapshot">Save snapshot</button>
+    </div>
+    <div class="compare-grid">
+      <section>
+        <label>Left layout <select id="compare-left"></select></label>
+        <canvas id="left-view" aria-label="Left comparison board"></canvas>
+        <div class="metrics" id="left-metrics"></div>
+      </section>
+      <section>
+        <label>Right layout <select id="compare-right"></select></label>
+        <canvas id="right-view" aria-label="Right comparison board"></canvas>
+        <div class="metrics" id="right-metrics"></div>
+      </section>
+    </div>
   </section>
-  <div id="params"></div>
 </main>
 <script>/* bundle */</script>
 </body>
 </html>
-
