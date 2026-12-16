@@ -18,7 +18,7 @@ interface Layout { name: string; poses: Pose[]; block: Block; grid: Grid; cost: 
 const { values: v, positionals } = parseArgs({ allowPositionals: true, options: {
   tries: { type: 'string', default: '40' }, most: { type: 'string', default: '16' }, keep: { type: 'string', default: '3' },
   gap: { type: 'string', default: '0.5' }, widest: { type: 'string', default: '3' }, jobs: { type: 'string', default: String(CORES) },
-  set: { type: 'string', default: 'gap=0.15' }, reference: { type: 'string' },
+  set: { type: 'string', default: 'gap=0.15' }, reference: { type: 'string' }, widths: { type: 'boolean' },
 } });
 if (positionals.length !== 3) throw new Error('usage: blocks.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]');
 const [json, pcb, out] = positionals.map(path => resolve(path));
@@ -109,7 +109,7 @@ async function route(layout: Layout, mode: 'fast' | 'full'): Promise<Route> {
   }
   const seconds = mode === 'fast' ? 300 : 900;
   const result = await run([kicad('route.py'), placed, join(out, `${layout.name}-${mode}.kicad_pcb`), '--tool', freerouting!, '--reference', resolve(v.reference ?? pcb),
-    '--json', '--timeout', String(seconds), ...(mode === 'fast' ? ['--fast', '--threads', '1'] : ['--fanout', 'both'])], routeLimit(seconds));
+    '--json', '--timeout', String(seconds), ...(v.widths ? ['--widths'] : []), ...(mode === 'fast' ? ['--fast', '--threads', '1'] : ['--fanout', 'both'])], routeLimit(seconds));
   const line = result.stdout.split('\n').reverse().find(l => l.startsWith('{'));
   return line ? JSON.parse(line) : { failed: true, score: Infinity, unrouted: 0, violations: 0, vias: 0, track_mm: 0 };
 }
