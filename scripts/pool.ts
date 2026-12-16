@@ -29,12 +29,12 @@ export const CORES = Math.max(1, availableParallelism() - 2);
  * Run a KiCad script. With many at once KiCad now and then hangs, so a script that is far over
  * its time is stopped and tried once more.
  */
-export async function runKicad(python: string, args: string[], seconds = 60): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+export async function runKicad(python: string, args: string[], seconds = 60, attempts = 2): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   for (let attempt = 1; ; attempt++) {
     const result = await new Promise<{ ok: boolean; hung: boolean; stdout: string; stderr: string }>(done =>
       execFile(python, args, { maxBuffer: 1 << 26, timeout: seconds * 1000, killSignal: 'SIGKILL' }, (error, stdout, stderr) =>
         done({ ok: !error, hung: !!error?.killed, stdout, stderr: stderr || error?.message || '' })));
-    if (!result.hung || attempt === 2) return result;
+    if (!result.hung || attempt === attempts) return result;
   }
 }
 /** Longest a route script may take: the router's own limit plus KiCad's checks. */

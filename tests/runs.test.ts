@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Board } from '../src/engine/types.ts';
+import { alternatives, attemptDone, bestAttempt, budgetSpent, competitive, ordinaryBudget, recoverAttempts } from '../scripts/adaptive.ts';
 import { createRouting, readJson, sidecar } from '../scripts/routing.ts';
 import type { RoutingResult } from '../scripts/routing.ts';
 import { metrics, openRun, screen } from '../scripts/runs.ts';
@@ -60,6 +61,50 @@ test('interrupted run restores placement and route records and rejects changed c
   assert.throws(() => openRun(out, { ...config, resume: true, tools: { kicad: 'new' } }), /tool versions/);
   writeFileSync(source, 'different');
   assert.throws(() => openRun(out, { ...config, resume: true }), /inputs changed/);
+});
+
+test('resuming adaptive routing charges parallel attempts once and retries interrupted work', t => {
+  const dir = temporary(t), source = join(dir, 'source.kicad_pcb'), out = join(dir, 'run');
+  writeFileSync(source, 'board');
+  const config = { command: 'adaptive-route', args: [], board, inputFiles: { board: source },
+    tools: {}, settings: { routeSeconds: 600 } };
+  const parameters = { fast: false, preflight: 'report' as const, widths: false, zones: null,
+    ground: [], fanout: 'on', threads: 2, timeout: 20, passes: 20, giveUp: null };
+  const attempt = { strategy: 'ordinary', settings: parameters, board: 'attempt.kicad_pcb',
+    startedAt: 1000, limitSeconds: 200 };
+  const run = openRun(out, config);
+  run.results.push({ name: 'a', variant: 'test', board: 'a.kicad_pcb', result: success(20),
+    attempts: [{ ...attempt, seconds: 8, result: success(20) }, { ...attempt, startedAt: 12000, strategy: 'fanout off' }] },
+  { name: 'b', variant: 'test', board: 'b.kicad_pcb', attempts: [{ ...attempt, startedAt: 1100 }] });
+  run.save('results');
+  run.finish('failed');
+  const resumed = openRun(out, { ...config, resume: true });
+  recoverAttempts(resumed.results, 21000);
+  const [a, b] = resumed.results;
+  assert.equal(budgetSpent(resumed.results), 20);
+  assert.equal(attemptDone(a, 'ordinary'), true);
+  assert.equal(attemptDone(a, 'fanout off'), false);
+  assert.equal(attemptDone(b, 'ordinary'), false);
+  assert.deepEqual(bestAttempt(a)?.result, success(20));
+  assert.equal(bestAttempt(b), undefined);
+  assert.equal(ordinaryBudget(3, 2, 200), 402);
+  assert.equal(ordinaryBudget(0, 2, 200), 0);
+  resumed.finish('completed');
+});
+
+test('adaptive alternatives keep fault-first winners and leave clearly beaten candidates behind', () => {
+  const settings = { fast: false, preflight: 'report' as const, widths: false, zones: null, ground: [], fanout: 'off',
+    threads: 2, timeout: 20, passes: 8, giveUp: null };
+  const modes = alternatives({ threads: 2, timeout: 20 }, settings, true);
+  assert.deepEqual(modes.map(([name]) => name), ['fanout on', 'different passes', 'reference widths', 'thin then widen']);
+  assert.equal(modes[0][1].fanoutOverride, 'on');
+  assert.equal(modes[1][1].passes, 4);
+  assert.equal(modes[3][1].widths, true);
+  const outcomes = [success(30, 1), success(100), success(110), success(130), success(20, 4)];
+  const jobs = outcomes.map((result, i) => ({ name: String(i), variant: 'test', board: '', result }));
+  assert.deepEqual(competitive(jobs).map(j => j.name), ['1', '2', '0']);
+  const failed = jobs.map(j => ({ ...j, result: { failed: true as const, error: 'timeout' } }));
+  assert.deepEqual(competitive(failed).map(j => j.name), ['0', '1', '2']);
 });
 
 test('screening backfills rejects, keeps shortlist order and audits rejects', async () => {
@@ -137,6 +182,11 @@ test('routing cache restores artifacts, includes tool inputs and options, and sk
   const file = (n: number) => join(out, 'routed-' + n + '.kicad_pcb');
   await routing.route(placed, file(1), mode);
   assert.equal((await routing.route(placed, file(2), mode)).cached, true);
+  const deadline = performance.now() + 1000;
+  const skipped = await routing.route(placed, file(15), { ...mode, deadline, fanoutOverride: 'on' });
+  assert.ok(skipped.failed && skipped.budgetExpired);
+  assert.ok(!existsSync(file(15)));
+  assert.equal((await routing.route(placed, file(16), { ...mode, deadline })).cached, true);
   assert.equal(calls, 1);
   for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru', '.drc.json']) assert.ok(existsSync(sidecar(file(2), ext)));
   await routing.route(placed, file(3), { ...mode, timeout: 21 });

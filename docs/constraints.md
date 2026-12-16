@@ -51,6 +51,8 @@ A layout that breaks one of these is never accepted as finished.
 
 Run `python kicad/constraints.py PLACED.kicad_pcb --reference ORIGINAL.kicad_pcb --json` with KiCad's Python to check a placement. The checker reads the original board's constraints file by default and accepts `--constraints FILE`. It checks isolation between pads of different footprints on shared copper layers. The generated KiCad design rules check the remaining copper clearances, using the greatest matching isolation distance.
 
+The Freerouting input also carries the isolation distance between the affected net classes for pairs involving tracks, vias and copper areas. Pad-to-pad isolation is left to the placement checker and KiCad, since Freerouting's class-pair rules cannot distinguish pads on the same footprint from pads on different footprints. A track still needs a path out of each pad that meets the requested spacing from other nets. The router-only classes are temporary. The saved project keeps its original net classes and KiCad applies the full isolation rules to the result.
+
 ## Soft wishes
 
 These pull on the placement. The result reports how well each one was met.
