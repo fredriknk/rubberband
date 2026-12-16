@@ -94,7 +94,7 @@ Every attempt refills pours and runs KiCad DRC with the same saved project rules
 
 ### Shared routing options
 
-`route-score.ts`, `improve.ts`, `shrink.ts`, `blocks.ts` and `spring.ts` accept `--zones preserve|rebuild|standardized`, repeatable `--ground-net NAME`, `--constraints FILE`, `--reference FILE`, `--rules FILE` and `--widths`. `shrink.ts` defaults to `--zones rebuild` because it changes the outline. Use `--fanout on|off|both`, `--threads N`, `--passes N`, `--timeout SECONDS` and `--fast-timeout SECONDS` to override routing limits.
+`route-score.ts`, `improve.ts`, `shrink.ts`, `blocks.ts` and `spring.ts` accept `--zones preserve|follow|rebuild|standardized`, repeatable `--ground-net NAME`, `--constraints FILE`, `--reference FILE`, `--rules FILE` and `--widths`. `shrink.ts` defaults to `--zones rebuild` because it changes the outline. Use `--fanout on|off|both`, `--threads N`, `--passes N`, `--timeout SECONDS` and `--fast-timeout SECONDS` to override routing limits.
 
 `--cache DIR` reuses placed boards and successful routes across runs with matching inputs and settings. Each search uses a `best/board.kicad_pcb` output when it finds a winner.
 
@@ -108,7 +108,9 @@ Your original is listed as `human`. Its placement is kept, but its tracks are re
 
 ## Polish a layout
 
-`improve.ts` starts from one layout, nudges the parts around missing connections and crowded spots, and routes again. It keeps the best layouts using the same ranking, so clearing a fault can improve a layout even if its score goes up.
+`improve.ts` starts from one layout, tracks which parts, nets and locations recur in routing faults, and reroutes local repairs. It looks along each missing connection for obstructing pads, through holes, bodies, pours and rule areas. It can move blockers aside, turn or bring connected parts closer, shift a nearby functional group together, or spread neighboring parts. Other parts stay fixed during the repair. The search favors strategies that have cleared faults in the current run and keeps trying the alternatives.
+
+The best layout still comes from the fault-first ranking. The search keeps geometrically distinct layouts for the next round. `results.json` lists each strategy attempt, its target, and whether a comparable route showed the fault had cleared. Quick routes and full routes can give different answers, so the attempt also records which kind of route it used as evidence. When KiCad reports a track as an endpoint, the search estimates the associated pin from nearby pads on the same net.
 
 ```powershell
 node scripts/improve.ts board.json my.kicad_pcb improved --from scores/even-seed7.json --pin H
@@ -204,8 +206,15 @@ The ranking uses the same weights for track length and vias. The output shows th
 
 ## Copper areas and checks
 
-`kicad/route.py` keeps and refills the board's copper zones by default (`--zones preserve`). Use
-`--zones rebuild` to take zones from `--reference` and fit them to a changed outline. Board-wide
+`kicad/route.py` keeps and refills the board's copper zones by default (`--zones preserve`).
+Use `--zones follow` after placement to move local copper with the original pads of its net. It
+moves and rotates the outline with pads that kept their arrangement, or draws a new outline
+around nearby pads with the original margin. It clips moved pours to the board, copper-fill
+keepouts and same-priority pours of other nets. A local pour with widely separated pads or no
+room after clipping is omitted and listed in the route summary. The mode keeps board-wide
+pours and leaves untouched placements' pour outlines as drawn. See the [zone comparison](results.md#copper-pours-following-placement).
+
+Use `--zones rebuild` to take zones from `--reference` and fit them to a changed outline. Board-wide
 pours follow the new outline and local pours are clipped to it. Use `--zones standardized` for
 benchmarks that need one ground pour across all copper layers. Repeat `--ground-net NAME` to
 specify the ground domains. Standardized mode pours the selected net with the most pads.
@@ -219,9 +228,8 @@ screen a placement without a router. It prints JSON and exits 1 on new placement
 Each routed board has a complete KiCad report beside it as `<output stem>.drc.json`. The route
 summary includes missing and unfilled pours. A [constraints file](constraints.md) beside the reference board is
 read as well, and every broken hard rule counts toward `hard`. Pours the reference can fill contribute to `hard`
-when they are lost, independently of the routing score. Pours stay where the reference has them, so a local pour
-can end up with no pad of its net left inside. It is then listed under `unfilled` but is not a fault. Move such
-pours in KiCad if the net needs the copper.
+when they are lost, independently of the routing score. With `preserve`, a local pour can end up
+with no pad of its net left inside. In that case the report lists it under `unfilled` without adding a fault.
 
 ## Connectors, holes and antennas
 
