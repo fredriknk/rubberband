@@ -4,7 +4,7 @@ usage: python rectangle.py BOARD.kicad_pcb BOARD.json OUT.kicad_pcb OUT.json --s
 
 Cutouts and loose drawings go. Mounting holes sit in the corners and follow them when the size changes:
 the board's own, as far from the edges as before (keep), none, or four new ones for a screw size.
-Copper-free areas stay only where they lie under or right beside a part, trimmed to that part so they follow it.
+Owned rule areas follow their parts. Board-level rule areas stay in place.
 No part except a connector may hang over an edge.
 """
 import argparse
@@ -14,17 +14,12 @@ import shutil
 
 import pcbnew
 
-from areas import OWNER, owned_areas, part_area
+from areas import move_area, owned_areas
+from constraints import find, load
 from resize import contours
 
 MM = 1_000_000
 SCREWS = {"M2": (2.2, 4.4), "M2.5": (2.7, 5.4), "M3": (3.2, 6.4)}  # drill and head, mm
-MIN_SHARE = 0.2  # of a copper-free area that a part must cover to take it along
-
-
-def limits(shape):
-    box = shape.BBox()
-    return box.GetLeft(), box.GetTop(), box.GetRight(), box.GetBottom()
 
 
 def screw_hole(board, number, size):
@@ -64,39 +59,6 @@ def is_hole(part):
     return part["ref"][:1].upper() == "H" and part["ref"][1:2].isdigit() and bool(part.get("through"))
 
 
-def trimmed(area, part):
-    """The piece of a copper-free box that goes with a part under it or right beside it, and its share; or None."""
-    near = 500_000  # nm, so half a millimetre
-    x0, y0, x1, y1 = (max(area[0], part[0]), max(area[1], part[1]), min(area[2], part[2]), min(area[3], part[3]))
-    size = (area[2] - area[0]) * (area[3] - area[1])
-    if x1 > x0 and y1 > y0 and (x1 - x0) * (y1 - y0) >= MIN_SHARE * size:
-        return (x1 - x0) * (y1 - y0) / size, (x0, y0, x1, y1)
-    # Beside it, like the free strip in front of a module whose antenna sticks out.
-    if x1 - x0 >= 0.5 * (area[2] - area[0]) and y1 - y0 >= -near:
-        return 0, (x0, area[1], x1, area[3])
-    if y1 - y0 >= 0.5 * (area[3] - area[1]) and x1 - x0 >= -near:
-        return 0, (area[0], y0, area[2], y1)
-    return None
-
-
-def trim_areas(board):
-    owned = {zone.m_Uuid.AsString() for _, zone in owned_areas(board)}
-    parts = [(f.m_Uuid.AsString(), part_area(f)) for f in board.GetFootprints()]
-    parts = [(key, limits(shape), shape.Area()) for key, shape in parts if shape.OutlineCount()]
-    for zone in [z for z in board.Zones() if z.GetIsRuleArea() and z.m_Uuid.AsString() not in owned]:
-        outline = zone.Outline()
-        found = [(*hit, size, key) for key, box, size in parts if (hit := trimmed(limits(outline), box))]
-        if not found:
-            board.Delete(zone)
-            continue
-        _, box, _, key = max(found, key=lambda f: (f[0], f[2]))  # the part over most of it, else the largest beside it
-        outline.RemoveAllContours()
-        outline.NewOutline()
-        for x, y in ((box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3])):
-            outline.Append(x, y)
-        zone.SetZoneName(OWNER + key)
-
-
 def corner_holes(holes, old, new):
     """New centres: every hole takes the nearest free corner, all with the same distance to the edges."""
     x0, y0, x1, y1 = old
@@ -114,7 +76,7 @@ def corner_holes(holes, old, new):
     return placed
 
 
-def rectangle(source, data, out, width, height, holes="keep"):
+def rectangle(source, data, out, width, height, holes="keep", constraint_path=None):
     """Write the rectangular board to out and return its JSON."""
     board = pcbnew.LoadBoard(str(source))
     ring = contours(board)[0]
@@ -123,7 +85,11 @@ def rectangle(source, data, out, width, height, holes="keep"):
     new = x0, y0, x0 + round(width * MM), y0 + round(height * MM)
     # Look the parts up first: the Python wrapper loses track of them once items are deleted.
     footprints = {f.m_Uuid.AsString(): f for f in board.GetFootprints()}
-    trim_areas(board)
+    path = constraint_path or (find(source) if "constraints" not in data else None)
+    constraints = load(path) if path else data.get("constraints")
+    areas = {}
+    for owner, zone in owned_areas(board, constraints):
+        areas.setdefault(owner.m_Uuid.AsString(), []).append(zone)
     if any(g.GetLayer() == pcbnew.Edge_Cuts for f in footprints.values() for g in f.GraphicalItems()):
         raise ValueError("a part draws its own board edge")
     for item in list(board.GetDrawings()):
@@ -139,6 +105,8 @@ def rectangle(source, data, out, width, height, holes="keep"):
         for part in [p for p in parts if is_hole(p)]:
             i = parts.index(part)
             del parts[i], human[i]
+            for zone in areas.get(part["id"], []):
+                board.Delete(zone)
             board.Delete(footprints[part["id"]])
         if holes != "none":
             inset = round(SCREWS[holes][1] * MM / 2)
@@ -149,7 +117,11 @@ def rectangle(source, data, out, width, height, holes="keep"):
                 human.append({"x": 0, "y": 0, "rot": 0})
                 centres[part["id"]] = spot
     for key, (x, y) in centres.items():
-        footprints[key].SetPosition(pcbnew.VECTOR2I(x, y))
+        footprint = footprints[key]
+        target = pcbnew.VECTOR2I(x, y)
+        for zone in areas.get(key, []):
+            move_area(zone, footprint.GetPosition(), target)
+        footprint.SetPosition(target)
     corners = [(new[0], new[1]), (new[2], new[1]), (new[2], new[3]), (new[0], new[3])]
     for a, b in zip(corners, corners[1:] + corners[:1]):
         line = pcbnew.PCB_SHAPE(board)
@@ -179,6 +151,7 @@ def main():
         parser.add_argument(name, type=Path)
     parser.add_argument("--size", required=True, help="WxH in mm")
     parser.add_argument("--holes", choices=["keep", "none", *SCREWS], default="keep", help="mounting holes in the corners")
+    parser.add_argument("--constraints", type=Path)
     a = parser.parse_args()
     try:
         width, height = (float(v) for v in a.size.lower().split("x"))
@@ -186,7 +159,7 @@ def main():
             raise ValueError("--size is out of range")
         if a.out.resolve() == a.board.resolve() or a.out_json.resolve() == a.json.resolve():
             raise ValueError("output must be separate from the input")
-        data = rectangle(a.board, json.loads(a.json.read_text(encoding="utf-8")), a.out, width, height, a.holes)
+        data = rectangle(a.board, json.loads(a.json.read_text(encoding="utf-8")), a.out, width, height, a.holes, a.constraints)
         a.out_json.write_text(json.dumps(data) + "\n", encoding="utf-8")
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"error: {error}\n")

@@ -8,6 +8,8 @@ import shutil
 
 import pcbnew
 
+from areas import owned_areas
+from constraints import find, load
 from export import local
 
 
@@ -185,7 +187,7 @@ def footprint_geometry(board, footprint, prefixes):
     return polygons or [([(x, y)], False)]
 
 
-def resize(board, dx, dy, prefixes=()):
+def resize(board, dx, dy, prefixes=(), constraints=None):
     if dx == dy == 0:
         return
     rings = contours(board)
@@ -214,6 +216,7 @@ def resize(board, dx, dy, prefixes=()):
             moves[f.m_Uuid.AsString()] = move
             features.append((geom, move, f.IsFlipped()))
     validate_features(features, outer, outline)
+    areas = [(f.m_Uuid.AsString(), z) for f, z in owned_areas(board, constraints)]
 
     plans = []
     for parent, shape in shapes:
@@ -226,6 +229,9 @@ def resize(board, dx, dy, prefixes=()):
         move = moves.get(f.m_Uuid.AsString())
         if move:
             f.Move(vector(move))
+    for key, zone in areas:
+        if move := moves.get(key):
+            zone.Move(vector(move))
     for parent, shape, path, offsets in plans:
         parent_move = moves.get(parent.m_Uuid.AsString(), (0, 0)) if parent is not board else (0, 0)
         if len(set(offsets)) == 1:
@@ -251,7 +257,7 @@ def resize(board, dx, dy, prefixes=()):
     contours(board)  # KiCad must also recognize the transformed outline.
 
 
-def resize_file(source, out, dx, dy, prefixes=()):
+def resize_file(source, out, dx, dy, prefixes=(), constraint_path=None):
     pairs = [(source.with_suffix(ext), out.with_suffix(ext)) for ext in (".kicad_pro", ".kicad_dru")]
     inputs = [source, *(a for a, _ in pairs)]
     for target in [out, *(b for _, b in pairs)]:
@@ -263,7 +269,8 @@ def resize_file(source, out, dx, dy, prefixes=()):
     board = pcbnew.LoadBoard(str(source))
     if board is None:
         raise ValueError(f"could not load {source}")
-    resize(board, round(dx * MM), round(dy * MM), prefixes)
+    path = constraint_path or find(source)
+    resize(board, round(dx * MM), round(dy * MM), prefixes, load(path) if path else None)
     if not pcbnew.SaveBoard(str(out), board, True):
         raise ValueError(f"could not save {out}")
     for a, b in pairs:
@@ -278,10 +285,11 @@ def main():
     parser.add_argument("--dx", required=True, type=float)
     parser.add_argument("--dy", required=True, type=float)
     parser.add_argument("--pin", action="append", default=[])
+    parser.add_argument("--constraints", type=Path)
     a = parser.parse_args()
     prefixes = [p.strip() for arg in a.pin for p in arg.split(",") if p.strip()]
     try:
-        resize_file(a.board, a.out, a.dx, a.dy, prefixes)
+        resize_file(a.board, a.out, a.dx, a.dy, prefixes, a.constraints)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"error: {error}\n")
 
