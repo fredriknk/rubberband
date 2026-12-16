@@ -163,7 +163,7 @@ test('routing cache restores artifacts, includes tool inputs and options, and sk
   writeFileSync(constraints, '{}');
   writeFileSync(sidecar(reference, '.kicad_pro'), '{}');
   let calls = 0, fails = false;
-  const router = async (script: string, args: string[]) => {
+  const router = async (script: string, args: string[], _timeout?: number, attempts?: number) => {
     if (script === 'apply.py') {
       calls++;
       writeFileSync(args[2], 'placed by fake KiCad');
@@ -171,6 +171,7 @@ test('routing cache restores artifacts, includes tool inputs and options, and sk
     }
     assert.equal(script, 'route.py');
     assert.ok(args.includes('--reference-cache'));
+    if (args.includes('--finish-by')) assert.equal(attempts, 1);
     calls++;
     if (fails) return { ok: false, stdout: JSON.stringify({ failed: true, exit: 'timeout', error: 'timeout' }), stderr: '' };
     for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru', '.drc.json']) writeFileSync(sidecar(args[1], ext), ext);
@@ -180,7 +181,7 @@ test('routing cache restores artifacts, includes tool inputs and options, and sk
   const routing = createRouting(out, reference, flags, { run: router });
   const mode = { threads: 1, timeout: 20, fast: true };
   const file = (n: number) => join(out, 'routed-' + n + '.kicad_pcb');
-  await routing.route(placed, file(1), mode);
+  await routing.route(placed, file(1), { ...mode, deadline: performance.now() + 210_000 });
   assert.equal((await routing.route(placed, file(2), mode)).cached, true);
   const deadline = performance.now() + 1000;
   const skipped = await routing.route(placed, file(15), { ...mode, deadline, fanoutOverride: 'on' });

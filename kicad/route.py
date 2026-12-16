@@ -29,6 +29,16 @@ PRIVATE = ["--profile.allow_telemetry=false", "--profile.allow_contact=false", "
 WIDE_STEPS = (300_000, 500_000, 800_000, 1_200_000)
 
 
+def remaining(a, limit):
+    deadline = getattr(a, "deadline", None)
+    if deadline is None:
+        return limit
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise ValueError("routing budget expired before the next step")
+    return min(limit, seconds)
+
+
 def run(cmd, timeout, log, cwd=None, env=None):
     with open(log, "w", encoding="utf-8", errors="replace") as fh:
         try:
@@ -297,8 +307,9 @@ def freerouting(a, src, dst, work):
     if getattr(a, "fanout", "on") == "off":
         cmd.append("--router.fanout.enabled=false")
     patience = getattr(a, "give_up", None)
-    code = (run_until_stuck(cmd, a.timeout, work / "router.log", work, patience) if patience
-            else run(cmd, a.timeout, work / "router.log", cwd=work))
+    timeout = remaining(a, a.timeout)
+    code = (run_until_stuck(cmd, timeout, work / "router.log", work, patience) if patience
+            else run(cmd, timeout, work / "router.log", cwd=work))
     if code != 0 or not ses.is_file() or ses.stat().st_size == 0:
         return code
     if multilayer:
@@ -318,10 +329,14 @@ def freerouting(a, src, dst, work):
 
 
 def krt(a, src, dst, work):
-    return run([a.python, Path(a.tool) / "py_router" / "autoroute.py", src, dst, "--board-rules", "--keep-placement"], a.timeout, work / "router.log", cwd=work)
+    return run([a.python, Path(a.tool) / "py_router" / "autoroute.py", src, dst, "--board-rules", "--keep-placement"],
+               remaining(a, a.timeout), work / "router.log", cwd=work)
 
 
 def score_layout(a, work):
+    def check_board(path, *, full=False):
+        return drc(path, work, full=full, timeout=remaining(a, 180))
+
     bare, routed = work / "bare.kicad_pcb", work / "routed.kicad_pcb"
     rules = None
     isolation = a.limits.get("isolation")
@@ -343,7 +358,7 @@ def score_layout(a, work):
             prepare_zones(template, mode, None, override, {})
     lineage = {}
     pours = prepare(a.board, bare, rules, template, mode=mode, override=override, lineage=lineage)
-    needed, own, bare_report = drc(bare, work)
+    needed, own, bare_report = check_board(bare)
     bare_board = load(bare)
     grounds = ground_nets(bare_board, override)
     broken = check(load(a.board), load(a.reference or a.board), a.limits) if a.limits else []
@@ -353,7 +368,7 @@ def score_layout(a, work):
         def measure():
             ref = work / "reference.kicad_pcb"
             prepare(a.reference, ref, rules, mode=mode, override=override)
-            return reference_counts(load(ref), drc(ref, work)[2])
+            return reference_counts(load(ref), check_board(ref)[2])
 
         reference = cached_reference(a.reference_cache, a.reference, rules, mode, override, measure)
     excused = reference[0]
@@ -382,10 +397,10 @@ def score_layout(a, work):
         wanted = reference_widths(b, reference)
         if getattr(a, "width_mode", None) == "thin":
             wanted.update(wide_nets(b, reference))
-        widened = widen(b, wanted, isolation_groups(isolation or [], nets(b)))
+        widened = widen(b, wanted, isolation_groups(isolation, nets(b)) if isolation else ())
         save(b, routed)
     fill(routed)
-    unrouted, after, routed_report = drc(routed, work, full=True)
+    unrouted, after, routed_report = check_board(routed, full=True)
     b = load(routed)
     original = work / "original.kicad_pcb"
     shutil.copyfile(a.reference or a.board, original)
@@ -451,6 +466,8 @@ def better_of_both(a, work):
         cmd += ["--fast"] * a.fast + ["--keep-work"] * a.keep_work + ["--widths"] * a.widths
         if a.width_mode:
             cmd += ["--width-mode", a.width_mode]
+        if a.finish_by is not None:
+            cmd += ["--finish-by", str(a.finish_by)]
         done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
         line = next((x for x in reversed(done.stdout.splitlines()) if x.startswith("{")), None)
         if line is None:
@@ -487,6 +504,7 @@ def main():
     p.add_argument("--give-up", type=int, metavar="N",
                    help="fail once N passes in a row bring no fewer missing connections")
     p.add_argument("--threads", type=int, default=4); p.add_argument("--timeout", type=int, default=600)
+    p.add_argument("--finish-by", type=float, help=argparse.SUPPRESS)
     p.add_argument("--json", action="store_true"); p.add_argument("--keep-work", action="store_true")
     p.add_argument("--constraints", type=Path, help="constraints file (default: BOARD.rubberband.json beside the reference)")
     p.add_argument("--zones", choices=["preserve", "rebuild", "standardized"],
@@ -498,6 +516,7 @@ def main():
     p.add_argument("--preflight-only", action="store_true", help="check placement and exit before routing")
     p.add_argument("--reference-cache", type=Path, metavar="DIR", help="cache the reference placement checks")
     a = p.parse_args()
+    a.deadline = time.monotonic() + (a.finish_by - time.time()) if a.finish_by is not None else None
     if a.width_plan:
         with tempfile.TemporaryDirectory(prefix="rubberband-widths-") as folder:
             src = Path(folder) / "board.kicad_pcb"

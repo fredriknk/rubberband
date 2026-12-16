@@ -25,7 +25,7 @@ def drc_file(path):
     return path.with_suffix(".drc.json")
 
 
-def drc(path, work, *, full=False):
+def drc(path, work, *, full=False, timeout=180):
     out = drc_file(work / path.name)
     # User settings can add several seconds to each invocation.
     config = work / "kicad-config"
@@ -35,7 +35,7 @@ def drc(path, work, *, full=False):
         try:
             result = subprocess.run(
                 [str(KICAD_CLI), "pcb", "drc", "--format", "json", *severity, "-o", str(out), str(path)],
-                stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=180,
+                stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=timeout,
                 env={**os.environ, "KICAD_CONFIG_HOME": str(config), "PYTHONUTF8": "1"},
             )
         except subprocess.TimeoutExpired as error:

@@ -124,6 +124,14 @@ class WidthTests(unittest.TestCase):
 
 
 class FeedbackTests(unittest.TestCase):
+    def test_child_timeouts_use_the_remaining_attempt_budget(self):
+        with patch.object(route.time, "monotonic", return_value=20):
+            self.assertEqual(route.remaining(SimpleNamespace(deadline=25.5), 180), 5.5)
+            self.assertEqual(route.remaining(SimpleNamespace(deadline=25.5), 3), 3)
+            self.assertEqual(route.remaining(SimpleNamespace(), 180), 180)
+            with self.assertRaisesRegex(ValueError, "budget expired"):
+                route.remaining(SimpleNamespace(deadline=19), 180)
+
     def test_score_layout_breaks_out_track_and_arc_length_and_vias_by_net(self):
         board = pcbnew.BOARD()
         critical = pcbnew.NETINFO_ITEM(board, "critical")

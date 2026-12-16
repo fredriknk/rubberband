@@ -242,6 +242,7 @@ export function createRouting(out: string, source: string, flags: Flags, default
     if (mode.deadline !== undefined && performance.now() + limit * 1000 > mode.deadline) {
       return { failed: true, budgetExpired: true, error: 'routing budget expired before launch' };
     }
+    if (mode.deadline !== undefined) args.push('--finish-by', String(Date.now() / 1000 + limit - 1));
     const process = await (defaults.run ?? runScript)('route.py', args, limit, mode.deadline === undefined ? undefined : 1);
     const line = process.stdout.split(/\r?\n/).reverse().find(l => l.startsWith('{'));
     let result: RoutingResult | undefined;
