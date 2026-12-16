@@ -22,6 +22,7 @@ PART_REF = re.compile(r" of (\S+)(?: on | \(|$)")
 FAULT_MM, VIA_MM = 200, 5
 KICAD_CLI = Path(sys.executable).with_name("kicad-cli.exe" if os.name == "nt" else "kicad-cli")
 WIDE_STEPS = (300_000, 500_000, 800_000, 1_200_000)
+FINE_WIDTH = 150_000
 
 
 def run(cmd, timeout, log, cwd=None, env=None):
@@ -199,8 +200,10 @@ def reference_widths(board, reference):
             width = next((step for step in steps if step > max(width, default)), max(width, default))
         pad_limit = min(min(p.GetSizeX(), p.GetSizeY()) for p in pads)
         if width > pad_limit:
-            # The existing board rules and demonstrated narrow routing set the floor.
-            width = max(min(width, pad_limit // 25_000 * 25_000), min(typical, default))
+            # A narrow pad can require a sub-default width. Below the fine
+            # width, require evidence from the original net or its default.
+            floor = min(default, FINE_WIDTH, min(histogram) if histogram else default)
+            width = max(min(width, pad_limit // 25_000 * 25_000), floor)
         widths[name] = max(minimum, width)
     return widths
 
@@ -408,6 +411,10 @@ def freerouting(a, src, dst, work):
     design = "+".join(str(x) for x in (dsn, src.with_suffix(".kicad_pro"), router_board) if x.exists())
     cmd = [a.tool, "-de", design, "-do", ses, f"--router.autorouter.max_passes={a.passes}",
            f"--router.max_threads={a.threads}"]
+    if getattr(a, "widths", False):
+        # Freerouting can retry an entire connection at its neck width.
+        cmd += ["--router.automatic_neckdown=false", "--profile.allow_telemetry=false",
+                "--usage_and_diagnostic_data.disable_analytics=true"]
     if getattr(a, "fast", False):
         cmd.append("--router.optimizer.enabled=false")
     if getattr(a, "fanout", "on") == "off":
