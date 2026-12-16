@@ -50,7 +50,7 @@ export interface RefineOptions {
   heat?: number;
   hot?: Pt[];
   hotRadius?: number;
-  /** Millimetres of band length that moving a part 1 mm, or turning it 90 degrees, must be worth. */
+  /** Millimetres of band length that must be saved per millimetre a part moves. Turning counts by how far it swings the corners. */
   stay?: number;
   routingMargins?: readonly RoutingMargin[];
 }
@@ -1042,7 +1042,7 @@ export class Sim {
     const stay = this.refineRun?.stay;
     if (stay) for (const i of parts) {
       const b = this.b[i], home = this.anchors![i];
-      c += stay * (Math.hypot(b.cx - home.cx, b.cy - home.cy) + angleError(b.rot, home.rot) / 90);
+      c += stay * (Math.hypot(b.cx - home.cx, b.cy - home.cy) + angleError(b.rot, home.rot) * D2R * Math.hypot(b.hw, b.hh));
     }
     if (this.wishes) c += this.wishes.local(parts, this.settleGrouping, this.fill);
     return c;
