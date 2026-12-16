@@ -6,7 +6,6 @@ import { RUN_TICKS, Sim } from '../src/engine/sim.ts';
 import { criticalWeights, routedRank, withCriticalScore } from './critical.ts';
 import type { CriticalRoute } from './critical.ts';
 import { CORES, routeLimit, runKicad, simSettings } from './pool.ts';
-import { findRoughRouter, rank } from './rough.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose, Pt } from '../src/engine/types.ts';
 
@@ -46,15 +45,10 @@ interface SearchOptions {
   expired?: () => boolean;
 }
 type Propose = (parent: Ranked, seed: number, child: number, shake: boolean) => Candidate | undefined;
-/** Estimate layouts without routing them. Null when no estimate is available. */
-type Estimate = (layouts: Pose[][]) => Promise<{ index: number; score: number }[] | null>;
 type Judge = (candidate: Candidate, mode: 'fast' | 'full') => Promise<Routing>;
 
 const poseKey = (poses: Pose[]) => JSON.stringify(poses.map(({ x, y, rot }) =>
   [Math.round(x * 1e6), Math.round(y * 1e6), Math.round(((rot % 360 + 360) % 360) * 1e6) % 360_000_000]));
-
-/** Nudges tried per child when a rough estimate can pick the most promising one. */
-const NUDGES = 3;
 
 async function parallel<T>(items: T[], jobs: number, processItem: (item: T) => Promise<void>) {
   let next = 0;
@@ -65,7 +59,6 @@ async function parallel<T>(items: T[], jobs: number, processItem: (item: T) => P
 
 export async function improve(
   start: Candidate, options: SearchOptions, propose: Propose, judge: Judge, report: (round: Round) => void = () => {},
-  estimate?: Estimate,
 ) {
   const full = await judge(start, 'full');
   if (full.failed) throw new Error(`starting layout failed: ${full.error}${full.log ? ` (${full.log})` : ''}`);
@@ -83,27 +76,17 @@ export async function improve(
   let shake = false;
   record(0, false, [{ candidate: start, full }]);
   for (let number = 1; (number <= options.rounds || shake) && !expired(); number++) {
-    const slots: Candidate[][] = [];
+    const trials: Trial[] = [];
     for (const parent of shake ? beam.slice(0, 1) : beam) {
       for (let child = 0; child < options.children && !expired(); child++) {
-        const nudges: Candidate[] = [];
-        for (let i = 0; i < (estimate ? NUDGES : 1); i++) {
-          const candidate = propose(parent, ++seed, child, shake);
-          if (!candidate) continue;
-          const key = poseKey(candidate.poses);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          nudges.push(candidate);
-        }
-        if (nudges.length) slots.push(nudges);
+        const candidate = propose(parent, ++seed, child, shake);
+        if (!candidate) continue;
+        const key = poseKey(candidate.poses);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        trials.push({ candidate });
       }
     }
-    const nudges = slots.flat();
-    const estimates = estimate && nudges.length > slots.length ? await estimate(nudges.map(n => n.poses)) : null;
-    const scores = new Map(estimates?.map(({ index, score }) => [nudges[index], score]));
-    const trials: Trial[] = slots.map(slot => ({
-      candidate: slot.reduce((best, n) => scores.get(n)! < scores.get(best)! ? n : best),
-    }));
     await parallel(trials, options.jobs, async trial => {
       if (!expired()) trial.fast = await judge(trial.candidate, 'fast');
     });
@@ -256,7 +239,6 @@ async function main() {
     }
     return { failed: true, error: [result.stdout, result.stderr].join('\n').trim() || 'missing routing result' };
   };
-  const rough = findRoughRouter();
   const history: Round[] = [];
   let saved: string | undefined;
   const results = await improve({ id: 'start', poses }, options, placementProposer(board, pinned, settings), judge, round => {
@@ -275,7 +257,7 @@ async function main() {
     const label = round.number === 0 ? 'start' : `round ${round.number}${round.shake ? ' (shake)' : ''}`;
     const critical = weights ? `  critical ${full.critical!.toFixed(1)} mm  ranked ${routedRank(full).toFixed(1)}` : '';
     console.log(`${label}  score ${full.score.toFixed(1)}${critical}  unrouted ${full.unrouted}  violations ${full.violations}  vias ${full.vias}  track ${full.track_mm.toFixed(1)} mm`);
-  }, rough ? layouts => rank(board, layouts, options.jobs, rough) : undefined);
+  });
   if (weights) writeFileSync(file('results', '.json'), JSON.stringify(results, null, 2));
 }
 
