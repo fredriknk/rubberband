@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { withCriticalScore } from '../scripts/critical.ts';
 import { MAX_SIGNAL_PADS, octLength, segmentsCross } from '../src/engine/geometry.ts';
-import { netWeights } from '../src/engine/nets.ts';
+import { isGround, netWeights } from '../src/engine/nets.ts';
 import { RUN_TICKS, Sim } from '../src/engine/sim.ts';
 import type { Board, Part } from '../src/engine/types.ts';
 
@@ -141,4 +141,9 @@ test('adds weighted track and via cost to the plain routed score', () => {
   const weighted = withCriticalScore(route, new Map([['ANT', 4], ['FB', 0.5], ['missing', 3]]));
   assert.deepEqual(weighted, { ...route, critical: 18, critical_score: 153.5 });
   assert.deepEqual(withCriticalScore(route), { score: 100 });
+});
+
+test('ground names match the KiCad side', () => {
+  for (const net of ['GND', 'AGND', 'GNDA', 'GND1', '/power/GNDREF', 'VSSA', 'Earth', 'GROUND']) assert.ok(isGround(net), net);
+  for (const net of ['GNDSWITCH_EN', 'PGND_SENSE', '/GND/LED', 'VDD', '']) assert.ok(!isGround(net), net);
 });

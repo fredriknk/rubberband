@@ -3,7 +3,7 @@ import { MAX_SIGNAL_PADS, OCT, boxCorners, edgeBox, inside, mst, netPads, octLen
 import type { PadRef } from './geometry.ts';
 import { CongestionGrid } from './congestion.ts';
 import { SchematicGrouping } from './grouping.ts';
-import { netWeights } from './nets.ts';
+import { isGround, netWeights } from './nets.ts';
 import { connectorRails, edgeRuns, nearestRail, railDistance, railPadInside, railPose } from './rails.ts';
 import type { Rail } from './rails.ts';
 import type { RoutingMargin } from './router.ts';
@@ -69,7 +69,6 @@ interface Seg { net: string; a: Pt; b: Pt }
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 const smooth = (v: number) => { const t = clamp(v, 0, 1); return t * t * (3 - 2 * t); };
-const isGround = (net: string) => /(^|[^a-z])(?:[adp]?gnd|earth)|vss/i.test(net);
 
 export class Sim {
   readonly board: Board;

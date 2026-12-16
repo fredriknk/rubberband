@@ -13,6 +13,10 @@ const rf = /^(?:ANT|RF)$/;
 const feedback = /^(?:FB|VFB|RFB)$/;
 const supply = /(?:^|[^a-z0-9])(?:[ADP]?GND(?:\d+|[ADP]|REF)?|GROUND|EARTH|[ADP]?V(?:SS|DD|CC|EE)\w*|V(?:BUS|BAT|SYS|REF|CORE|USB)\w*|VIN|VOUT|PWR|POWER|SUPPLY|\d+(?:[.]\d+)?V(?:\d+|UP|OUT|IN)?)(?=$|[^a-z0-9])/i;
 
+/** Same names as kicad/ground.py. Only the last part of a hierarchical name counts. */
+export const isGround = (net: string) =>
+  /^(?:[ADP]?GND(?:\d+|[ADP]|REF)?|[ADP]?VSS(?:[ADP]|\d+)?|EARTH|GROUND)$/i.test(net.slice(net.lastIndexOf('/') + 1));
+
 /** Reasons are optional so the command-line tools can report the rule that selected each weight. */
 export function netWeights(board: Board, overrides: readonly string[] = [], reasons?: Map<string, string>): Map<string, number> {
   const pads = netPads(board.parts);
