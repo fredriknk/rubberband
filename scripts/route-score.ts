@@ -13,6 +13,8 @@ import { parseArgs } from 'node:util';
 import { Sim } from '../src/engine/sim.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import { score } from '../src/engine/geometry.ts';
+import { criticalWeights, routedRank, withCriticalScore } from './critical.ts';
+import type { CriticalRoute } from './critical.ts';
 import { CORES, Pool, routeLimit, runKicad } from './pool.ts';
 import type { Placement } from './pool.ts';
 import { scramble } from './scramble.ts';
@@ -20,13 +22,14 @@ import type { Board, Pose } from '../src/engine/types.ts';
 
 interface Job { name: string; board: string; bands?: number; crossings?: number; variant?: string; fast?: Routed; result?: Routed }
 type Routed =
-  | { failed?: false; score: number; unrouted: number; violations: number; vias: number; track_mm: number; seconds: number }
+  | (CriticalRoute & { failed?: false; score: number; unrouted: number; violations: number; vias: number; track_mm: number; seconds: number })
   | { failed: true; error: string; log?: string };
 
 const { values: v, positionals: [json, pcb, out] } = parseArgs({ allowPositionals: true, options: {
   start: { type: 'string', default: 'human' }, tries: { type: 'string', default: '8' }, keep: { type: 'string', default: '3' },
   gaps: { type: 'string', default: '0,0.3,0.6' }, variant: { type: 'string', multiple: true, default: [] }, pin: { type: 'string', default: '' }, jobs: { type: 'string', default: String(CORES) },
-  screen: { type: 'boolean', default: false }, most: { type: 'string', default: '40' }, compare: { type: 'string', multiple: true, default: [] } } });
+  screen: { type: 'boolean', default: false }, most: { type: 'string', default: '40' }, compare: { type: 'string', multiple: true, default: [] },
+  critical: { type: 'boolean' }, weight: { type: 'string', multiple: true, default: [] } } });
 if (!json || !pcb || !out) throw new Error('usage: route-score.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]');
 const workers = Number(v.jobs);
 if (!Number.isSafeInteger(workers) || workers < 1) throw new Error('--jobs must be a positive integer');
@@ -42,13 +45,14 @@ const route = async (j: Job, fast: boolean): Promise<Routed> => {
     '--reference', pcb, '--json', '--threads', String(threads), '--timeout', String(limit), ...(fast ? ['--fast'] : [])], routeLimit(limit)), fast ? 1 : 2);
   const line = r.stdout.split('\n').reverse().find(l => l.startsWith('{'));
   const result: Routed | undefined = line ? JSON.parse(line) : undefined;
-  return result && (r.ok || result.failed) ? result
+  return result && (r.ok || result.failed) ? (result.failed ? result : withCriticalScore(result, weights))
     : { failed: true, error: [r.stdout, r.stderr].join('\n').trim() || 'missing routing result' };
 };
-const rank = (result: Routed) => result.failed ? Infinity : result.score;
+const rank = (result: Routed) => result.failed ? Infinity : routedRank(result);
 mkdirSync(out, { recursive: true });
 
 const board: Board = JSON.parse(readFileSync(json, 'utf8'));
+const weights = criticalWeights(board, v.critical, v.weight);
 const prefixes = v.pin.split(',').filter(Boolean), pin = board.parts.map(p => p.locked || prefixes.some(x => p.ref.startsWith(x)));
 if (v.start !== 'random' && !board.starts[v.start]) {
   // Boards exported without a scramble get a repeatable random one, so the original layout gives nothing away.
@@ -87,7 +91,8 @@ const entries = await Promise.all(variants.map(async ([variant, settings]) => {
     return { name, board: file, bands: f.length, crossings: f.crossings, variant };
   };
   const tries = await Promise.all(Array.from({ length: +v.tries }, async (_, i) => {
-    return { seed: i + 1, placement: await pool.place({ board, start: startFor(i + 1), seed: i + 1, settings, pinned: pin }) };
+    return { seed: i + 1, placement: await pool.place({ board, start: startFor(i + 1), seed: i + 1,
+      settings: weights ? { priority: 1, ...settings } : settings, pinned: pin }) };
   }));
   const found = tries.filter(t => t.placement.legal).sort((a, b) => a.placement.cost - b.placement.cost || a.seed - b.seed);
   console.log(found.length ? `${variant}: ${found.length} of ${tries.length} layouts are legal` : `${variant}: no legal layout, board too full`);
@@ -109,19 +114,20 @@ if (new Set(jobs.map(j => j.name.toLowerCase())).size !== jobs.length) {
 }
 await Promise.all(jobs.map(async j => { j.result = await route(j, false); }));
 jobs.sort((a, b) => rank(a.result!) - rank(b.result!));
-console.log(`\n${board.name}, start ${v.start}\n${'layout'.padEnd(16)}  score  open  viol  vias  track  | bands  cross`);
+console.log(`\n${board.name}, start ${v.start}\n${'layout'.padEnd(16)}  score${weights ? '  critical  ranked' : ''}  open  viol  vias  track  | bands  cross`);
 for (const j of jobs) {
   const r = j.result!;
   if (r.failed) {
     console.log(`${j.name.padEnd(16)}  router failed: ${r.error}${r.log ? ` (${r.log})` : ''}`);
     continue;
   }
-  console.log(`${j.name.padEnd(16)} ${r.score.toFixed(1).padStart(6)} ${String(r.unrouted).padStart(5)} ${String(r.violations).padStart(5)} ${String(r.vias).padStart(5)} ${r.track_mm.toFixed(1).padStart(6)}  | ${(j.bands?.toFixed(0) ?? '-').padStart(5)} ${String(j.crossings ?? '-').padStart(6)}`);
+  const critical = weights ? ` ${r.critical!.toFixed(1).padStart(9)} ${routedRank(r).toFixed(1).padStart(7)}` : '';
+  console.log(`${j.name.padEnd(16)} ${r.score.toFixed(1).padStart(6)}${critical} ${String(r.unrouted).padStart(5)} ${String(r.violations).padStart(5)} ${String(r.vias).padStart(5)} ${r.track_mm.toFixed(1).padStart(6)}  | ${(j.bands?.toFixed(0) ?? '-').padStart(5)} ${String(j.crossings ?? '-').padStart(6)}`);
 }
 writeFileSync(join(out, 'results.json'), JSON.stringify(jobs, null, 1));
 console.log(`\n${'strategy'.padEnd(16)}   best  median  clean`);
 for (const [variant] of variants) {
-  const s = jobs.filter(j => j.variant === variant).map(j => j.result!), n = s.map(x => x.failed ? Infinity : x.score).sort((a, b) => a - b);
+  const s = jobs.filter(j => j.variant === variant).map(j => j.result!), n = s.map(rank).sort((a, b) => a - b);
   if (n.length) console.log(`${variant.padEnd(16)} ${n[0].toFixed(0).padStart(6)} ${n[n.length >> 1].toFixed(0).padStart(7)}  ${s.filter(x => !x.failed && !x.unrouted && !x.violations).length}/${n.length}`);
 }
 const best = jobs.find(j => j.variant !== undefined && !j.result!.failed);

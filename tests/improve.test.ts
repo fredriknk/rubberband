@@ -44,3 +44,18 @@ test('resumes refinement if the shake improves the full score', async () => {
     [[false, 50], [false, 50], [false, 50], [true, 30], [false, 30]]);
   assert.equal(best.candidate.id, 'shake');
 });
+
+test('uses the critical score to screen and keep an improvement over the starting layout', async () => {
+  const fullyRouted: string[] = [];
+  const { best } = await improve(candidate('start', 0), { ...options, rounds: 1 },
+    (_, seed) => candidate(`child-${seed}`, seed),
+    async (entry, mode) => {
+      if (mode === 'full') fullyRouted.push(entry.id);
+      if (entry.id === 'start') return { ...result(50), critical_score: 70 };
+      if (entry.id === 'child-1') return { ...result(10), critical_score: 100 };
+      if (entry.id === 'child-2') return { ...result(60), critical_score: 65 };
+      return { ...result(50), critical_score: 80 };
+    });
+  assert.deepEqual(fullyRouted, ['start', 'child-2', 'child-3']);
+  assert.equal(best.candidate.id, 'child-2');
+});

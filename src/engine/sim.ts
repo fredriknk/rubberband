@@ -2,12 +2,15 @@ import type { Band, Board, Box, Pose, Pt } from './types.ts';
 import { MAX_SIGNAL_PADS, OCT, boxCorners, edgeBox, inside, mst, netPads, octLength, quadInside, quadOverlap, segmentsCross, withinFrame } from './geometry.ts';
 import type { PadRef } from './geometry.ts';
 import { CongestionGrid } from './congestion.ts';
+import { netWeights } from './nets.ts';
 import { connectorRails, edgeRuns, nearestRail, railDistance, railPadInside, railPose } from './rails.ts';
 import type { Rail } from './rails.ts';
 
 export interface SimParams {
   /** Band pull multiplier, 0..3, default 1. */
   tension: number;
+  /** Strength of critical-net weighting, 0..1, default 0. */
+  priority: number;
   /** Strength of the 45-degree rotation notches, 0..3, default 1. */
   detent: number;
   /** Extra gap kept between parts, mm, default 0. Slightly below 0 lets courtyards overlap, as tight hand layouts do. */
@@ -66,7 +69,7 @@ export class Sim {
   readonly board: Board;
   /** Live poses, parallel to board.parts. Read-only for callers. */
   poses: Pose[];
-  params: SimParams = { tension: 1, detent: 1, gap: 0, shake: 1, crossCost: 1.5, halo: 0, congestion: 0, layers: 2, rails: true };
+  params: SimParams = { tension: 1, priority: 0, detent: 1, gap: 0, shake: 1, crossCost: 1.5, halo: 0, congestion: 0, layers: 2, rails: true };
   /** Connector indices with no sufficiently long straight edge. */
   readonly unrailed: number[] = [];
   /** Parts that may not move. Callers may toggle entries at any time. */
@@ -94,6 +97,8 @@ export class Sim {
   private diag: number;
   private segs: Seg[][] = [];
   private netLen: number[] = [];
+  private weights?: Record<string, number>;
+  private settlePriority = 0;
   private congestionGrid: CongestionGrid | null = null;
   private congestionWeight = 0;
   private refineRun: Required<RefineOptions> | null = null;
@@ -362,6 +367,14 @@ export class Sim {
   }
 
   // --- bands ----------------------------------------------------------------------------------
+  private weight(net: string): number {
+    const { priority } = this.params;
+    if (!priority) return 1;
+    this.weights ??= this.board.weights ?? Object.fromEntries(netWeights(this.board));
+    const weight = Object.hasOwn(this.weights, net) ? this.weights[net] : 1;
+    return weight >= 0.1 && weight <= 20 ? 1 + (weight - 1) * priority : 1;
+  }
+
   private relink() {
     this.links = [];
     for (const n of this.nets) {
@@ -403,14 +416,15 @@ export class Sim {
       if (l.a.part === l.b.part) continue;
       const a = this.pad(l.a), b = this.pad(l.b), dx = b.x - a.x, dy = b.y - a.y, ax = Math.abs(dx), ay = Math.abs(dy);
       // Constant tension along the steepest descent of the 45-degree length, softened close to contact and to the axes.
-      const w = (l.kind === 'decap' ? DECAP_WEIGHT : 1) * Math.min(1, (ax + ay) / 0.6);
+      const base = l.kind === 'decap' ? DECAP_WEIGHT : 1;
+      const weight = base * this.weight(l.net);
+      const soft = Math.min(1, (ax + ay) / 0.6), w = weight * soft;
       const major = (v: number) => Math.tanh(v / 0.2), minor = (v: number) => OCT * Math.tanh(v / 0.2);
       const gx = w * (ax > ay ? major(dx) : minor(dx)), gy = w * (ax > ay ? minor(dy) : major(dy));
       const A = B[l.a.part], C = B[l.b.part];
-      fx[l.a.part] += gx; fy[l.a.part] += gy; tq[l.a.part] += gx * (a.y - A.cy) - gy * (a.x - A.cx); cnt[l.a.part] += w;
-      fx[l.b.part] -= gx; fy[l.b.part] -= gy; tq[l.b.part] += -gx * (b.y - C.cy) + gy * (b.x - C.cx); cnt[l.b.part] += w;
+      fx[l.a.part] += gx; fy[l.a.part] += gy; tq[l.a.part] += gx * (a.y - A.cy) - gy * (a.x - A.cx); cnt[l.a.part] += base * soft;
+      fx[l.b.part] -= gx; fy[l.b.part] -= gy; tq[l.b.part] += -gx * (b.y - C.cy) + gy * (b.x - C.cx); cnt[l.b.part] += base * soft;
       if (targets) {
-        const weight = l.kind === 'decap' ? DECAP_WEIGHT : 1;
         const u = targets[l.a.part], v = targets[l.b.part];
         if (u) { u.x += weight * b.x; u.y += weight * b.y; u.weight += weight; }
         if (v) { v.x += weight * a.x; v.y += weight * a.y; v.weight += weight; }
@@ -717,20 +731,25 @@ export class Sim {
     let c = 0;
     const mine = new Set(nets);
     for (const i of nets) {
-      c += this.netLen[i];
+      const weight = this.weight(this.nets[i].net);
+      c += weight * this.netLen[i];
       for (const s of this.segs[i]) {
         const x0 = Math.min(s.a.x, s.b.x), x1 = Math.max(s.a.x, s.b.x), y0 = Math.min(s.a.y, s.b.y), y1 = Math.max(s.a.y, s.b.y);
         for (let j = 0; j < this.segs.length; j++) {
           if (j === i || (mine.has(j) && j < i)) continue;
           for (const t of this.segs[j]) {
             if ((t.a.x < x0 && t.b.x < x0) || (t.a.x > x1 && t.b.x > x1) || (t.a.y < y0 && t.b.y < y0) || (t.a.y > y1 && t.b.y > y1)) continue;
-            if (segmentsCross(s.a, s.b, t.a, t.b)) c += this.params.crossCost;
+            if (segmentsCross(s.a, s.b, t.a, t.b)) {
+              c += this.params.priority
+                ? this.params.crossCost * Math.sqrt(Math.max(0, weight) * Math.max(0, this.weight(t.net)))
+                : this.params.crossCost;
+            }
           }
         }
       }
     }
     for (const l of this.decaps) if (parts.includes(l.a.part) || parts.includes(l.b.part)) {
-      const a = this.pad(l.a), b = this.pad(l.b); c += DECAP_WEIGHT * octLength(a.x - b.x, a.y - b.y);
+      const a = this.pad(l.a), b = this.pad(l.b); c += (DECAP_WEIGHT * this.weight(l.net)) * octLength(a.x - b.x, a.y - b.y);
     }
     for (const i of parts) if (this.b[i].rot % 90 && !this.availableRails(i)) c += 0.3 * this.params.detent; // 45s are fine, 90s are nicer
     return c;
@@ -772,6 +791,10 @@ export class Sim {
   private settle(p: number) {
     const free = this.b.map((_, i) => i).filter(i => !this.pinned[i]);
     if (!free.length) return;
+    if (this.settlePriority !== this.params.priority) {
+      this.settlePriority = this.params.priority;
+      this.best = null;
+    }
     const grid = this.updateCongestion(), refine = this.refineRun, heat = refine?.heat ?? 1;
     const temp = (this.params.shake * this.diag * 0.04 * Math.pow(1 - p, 2) + 1e-6) * heat;
     const reach = this.diag * (0.25 * (1 - p) ** 2 + 0.01) * heat;

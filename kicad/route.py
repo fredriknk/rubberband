@@ -363,9 +363,18 @@ def score_layout(a, work):
     for (kind, _), n in counted.items():
         added[kind] += n
     placement = sum((own - excused).values())
-    length = sum(x.GetLength() for x in tracks if x.GetClass() != "PCB_VIA") / 1e6
+    lengths = Counter()
+    length = 0
+    for track in tracks:
+        if track.GetClass() != "PCB_VIA":
+            length_iu = track.GetLength()
+            lengths[track.GetNetname()] += length_iu
+            length += length_iu
+    length /= 1e6
     result = {"score": round(length + VIA_MM * len(vias) + FAULT_MM * (unrouted + sum(added.values())), 1), "connections": needed, "unrouted": unrouted, "violations": sum(added.values()), "from_placement": placement, "kinds": added, "vias": len(vias),
               "track_mm": round(length, 1),
+              "nets": {net: round(size / 1e6, 3) for net, size in sorted(lengths.items())},
+              "net_vias": dict(sorted(Counter(v.GetNetname() for v in vias).items())),
               "hot": hot_spots(bare_report, routed_report, counted),
               "via_positions": sorted(({"x": v.GetPosition().x / 1e6, "y": v.GetPosition().y / 1e6}
                                        for v in vias), key=lambda p: (p["x"], p["y"])),

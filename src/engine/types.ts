@@ -56,6 +56,8 @@ export interface Board {
   edgeClearance?: number;
   /** Copper layer count. Default 2. */
   layers?: number;
+  /** Explicit net weights for priority placement, in place of automatic detection. */
+  weights?: Record<string, number>;
   parts: Part[];
   /** Named pose sets, each parallel to `parts`. Always has `human`; fixtures also have `scramble1`, `scramble2`. */
   starts: Record<string, Pose[]>;

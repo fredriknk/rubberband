@@ -46,6 +46,12 @@ Add `--screen` to give every legal layout a quick routing pass and fully route o
 node scripts/improve.ts board.json my.kicad_pcb improved --from scores/NAME.json --rounds 6
 ```
 
+### Give critical nets more pull
+
+Add `--critical` to either script to give USB data, crystal, switching, antenna/RF, and feedback nets more pull. Use repeatable `--weight 'GLOB=N'` to set weights from 0.1 to 20. Globs ignore case and support `*`. The last match wins, and a weight of 1 makes a net ordinary.
+
+The routed ranking uses the same weights for track length and vias. The output shows the plain score, the total routed length of weighted nets under `critical`, and the adjusted score under `ranked`. Set `priority=0` in a variant or with `--set` to use ordinary placement pull while keeping the critical routed ranking.
+
 ## Shrink a board
 
 `scripts/shrink.ts` looks for the smallest outline that still meets simple goals, by default no missing connections and no new rule violations. It removes strips from the middle of the board, so corners, cutouts and mounting holes keep their shape.

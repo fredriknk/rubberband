@@ -29,6 +29,54 @@ def pours(board):
 
 
 class FeedbackTests(unittest.TestCase):
+    def test_score_layout_breaks_out_track_and_arc_length_and_vias_by_net(self):
+        board = pcbnew.BOARD()
+        critical = pcbnew.NETINFO_ITEM(board, "critical")
+        ordinary = pcbnew.NETINFO_ITEM(board, "ordinary")
+        board.Add(critical)
+        board.Add(ordinary)
+
+        def point(x, y):
+            return pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y))
+
+        def add(item, net):
+            item.SetNet(net)
+            board.Add(item)
+
+        track = pcbnew.PCB_TRACK(board)
+        track.SetStart(point(0, 0))
+        track.SetEnd(point(3, 4))
+        add(track, critical)
+        arc = pcbnew.PCB_ARC(board)
+        arc.SetStart(point(3, 4))
+        arc.SetMid(point(4, 5))
+        arc.SetEnd(point(5, 4))
+        add(arc, critical)
+        other = pcbnew.PCB_TRACK(board)
+        other.SetStart(point(10, 0))
+        other.SetEnd(point(12, 0))
+        add(other, ordinary)
+        via = pcbnew.PCB_VIA(board)
+        via.SetPosition(point(5, 4))
+        add(via, critical)
+
+        def router(_args, _bare, routed, _work):
+            routed.touch()
+            return 0
+
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            args = SimpleNamespace(board=work / "board.kicad_pcb", out=work / "out.kicad_pcb",
+                                   reference=None, rules=None, router="freerouting")
+            report = {"unconnected_items": [], "violations": []}
+            with (patch.object(route, "prepare"), patch.object(route, "fill"), patch.object(route, "freerouting", router),
+                  patch.object(route, "drc", return_value=(0, Counter(), report)), patch.object(route, "load", return_value=board)):
+                result = route.score_layout(args, work)
+        self.assertAlmostEqual(result["nets"]["critical"], 8.141593, places=5)
+        self.assertEqual(result["nets"]["ordinary"], 2)
+        self.assertEqual(result["net_vias"], {"critical": 1})
+        self.assertEqual((result["track_mm"], result["vias"], result["score"]), (10.1, 1, 15.1))
+
     def test_stuck_only_after_passes_without_progress(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "router.log"
