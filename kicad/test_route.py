@@ -24,6 +24,10 @@ FREEROUTING = os.environ.get("FREEROUTING")
 ESP32 = "led_badge/layouts/esp32_minimal/esp32_minimal.kicad_pcb"
 
 
+def pours(board):
+    return [zone for zone in board.Zones() if not zone.GetIsRuleArea()]
+
+
 class FeedbackTests(unittest.TestCase):
     def test_stuck_only_after_passes_without_progress(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -93,7 +97,7 @@ class RouteTests(unittest.TestCase):
 
         self.assertEqual(scores[0], scores[1])
         self.assertEqual((result["score"], result["unrouted"], result["violations"], result["vias"]),
-                         (172.2, 0, 0, 11))
+                         (140.4, 0, 0, 8))
         self.assertEqual(result["hot"], [])
         self.assertEqual(len(result["via_positions"]), result["vias"])
         self.assertEqual((self.source.read_bytes(), self.project.read_bytes()), original)
@@ -115,7 +119,7 @@ class RouteTests(unittest.TestCase):
         route.prepare(self.source, reference, self.project)
         excused = route.drc(reference, self.work)[1]
         template = pcbnew.LoadBoard(str(reference))
-        expected_outline = next(iter(template.Zones())).Outline().Format()
+        expected_outline = pours(template)[0].Outline().Format()
         for case in ("edge", "overlap"):
             with self.subTest(case=case):
                 board = pcbnew.LoadBoard(str(self.source))
@@ -144,7 +148,7 @@ class RouteTests(unittest.TestCase):
                 route.save(board, candidate)
                 route.prepare(candidate, bare, self.project, template)
                 prepared = pcbnew.LoadBoard(str(bare))
-                zone = next(iter(prepared.Zones()))
+                zone = pours(prepared)[0]
                 self.assertEqual(zone.Outline().Format(), expected_outline)
                 faults = route.drc(bare, self.work)[1] - excused
                 self.assertTrue(any(k == kind and any(ref == "R6" for ref, _ in items)
@@ -176,13 +180,13 @@ class RouteTests(unittest.TestCase):
         output = self.work / "cutout.kicad_pcb"
         route.save(board, output)
         board = pcbnew.LoadBoard(str(output))
-        self.assertEqual(sorted(z.Outline().HoleCount(0) for z in board.Zones()), [0, 1])
-        self.assertEqual({z.GetNetname() for z in board.Zones()}, {"gnd"})
+        self.assertEqual(sorted(z.Outline().HoleCount(0) for z in pours(board)), [0, 1])
+        self.assertEqual({z.GetNetname() for z in pours(board)}, {"gnd"})
         for pad in board.GetPads():
             if route.GROUND.search(pad.GetNetname()):
                 pad.SetNetCode(0)
         self.assertEqual(route.repour(board), 0)
-        self.assertEqual(list(board.Zones()), [])
+        self.assertEqual(pours(board), [])
 
     def test_router_timeout_does_not_import_its_partial_session(self):
         bare = self.work / "bare.kicad_pcb"

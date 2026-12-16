@@ -114,16 +114,17 @@ export function edgeBox(part: Part, clearance = 0): Box {
   }
   if (!part.pads.length) return { x0: part.body.x0 - clearance, y0: part.body.y0 - clearance, x1: part.body.x1 + clearance, y1: part.body.y1 + clearance };
   r.x0 -= clearance; r.y0 -= clearance; r.x1 += clearance; r.y1 += clearance;
-  if (part.connector || part.mayOverhang) return r;
+  if (part.connector) return r;
+  const free = COURTYARD_AIR + (part.overhangs ?? 0);
   return {
-    x0: Math.min(r.x0, part.body.x0 + COURTYARD_AIR), x1: Math.max(r.x1, part.body.x1 - COURTYARD_AIR),
-    y0: Math.min(r.y0, part.body.y0 + COURTYARD_AIR), y1: Math.max(r.y1, part.body.y1 - COURTYARD_AIR),
+    x0: Math.min(r.x0, part.body.x0 + free), x1: Math.max(r.x1, part.body.x1 - free),
+    y0: Math.min(r.y0, part.body.y0 + free), y1: Math.max(r.y1, part.body.y1 - free),
   };
 }
 
 /** Rectangle around all pads, turned with the part. */
 export function padQuad(part: Part, pose: Pose): Pt[] {
-  return part.pads.length ? boxCorners(pose, edgeBox({ ...part, mayOverhang: true })) : [];
+  return part.pads.length ? boxCorners(pose, edgeBox({ ...part, overhangs: Infinity })) : [];
 }
 
 export function score(board: Board, poses: Pose[]): Score {

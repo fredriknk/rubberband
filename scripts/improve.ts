@@ -76,7 +76,7 @@ export async function improve(
   for (let number = 1; (number <= options.rounds || shake) && !expired(); number++) {
     const trials: Trial[] = [];
     for (const parent of shake ? beam.slice(0, 1) : beam) {
-      for (let child = 0; child < (shake ? 1 : options.children) && !expired(); child++) {
+      for (let child = 0; child < options.children && !expired(); child++) {
         const candidate = propose(parent, ++seed, child, shake);
         if (!candidate) continue;
         const key = poseKey(candidate.poses);
@@ -113,8 +113,10 @@ function placementProposer(board: Board, pinned: boolean[], params: Partial<SimP
     const faulted = full.unrouted + full.violations > 0;
     const points = faulted ? full.hot : full.via_positions;
     const local = [...new Map(points.map(p => [`${p.x},${p.y}`, p])).values()];
-    const worst = shake ? local.map(point => ({ point, count: points.filter(p => distance(p, point) <= 4).length }))
-      .sort((a, b) => b.count - a.count)[0]?.point : undefined;
+    // Every shaken child loosens the parts around another crowded spot.
+    const crowded = shake ? local.map(point => ({ point, count: points.filter(p => distance(p, point) <= 4).length }))
+      .sort((a, b) => b.count - a.count) : [];
+    const worst = crowded[Math.floor(child * crowded.length / 11) % (crowded.length || 1)]?.point;
     const strategy = child % 4;
     const variants = faulted ? ['local', 'wider', 'space', 'congestion'] : ['shorter', 'fewer-vias', 'space', 'congestion'];
     const variant = shake ? 'shake' : variants[strategy];

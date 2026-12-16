@@ -135,7 +135,7 @@ export function obviouslyTooSmall(board: Board, gap: number): boolean {
   const available = (b.x1 - b.x0 + padding) * (b.y1 - b.y0 + padding);
   return (['F', 'B'] as const).some(side => board.parts.reduce((sum, p) => {
     if (p.side !== side || p.connector) return sum;
-    const pads = p.pads.length && p.mayOverhang ? bounds(p.pads.flatMap(q => [
+    const pads = p.pads.length && p.overhangs ? bounds(p.pads.flatMap(q => [
       { x: q.x - q.w / 2, y: q.y - q.h / 2 }, { x: q.x + q.w / 2, y: q.y + q.h / 2 },
     ])) : p.body;
     const w = Math.min(p.body.x1, pads.x1) - Math.max(p.body.x0, pads.x0);

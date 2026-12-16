@@ -117,7 +117,7 @@ class KiCadTests(unittest.TestCase):
         for name, expected in (("aipin", ["LED1"]), ("esp32", [])):  # LED1 shines through a cutout
             self.assert_success(run_script("export.py", name, export, self.source(name)))
             parts = json.loads(export.read_text(encoding="utf-8"))["parts"]
-            self.assertEqual([p["ref"] for p in parts if p.get("mayOverhang")], expected)
+            self.assertEqual([p["ref"] for p in parts if p.get("overhangs")], expected)
 
     def test_export_blocks_both_sides_of_an_antenna_keep_out(self):
         board = pcbnew.LoadBoard(str(self.source("esp32")))
@@ -136,6 +136,19 @@ class KiCadTests(unittest.TestCase):
         self.assert_success(run_script("export.py", "antenna", export, source))
         part = next(p for p in json.loads(export.read_text(encoding="utf-8"))["parts"] if p["ref"] == "U2")
         self.assertIn({"x0": -9, "y0": -16, "x1": 9, "y1": -10}, part["through"])
+
+    def test_antenna_area_on_the_board_moves_with_its_module(self):
+        source, poses, export = self.source("aipin"), self.temp / "poses.json", self.temp / "export.json"
+        self.assert_success(run_script("export.py", "aipin", export, source))
+        before = next(p for p in json.loads(export.read_text(encoding="utf-8"))["parts"] if p["ref"] == "U2")
+        poses.write_text(json.dumps({"poses": {before["id"]: {"x": 130, "y": 95, "rot": 90}}}), encoding="utf-8")
+        self.assert_success(run_script("apply.py", source, poses, self.out))
+        self.assert_success(run_script("export.py", "aipin", export, self.out))
+        after = next(p for p in json.loads(export.read_text(encoding="utf-8"))["parts"] if p["ref"] == "U2")
+        self.assertTrue(before["through"])
+        for a, b in zip(before["through"], after["through"], strict=True):
+            for side in a:
+                self.assertAlmostEqual(a[side], b[side], delta=0.001)
 
     def test_scramble_round_trips(self):
         for name in BOARDS:

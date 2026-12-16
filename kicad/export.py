@@ -6,6 +6,7 @@ Extra boards must hold the same footprints; only their positions are read.
 import json, sys
 from math import cos, radians, sin
 import pcbnew
+from areas import owned_areas, restricts_parts
 from connectors import detect
 
 MM = 1e6
@@ -80,27 +81,55 @@ def outline(b):
     return ring(s.Outline(k)), [ring(s.Hole(k, i)) for i in range(s.HoleCount(k))]
 
 
-def overhangs(b, body, at):
-    """Whether the part's body, without the usual courtyard air, leaves the board or covers a cutout."""
+def overhang(b, body, at):
+    """How far the part's body, without the usual courtyard air, reaches past the board or over a cutout, mm."""
     board = pcbnew.SHAPE_POLY_SET()
     b.GetBoardPolygonOutlines(board, True)
     a = radians(at["rot"])
-    x0, y0, x1, y1 = (body[k] + d for k, d in zip(("x0", "y0", "x1", "y1"), (COURTYARD_AIR,) * 2 + (-COURTYARD_AIR,) * 2))
-    if x0 >= x1 or y0 >= y1:
-        return False
-    quad = pcbnew.SHAPE_POLY_SET()
-    quad.NewOutline()
-    for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
-        quad.Append(round((at["x"] + x * cos(a) + y * sin(a)) * 1e6), round((at["y"] - x * sin(a) + y * cos(a)) * 1e6))
-    quad.BooleanSubtract(board)
-    return quad.Area() > 0.01e12  # mm2; less is rounding
+
+    def fits(inset):
+        x0, y0, x1, y1 = (body[k] + d for k, d in zip(("x0", "y0", "x1", "y1"), (inset, inset, -inset, -inset)))
+        if x0 >= x1 or y0 >= y1:
+            return True
+        quad = pcbnew.SHAPE_POLY_SET()
+        quad.NewOutline()
+        for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+            quad.Append(round((at["x"] + x * cos(a) + y * sin(a)) * MM), round((at["y"] - x * sin(a) + y * cos(a)) * MM))
+        quad.BooleanSubtract(board)
+        return quad.Area() <= 0.0001 * MM * MM  # less is rounding
+
+    low, high = 0.0, max(body["x1"] - body["x0"], body["y1"] - body["y0"]) / 2
+    if fits(COURTYARD_AIR):
+        return 0
+    while high - low > 0.005:
+        middle = (low + high) / 2
+        low, high = (low, middle) if fits(COURTYARD_AIR + middle) else (middle, high)
+    return round(high + 0.03, 2)
+
+
+def owned_boxes(b):
+    """Antenna areas drawn on the board, as boxes in the frame of the part they belong to."""
+    boxes = {}
+    for f, zone in owned_areas(b):
+        if not restricts_parts(zone):
+            continue  # only keeps the pour away
+        at, shape = pose(f), zone.Outline()
+        a, points = radians(at["rot"]), []
+        for i in range(shape.TotalVertices()):
+            v = shape.CVertex(i)
+            x, y = v.x / MM - at["x"], v.y / MM - at["y"]
+            points.append((x * cos(a) - y * sin(a), x * sin(a) + y * cos(a)))
+        xs, ys = zip(*points)
+        boxes.setdefault(f.m_Uuid.AsString(), []).append(
+            dict(x0=round(min(xs), 4), y0=round(min(ys), 4), x1=round(max(xs), 4), y1=round(max(ys), 4)))
+    return boxes
 
 
 def main(name, out, src, *extra):
     b = pcbnew.LoadBoard(src)
     edge, holes = outline(b)
     clearance = r(b.GetDesignSettings().m_CopperEdgeClearance)
-    parts, human = [], []
+    parts, human, antennas = [], [], owned_boxes(b)
     for f in b.GetFootprints():
         ps = pose(f)
         pads, body, through, connector = local(f, clearance)
@@ -109,12 +138,13 @@ def main(name, out, src, *extra):
         human.append(ps)
         part = {"id": f.m_Uuid.AsString(), "ref": f.GetReference(), "value": f.GetValue(),
                 "side": "B" if f.IsFlipped() else "F", "locked": f.IsLocked(), "body": body, "pads": pads}
+        through += antennas.get(part["id"], [])
         if through:
             part["through"] = through
         if connector:
             part["connector"] = connector
-        elif pads and overhangs(b, body, ps):
-            part["mayOverhang"] = True
+        elif pads and (past := overhang(b, body, ps)):
+            part["overhangs"] = past
         parts.append(part)
     starts = {"human": human}
     for e in extra:

@@ -31,7 +31,8 @@ test('screens distinct layouts, retains the best full score, and stops after a s
   assert.deepEqual(history[2].beam.map(r => r.full.score), [35, 70]);
   const final = history.at(-1)!;
   assert.equal(final.shake, true);
-  assert.equal(final.trials[0].full?.failed, true);
+  assert.equal(final.trials.length, 3);
+  assert.ok(final.trials.some(trial => trial.full?.failed));
   assert.deepEqual(await runSearch(), { best, history });
 });
 

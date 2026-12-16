@@ -2,6 +2,8 @@
 // node scripts/route-score.ts BOARD.json BOARD.kicad_pcb OUTDIR [--start human] [--tries 8] [--keep 3] [--gaps 0,0.3,0.6]
 //      [--variant NAME:gap=0.3,crossCost=4,halo=0.5 ...]
 //      [--screen]   quickly route every legal layout and keep the best, instead of the shortest bands
+//      [--most 40]  with --screen, quickly route at most this many layouts per strategy, shortest bands first
+//      [--start random]  give every try its own random start, which crowded boards need
 //      [--pin USB,J] [--jobs CORES] [--compare name=OTHER.kicad_pcb ...]
 // Needs FREEROUTING=path to freerouting-cli, and KICAD_PYTHON if KiCad is not in the default place.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -24,7 +26,7 @@ type Routed =
 const { values: v, positionals: [json, pcb, out] } = parseArgs({ allowPositionals: true, options: {
   start: { type: 'string', default: 'human' }, tries: { type: 'string', default: '8' }, keep: { type: 'string', default: '3' },
   gaps: { type: 'string', default: '0,0.3,0.6' }, variant: { type: 'string', multiple: true, default: [] }, pin: { type: 'string', default: '' }, jobs: { type: 'string', default: String(CORES) },
-  screen: { type: 'boolean', default: false }, compare: { type: 'string', multiple: true, default: [] } } });
+  screen: { type: 'boolean', default: false }, most: { type: 'string', default: '40' }, compare: { type: 'string', multiple: true, default: [] } } });
 if (!json || !pcb || !out) throw new Error('usage: route-score.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]');
 const workers = Number(v.jobs);
 if (!Number.isSafeInteger(workers) || workers < 1) throw new Error('--jobs must be a positive integer');
@@ -48,13 +50,14 @@ mkdirSync(out, { recursive: true });
 
 const board: Board = JSON.parse(readFileSync(json, 'utf8'));
 const prefixes = v.pin.split(',').filter(Boolean), pin = board.parts.map(p => p.locked || prefixes.some(x => p.ref.startsWith(x)));
-if (!board.starts[v.start]) {
+if (v.start !== 'random' && !board.starts[v.start]) {
   // Boards exported without a scramble get a repeatable random one, so the original layout gives nothing away.
   const n = /^scramble(\d+)$/.exec(v.start)?.[1];
-  if (!n) throw new Error(`unknown start "${v.start}": use ${Object.keys(board.starts).join(', ')} or scramble1, scramble2, ...`);
+  if (!n) throw new Error(`unknown start "${v.start}": use ${Object.keys(board.starts).join(', ')} random, or scramble1, scramble2, ...`);
   board.starts[v.start] = scramble(board, +n);
 }
-const start = board.starts[v.start].map((p, i) => (pin[i] ? board.starts.human[i] : p));
+const startFor = (seed: number) => (v.start === 'random' ? scramble(board, seed) : board.starts[v.start])
+  .map((p, i) => (pin[i] ? board.starts.human[i] : p));
 
 const human = score(board, board.starts.human);
 const jobs: Job[] = [{ name: 'human', board: resolve(pcb), bands: human.length, crossings: human.crossings }];
@@ -70,7 +73,7 @@ for (const comparison of v.compare) {
 const variants: [string, Partial<SimParams>][] = v.variant.length
   ? v.variant.map(s => {
       const [name, list = ''] = s.split(':'), set = list.split(',').filter(Boolean).map(x => [x.split('=')[0], Number(x.split('=')[1])] as const);
-      for (const [k, n] of set) if (!(k in new Sim(board, start).params) || !Number.isFinite(n)) throw new Error(`--variant ${s}: unknown setting or bad number "${k}"`);
+      for (const [k, n] of set) if (!(k in new Sim(board, board.starts.human).params) || !Number.isFinite(n)) throw new Error(`--variant ${s}: unknown setting or bad number "${k}"`);
       return [name, Object.fromEntries(set)];
     })
   : v.gaps.split(',').map(g => [`gap${g}`, { gap: Number(g) }]);
@@ -84,20 +87,19 @@ const entries = await Promise.all(variants.map(async ([variant, settings]) => {
     return { name, board: file, bands: f.length, crossings: f.crossings, variant };
   };
   const tries = await Promise.all(Array.from({ length: +v.tries }, async (_, i) => {
-    const placement = await pool.place({ board, start, seed: i + 1, settings, pinned: pin });
-    if (!placement.legal) return [];
-    if (!v.screen) return [{ seed: i + 1, placement }];
-    // Band length hardly predicts how a dense board routes, so let a quick routing pass pick the finalists.
-    const job = await placed(i + 1, placement);
-    job.fast = await route(job, true);
-    screened.push(job);
-    return [{ seed: i + 1, placement, job }];
+    return { seed: i + 1, placement: await pool.place({ board, start: startFor(i + 1), seed: i + 1, settings, pinned: pin }) };
   }));
-  const found = tries.flat();
-  if (!found.length) console.log(`${variant}: no legal layout, board too full`);
-  const value = (f: { placement: Placement; job?: Job }) => f.job ? rank(f.job.fast!) : f.placement.cost;
-  found.sort((a, b) => value(a) - value(b) || a.seed - b.seed);
-  return Promise.all(found.slice(0, +v.keep).map(f => 'job' in f && f.job ? f.job : placed(f.seed, f.placement)));
+  const found = tries.filter(t => t.placement.legal).sort((a, b) => a.placement.cost - b.placement.cost || a.seed - b.seed);
+  console.log(found.length ? `${variant}: ${found.length} of ${tries.length} layouts are legal` : `${variant}: no legal layout, board too full`);
+  if (!v.screen) return Promise.all(found.slice(0, +v.keep).map(f => placed(f.seed, f.placement)));
+  // Band length hardly predicts how a dense board routes, so let a quick routing pass pick the finalists.
+  const quick = await Promise.all(found.slice(0, +v.most).map(async f => {
+    const job = await placed(f.seed, f.placement);
+    job.fast = await route(job, true);
+    return job;
+  }));
+  screened.push(...quick);
+  return quick.sort((a, b) => rank(a.fast!) - rank(b.fast!)).slice(0, +v.keep);
 }));
 jobs.push(...entries.flat());
 if (v.screen) writeFileSync(join(out, 'screened.json'), JSON.stringify(screened.sort((a, b) => rank(a.fast!) - rank(b.fast!)), null, 1));

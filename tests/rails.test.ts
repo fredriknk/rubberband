@@ -101,7 +101,7 @@ test('pinned connectors retain their pose, and disabled or unavailable rails lea
   ordinary.params.rails = false;
   ordinary.params.shake = 0;
   ordinary.step(RUN_TICKS);
-  const withoutMetadata = new Sim(fixture([{ ...connector, connector: undefined, mayOverhang: true }], start), start);
+  const withoutMetadata = new Sim(fixture([{ ...connector, connector: undefined, overhangs: 99 }], start), start);
   withoutMetadata.params.shake = 0;
   withoutMetadata.step(RUN_TICKS);
   assert.ok(ordinary.legal);

@@ -8,6 +8,8 @@ import sys
 
 import pcbnew
 
+from areas import owned_areas
+
 
 IU_PER_MM = 1_000_000
 
@@ -50,7 +52,13 @@ def apply(board_path, pose_path, out_path, move_locked=False, clear_routing=Fals
     if board is None:
         raise ValueError(f"could not load {board_path}")
     updates = read_updates(board, pose_path, move_locked)
+    areas = [(footprint.m_Uuid.AsString(), zone) for footprint, zone in owned_areas(board)]
     for footprint, position, rotation in updates:
+        for uuid, zone in areas:
+            if uuid == footprint.m_Uuid.AsString():
+                turn = rotation - footprint.GetOrientationDegrees()
+                zone.Move(position - footprint.GetPosition())
+                zone.Rotate(position, pcbnew.EDA_ANGLE(turn, pcbnew.DEGREES_T))
         footprint.SetOrientationDegrees(rotation)
         footprint.SetPosition(position)
 

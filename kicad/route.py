@@ -93,11 +93,8 @@ def repour(b, template=None):
         key=lambda z: z.Outline().Area(), default=None,
     )
     keep = settings if source is b else None
-    multilayer = b.GetCopperLayerCount() > 2
     for z in list(b.Zones()):
-        # Preserve physical keep-outs on multilayer boards. The two-layer yardstick
-        # predates rule-area preservation and uses the same preparation as before.
-        if multilayer and z.GetIsRuleArea():
+        if z.GetIsRuleArea():
             continue
         if keep is None or z.m_Uuid.AsString() != keep.m_Uuid.AsString():
             b.Delete(z)
@@ -289,10 +286,10 @@ def freerouting(a, src, dst, work):
             if b.GetLayerType(layer) == pcbnew.LT_POWER:
                 b.SetLayerType(layer, pcbnew.LT_SIGNAL)
                 changed_types = True
-        changed_areas = prepare_router_areas(b)
-        if names or changed_types or changed_areas:
-            router_board = work / "router.kicad_pcb"
-            save(b, router_board)
+    changed_areas = prepare_router_areas(b)
+    if names or changed_types or changed_areas:
+        router_board = work / "router.kicad_pcb"
+        save(b, router_board)
     if guard_cutouts(b):
         router_board = work / "router.kicad_pcb"
         save(b, router_board)

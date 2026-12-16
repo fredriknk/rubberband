@@ -39,8 +39,8 @@ export interface Part {
     /** Distance from the part's origin to its front face along `facing`, mm. */
     front: number;
   };
-  /** The original layout already hangs this part's body over a board edge or cutout, so it may do so again. */
-  mayOverhang?: boolean;
+  /** How far the original layout hangs this part's body over a board edge or cutout, mm. It may go as far again. */
+  overhangs?: number;
   pads: Pad[];
 }
 

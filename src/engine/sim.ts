@@ -10,7 +10,7 @@ export interface SimParams {
   tension: number;
   /** Strength of the 45-degree rotation notches, 0..3, default 1. */
   detent: number;
-  /** Extra gap kept between parts, mm, 0..2, default 0. */
+  /** Extra gap kept between parts, mm, default 0. Slightly below 0 lets courtyards overlap, as tight hand layouts do. */
   gap: number;
   /** Random shaking multiplier, 0..3, default 1. */
   shake: number;
