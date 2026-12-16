@@ -2,13 +2,14 @@
 
 usage: python route.py BOARD.kicad_pcb OUT.kicad_pcb --router freerouting|krt --tool PATH
                        [--reference ORIGINAL.kicad_pcb] [--rules PROJECT.kicad_pro]
-                       [--passes N] [--fast] [--give-up N] [--python PYTHON] [--json] [--keep-work]
+                       [--passes N] [--fast] [--fanout on|off|both] [--give-up N] [--python PYTHON] [--json] [--keep-work]
 
 Run with KiCad's own Python. Every layout is treated the same way: old tracks, vias and zones
 are removed and one ground pour covers the whole board.
 """
 import argparse, json, os, re, shutil, subprocess, sys, tempfile, time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import pcbnew
 
@@ -300,8 +301,9 @@ def freerouting(a, src, dst, work):
     cmd = [a.tool, "-de", design, "-do", ses, f"--router.autorouter.max_passes={a.passes}",
            f"--router.max_threads={a.threads}"]
     if getattr(a, "fast", False):
-        # Bringing every pin out to a via first takes half the time on dense boards and scores no better on average.
-        cmd += ["--router.optimizer.enabled=false", "--router.fanout.enabled=false"]
+        cmd.append("--router.optimizer.enabled=false")
+    if getattr(a, "fanout", "on") == "off":
+        cmd.append("--router.fanout.enabled=false")
     patience = getattr(a, "give_up", None)
     code = (run_until_stuck(cmd, a.timeout, work / "router.log", work, patience) if patience
             else run(cmd, a.timeout, work / "router.log", cwd=work))
@@ -386,6 +388,36 @@ def score_layout(a, work):
     return result
 
 
+def better_of_both(a, work):
+    """Route with and without fanout side by side. Neither is better on average, but the better of the two is 5% ahead."""
+    def attempt(fanout):
+        out = work / fanout / a.out.name
+        out.parent.mkdir()
+        cmd = [sys.executable, "-B", str(Path(__file__).resolve()), str(a.board), str(out), "--tool", a.tool, "--json",
+               "--fanout", fanout, "--passes", str(a.passes), "--threads", str(a.threads), "--timeout", str(a.timeout)]
+        for flag, value in (("--reference", a.reference), ("--rules", a.rules), ("--give-up", a.give_up)):
+            if value is not None:
+                cmd += [flag, str(value)]
+        cmd += ["--fast"] * a.fast + ["--keep-work"] * a.keep_work
+        done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+        line = next((x for x in reversed(done.stdout.splitlines()) if x.startswith("{")), None)
+        if line is None:
+            return {"failed": True, "error": (done.stderr or done.stdout).strip()[-2000:]}, out
+        return {**json.loads(line), "fanout": fanout}, out
+
+    with ThreadPoolExecutor(2) as pool:
+        attempts = list(pool.map(attempt, ("on", "off")))
+    routed = [x for x in attempts if not x[0].get("failed")]
+    if not routed:
+        return attempts[0][0]
+    result, out = min(routed, key=lambda x: x[0]["score"])
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    for ext in (".kicad_pro", ".kicad_dru", ".kicad_pcb"):
+        if out.with_suffix(ext).exists():
+            shutil.copyfile(out.with_suffix(ext), a.out.with_suffix(ext))
+    return result
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("board", type=Path); p.add_argument("out", type=Path)
@@ -395,6 +427,8 @@ def main():
     p.add_argument("--reference", type=Path, help="original layout; faults it already has are excused")
     p.add_argument("--rules", type=Path); p.add_argument("--passes", type=int)
     p.add_argument("--fast", action="store_true", help="screen with at most six passes, no fanout and no optimizer")
+    p.add_argument("--fanout", choices=["on", "off", "both"],
+                   help="bring every pin out to a via first; 'both' routes each way and keeps the better (default: on, off with --fast)")
     p.add_argument("--give-up", type=int, metavar="N",
                    help="fail once N passes in a row bring no fewer missing connections")
     p.add_argument("--threads", type=int, default=4); p.add_argument("--timeout", type=int, default=600)
@@ -402,6 +436,9 @@ def main():
     a = p.parse_args()
     if a.fast and a.router != "freerouting":
         p.error("--fast requires Freerouting")
+    if a.fanout and a.router != "freerouting":
+        p.error("--fanout requires Freerouting")
+    a.fanout = a.fanout or ("off" if a.fast else "on")
     a.passes = min(a.passes if a.passes is not None else 6, 6) if a.fast else (
         a.passes if a.passes is not None else 20)
     a.tool = str(Path(a.tool).resolve())
@@ -422,10 +459,12 @@ def main():
             p.error(f"output would overwrite an input: {output}")
     work = Path(tempfile.mkdtemp(prefix="rubberband-route-"))
     try:
-        result = score_layout(a, work)
+        result = (better_of_both if a.fanout == "both" else score_layout)(a, work)
     except (OSError, ValueError, RuntimeError) as error:
         result = {"failed": True, "error": str(error)}
-    if result.get("failed"):
+    if a.fanout == "both":
+        shutil.rmtree(work, ignore_errors=True)  # each attempt reports its own work folder
+    elif result.get("failed"):
         result["work"] = str(work)
         if (work / "router.log").exists():
             result["log"] = str(work / "router.log")

@@ -236,6 +236,22 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(route.repour(board), 0)
         self.assertEqual(pours(board), [])
 
+    def test_both_fanout_modes_keeps_the_better_board(self):
+        results = {}
+        for mode in ("on", "off", "both"):
+            output = self.work / mode / "board.kicad_pcb"
+            proc = self.script("route.py", self.source, output, "--tool", FREEROUTING,
+                               "--reference", self.source, "--json", "--fanout", mode)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            results[mode] = json.loads(proc.stdout)
+            self.assertEqual(output.with_suffix(".kicad_pro").read_bytes(), self.project.read_bytes())
+        best = min(("on", "off"), key=lambda mode: results[mode]["score"])
+        self.assertEqual(results["both"]["score"], results[best]["score"])
+        self.assertEqual(results["both"]["fanout"], best)
+        self.assertEqual(len(route.load(self.work / "both" / "board.kicad_pcb").GetTracks()),
+                         len(route.load(self.work / best / "board.kicad_pcb").GetTracks()))
+        self.assertEqual(list(self.work.glob("rubberband-route-*")), [])
+
     def test_router_timeout_does_not_import_its_partial_session(self):
         bare = self.work / "bare.kicad_pcb"
         shutil.copyfile(self.source, bare)
