@@ -8,6 +8,7 @@
 - [Repeated sheets](#repeated-sheets)
 - [Power tracks](#power-tracks)
 - [Critical nets](#critical-nets)
+- [Copper areas and checks](#copper-areas-and-checks)
 - [Connectors, holes and antennas](#connectors-holes-and-antennas)
 - [Placement settings](#placement-settings)
 - [Draw a board](#draw-a-board)
@@ -169,6 +170,24 @@ The result can still be too thin or too long for the current. Copper areas on th
 Add `--critical` to `route-score.ts` or `improve.ts` to give USB data, crystal, switching, antenna and feedback nets more pull. Use `--weight 'GLOB=N'` to set weights yourself, from 0.1 to 20. Globs ignore case and support `*`, the last match wins, and a weight of 1 makes a net ordinary.
 
 The ranking uses the same weights for track length and vias. The output shows the plain score, the length of the weighted nets under `critical`, and the adjusted score under `ranked`. How much this helps has not been measured yet.
+
+## Copper areas and checks
+
+`kicad/route.py` keeps and refills the board's copper zones by default (`--zones preserve`). Use
+`--zones rebuild` to take zones from `--reference` and fit them to a changed outline. Board-wide
+pours follow the new outline and local pours are clipped to it. Use `--zones standardized` for
+benchmarks that need one ground pour across all copper layers. Repeat `--ground-net NAME` to
+specify the ground domains. Standardized mode pours the selected net with the most pads.
+
+`--preflight report` reports new placement faults before routing. Use `--preflight reject` to
+skip routing and exit 1 when it finds new faults, or `--preflight off` to omit that report.
+Courtyard overlaps are reported separately. Use `--preflight-only` with just the input board to
+screen a placement without a router. It prints JSON and exits 1 on new placement faults.
+`--reference-cache DIR` reuses reference checks when screening several placements with the same rules.
+
+Each routed board has a complete KiCad report beside it as `<output stem>.drc.json`. The route
+summary includes missing and unfilled pours. Pours the reference can fill contribute to `hard`
+when they are lost, independently of the routing score.
 
 ## Connectors, holes and antennas
 
