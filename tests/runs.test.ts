@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import type { Board } from '../src/engine/types.ts';
+import { createRouting, readJson, sidecar } from '../scripts/routing.ts';
+import type { RoutingResult } from '../scripts/routing.ts';
+import { metrics, openRun, screen } from '../scripts/runs.ts';
+import type { Job, Manifest, PlacementRecord } from '../scripts/runs.ts';
+
+const body = { x0: -1, y0: -1, x1: 1, y1: 1 };
+const pad = { num: '1', net: 'VCC', x: 0, y: 0, w: 1, h: 1 };
+const poses = [{ x: 2, y: 2, rot: 0 }, { x: 6, y: 2, rot: 0 }];
+const board: Board = {
+  name: 'test', outline: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 }],
+  starts: { human: poses }, parts: [
+    { id: 'C1', ref: 'C1', value: '', side: 'F', locked: false, body, pads: [pad] },
+    { id: 'U1', ref: 'U1', value: '', side: 'B', locked: false, body, pads: [pad, { ...pad, x: -1 }] },
+  ], schematic: { owners: [{ part: 0, pin: 0, owner: 1, ownerPin: 0 }], near: [], sheets: [] },
+};
+const placement = (name = 'a', legal = true): PlacementRecord =>
+  ({ name, variant: 'gap', seed: 1, legal, cost: 12, length: 10, crossings: 0, poses, seconds: 10 });
+const success = (score: number, unrouted = 0): RoutingResult =>
+  ({ score, unrouted, violations: 0, vias: 1, track_mm: score, seconds: 10, hot: [], via_positions: [], constraints: [] });
+const reject = (n: number): RoutingResult =>
+  ({ failed: true, rejected: true, error: 'preflight', preflight: { faults: n } });
+const candidates = (...names: string[]): Job[] => names.map(name => ({ name, board: name + '.kicad_pcb' }));
+const temporary = (t: { after(fn: () => void): void }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rubberband-run-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+
+test('interrupted run restores placement and route records and rejects changed configuration', async t => {
+  const dir = temporary(t), source = join(dir, 'input.kicad_pcb'), out = join(dir, 'run');
+  writeFileSync(source, 'input');
+  const config = { command: 'fake-route', args: ['input.kicad_pcb'], board, inputFiles: { board: source }, tools: { kicad: 'fake' }, settings: { tries: 2 } };
+  const module = new URL('../scripts/runs.ts', import.meta.url).href;
+  const script = 'import { openRun } from ' + JSON.stringify(module) + '; const run = openRun(' + JSON.stringify(out) + ',' + JSON.stringify(config) +
+    '); run.placements.push(' + JSON.stringify(placement()) + '); run.save("placements"); run.stage("screening");' +
+    'run.screened.push(' + JSON.stringify({ ...candidates('a')[0], fast: success(15) }) + '); run.save("screened"); process.emit("SIGINT");';
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+  assert.equal(child.status, 130, child.stderr);
+  assert.equal(readJson<Manifest>(join(out, 'manifest.json')).status, 'interrupted');
+  const run = openRun(out, { ...config, resume: true });
+  assert.equal(run.manifest.stage, 'screening');
+  assert.deepEqual(run.placements, [placement()]);
+  const screened = await screen([...run.screened, ...candidates('b')], 2, 0, async j => {
+    assert.equal(j.name, 'b');
+    return success(4);
+  }, j => {
+    run.screened.push(j);
+    run.save('screened');
+  });
+  assert.deepEqual(screened.routed.map(j => j.name), ['b', 'a']);
+  run.finish('completed');
+  assert.throws(() => openRun(out, { ...config, resume: true, settings: { tries: 3 } }), /settings changed/);
+  assert.throws(() => openRun(out, { ...config, resume: true, tools: { kicad: 'new' } }), /tool versions/);
+  writeFileSync(source, 'different');
+  assert.throws(() => openRun(out, { ...config, resume: true }), /inputs changed/);
+});
+
+test('screening backfills rejects, keeps shortlist order and audits rejects', async () => {
+  const ranked = candidates('a', 'b', 'c', 'd'), calls: string[] = [];
+  const result = await screen(ranked, 2, 1, async (j, mode) => {
+    calls.push(j.name + ':' + mode);
+    return j.name === 'a' ? (mode === 'reject' ? reject(1) : success(1, 1)) : success(10);
+  }, () => {});
+  assert.deepEqual(calls, ['a:reject', 'b:reject', 'c:reject', 'a:report']);
+  assert.deepEqual(result.routed.map(j => j.name), ['b', 'c']);
+  assert.equal(result.audited, 1);
+  assert.equal(result.falseRejections, 0);
+});
+
+test('screening falls back to the candidates with the fewest preflight faults', async () => {
+  const ranked = candidates('3', '1', '2'), call: string[] = [];
+  const result = await screen(ranked, 2, 1, async (j, mode) => {
+    if (mode === 'reject') return reject(Number(j.name));
+    call.push(j.name);
+    return success(Number(j.name), 1);
+  }, () => {}, n => assert.equal(n, 2));
+  assert.deepEqual(call, ['1', '2']);
+  assert.deepEqual(result.routed.map(j => j.name), ['1', '2']);
+  assert.equal(result.audited, 1);
+});
+
+test('metrics use completed measurements and the nearest owner pad on the same net', () => {
+  const [a, b] = candidates('a', 'b');
+  Object.assign(a, { variant: 'gap', fast: success(4), result: success(8), finishedSeconds: 12, roughRank: 3 });
+  Object.assign(b, { fast: success(5, 1), rejection: reject(1), result: success(10, 1), audited: true });
+  const data = metrics(board, [placement(), placement('b', false)], [a, b], [a, b]);
+  assert.equal(data.legalPlacementRate, 0.5);
+  assert.equal(data.faultFreeFullRoutingRate, 0.5);
+  assert.equal(data.timeToFirstFaultFreeSeconds, 12);
+  assert.equal(data.bestScore, 8);
+  assert.equal(data.medianScore, 9);
+  assert.equal(data.capacitorPadDistanceMm, 3);
+  assert.equal(data.roughRankOfFullWinner, 3);
+  assert.equal(data.roughRankOfQuickWinner, 3);
+  assert.equal(data.utilizationFront, 0.04);
+  assert.equal(data.utilizationBack, 0.04);
+  assert.equal(data.rejectedCount, 1);
+  assert.equal(data.falseRejections, 0);
+  assert.equal(data.estimatedRoutingSecondsSaved, 10);
+  assert.equal(metrics(board, [], [], []).medianScore, null);
+});
+
+test('routing cache restores artifacts, includes tool inputs and options, and skips failures', async t => {
+  const old = process.env.FREEROUTING;
+  process.env.FREEROUTING = process.execPath;
+  t.after(() => { if (old === undefined) delete process.env.FREEROUTING; else process.env.FREEROUTING = old; });
+  const out = temporary(t), cache = join(out, 'cache'), reference = join(out, 'reference.kicad_pcb');
+  const placed = join(out, 'placed.kicad_pcb'), constraints = join(out, 'constraints.json');
+  writeFileSync(reference, 'original');
+  writeFileSync(placed, 'placement');
+  writeFileSync(constraints, '{}');
+  writeFileSync(sidecar(reference, '.kicad_pro'), '{}');
+  let calls = 0, fails = false;
+  const router = async (script: string, args: string[]) => {
+    if (script === 'apply.py') {
+      calls++;
+      writeFileSync(args[2], 'placed by fake KiCad');
+      return { ok: true, stdout: '', stderr: '' };
+    }
+    assert.equal(script, 'route.py');
+    assert.ok(args.includes('--reference-cache'));
+    calls++;
+    if (fails) return { ok: false, stdout: JSON.stringify({ failed: true, exit: 'timeout', error: 'timeout' }), stderr: '' };
+    for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru', '.drc.json']) writeFileSync(sidecar(args[1], ext), ext);
+    return { ok: true, stdout: JSON.stringify(success(17)), stderr: '' };
+  };
+  const flags = { cache, constraints, zones: 'rebuild', 'ground-net': ['GND', '0V'] };
+  const routing = createRouting(out, reference, flags, { run: router });
+  const mode = { threads: 1, timeout: 20, fast: true };
+  const file = (n: number) => join(out, 'routed-' + n + '.kicad_pcb');
+  await routing.route(placed, file(1), mode);
+  assert.equal((await routing.route(placed, file(2), mode)).cached, true);
+  assert.equal(calls, 1);
+  for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru', '.drc.json']) assert.ok(existsSync(sidecar(file(2), ext)));
+  await routing.route(placed, file(3), { ...mode, timeout: 21 });
+  writeFileSync(placed, 'other placement');
+  await routing.route(placed, file(4), mode);
+  writeFileSync(constraints, '{"changed":true}');
+  await createRouting(out, reference, flags, { run: router }).route(placed, file(5), mode);
+  writeFileSync(sidecar(reference, '.kicad_dru'), '(version 1)');
+  await createRouting(out, reference, flags, { run: router }).route(placed, file(6), mode);
+  assert.equal(calls, 5);
+  fails = true;
+  const rejected = createRouting(out, reference, { ...flags, zones: 'preserve' }, { run: router });
+  await rejected.route(placed, file(7), mode);
+  await rejected.route(placed, file(8), mode);
+  assert.equal(calls, 7);
+  fails = false;
+  const different = { ...mode, threads: 2 };
+  await Promise.all([rejected.route(placed, file(9), different), rejected.route(placed, file(10), different)]);
+  assert.equal((await rejected.route(placed, file(11), different)).cached, true);
+  assert.equal(calls, 9);
+  const pins = [false, true];
+  await rejected.apply(reference, join(out, 'poses.json'), file(12), board, poses, pins);
+  await rejected.apply(reference, join(out, 'poses.json'), file(13), board, poses, pins);
+  assert.equal(calls, 10);
+  await rejected.apply(reference, join(out, 'poses.json'), file(14), board, poses, [true, false]);
+  assert.equal(calls, 11);
+});

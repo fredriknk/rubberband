@@ -1,159 +1,227 @@
 // Place candidates, route the shortlist, and rank by the routed result.
-// node scripts/route-score.ts BOARD.json BOARD.kicad_pcb OUTDIR [--start human] [--tries 8] [--keep 3] [--gaps 0,0.3,0.6]
-//      [--variant NAME:gap=0.3,crossCost=4,halo=0.5 ...]
-//      [--screen]   quickly route a shortlist of legal layouts and fully route the best
-//      [--most N]   quickly route at most N layouts per strategy (12 with the rough router, 40 without)
-//      [--start random]  give every try its own random start, which crowded boards need
-//      [--pin USB,J] [--jobs CORES] [--compare name=OTHER.kicad_pcb ...]
-// Needs FREEROUTING=path to freerouting-cli, and KICAD_PYTHON if KiCad is not in the default place.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { join, parse, resolve } from 'node:path';
+import { existsSync, renameSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Sim } from '../src/engine/sim.ts';
 import { aggregateDiagnostics, formatDiagnosis } from '../src/engine/diagnosis.ts';
-import type { SimParams } from '../src/engine/sim.ts';
 import { score } from '../src/engine/geometry.ts';
 import { criticalWeights, withCriticalScore } from './critical.ts';
-import type { CriticalRoute } from './critical.ts';
-import { compareRoutes, describeFaults, faults, isFaultFree } from './ranking.ts';
-import type { RouteFaults } from './ranking.ts';
-import { CORES, Pool, routeLimit, runKicad } from './pool.ts';
+import { describeFaults, isFaultFree } from './ranking.ts';
+import { CORES, Pool, simSettings } from './pool.ts';
 import type { Placement } from './pool.ts';
 import { scramble } from './scramble.ts';
 import { findRoughRouter, rank as roughRank, shortlist } from './rough.ts';
-import type { Board, Pose } from '../src/engine/types.ts';
+import { boardInputs, createRouting, preview, readJson, routingFlags, saveBest, sidecar, writeJson } from './routing.ts';
+import { byFast, byFull, openRun, runDirectory, screen, winner } from './runs.ts';
+import type { Job, PlacementRecord } from './runs.ts';
+import type { Board } from '../src/engine/types.ts';
 
-interface Job { name: string; board: string; bands?: number; crossings?: number; variant?: string; roughScore?: number; fast?: Routed; result?: Routed }
-type Routed = RouteFaults & (
-  | (CriticalRoute & { failed?: false; score: number; unrouted: number; violations: number; vias: number; track_mm: number; seconds: number })
-  | { failed: true; error: string; log?: string });
-
-const { values: v, positionals: [json, pcb, out] } = parseArgs({ allowPositionals: true, options: {
+const { values: v, positionals: [json, pcb, directory, extra] } = parseArgs({ allowPositionals: true, options: {
   start: { type: 'string', default: 'human' }, tries: { type: 'string', default: '8' }, keep: { type: 'string', default: '3' },
-  gaps: { type: 'string', default: '0,0.3,0.6' }, variant: { type: 'string', multiple: true, default: [] }, pin: { type: 'string', default: '' }, jobs: { type: 'string', default: String(CORES) },
-  screen: { type: 'boolean', default: false }, most: { type: 'string' }, compare: { type: 'string', multiple: true, default: [] },
-  critical: { type: 'boolean' }, weight: { type: 'string', multiple: true, default: [] },
-  widths: { type: 'boolean' }, reference: { type: 'string' } } });
-if (!json || !pcb || !out) throw new Error('usage: route-score.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]');
-const bestJson = join(out, 'best.json');
-if (resolve(json).toLowerCase() === resolve(bestJson).toLowerCase()) throw new Error('best.json would overwrite the input board JSON');
-const workers = Number(v.jobs);
-if (!Number.isSafeInteger(workers) || workers < 1) throw new Error('--jobs must be a positive integer');
-const pool = new Pool(workers);
-const roughRouter = v.screen ? findRoughRouter() : null;
-const freerouting = process.env.FREEROUTING;
-if (!freerouting) throw new Error('set FREEROUTING to the freerouting-cli executable');
-const python = process.env.KICAD_PYTHON ?? 'C:/Program Files/KiCad/10.0/bin/python.exe';
-const kicad = (f: string) => fileURLToPath(new URL(`../kicad/${f}`, import.meta.url));
-// Only the optimizer at the end of a full route uses several threads, so reserve fewer cores than that.
-const route = async (j: Job, fast: boolean): Promise<Routed> => {
-  const threads = fast ? 1 : Math.min(4, workers), limit = fast ? 300 : 600;
-  const r = await pool.run(() => runKicad(python, [kicad('route.py'), j.board, resolve(out, `${j.name}-${fast ? 'fast' : 'routed'}.kicad_pcb`), '--tool', freerouting,
-    '--reference', v.reference ?? pcb, '--json', '--threads', String(threads), '--timeout', String(limit),
-    ...(v.widths ? ['--widths'] : []), ...(fast ? ['--fast'] : [])], routeLimit(limit)), fast ? 1 : 2);
-  const line = r.stdout.split('\n').reverse().find(l => l.startsWith('{'));
-  const result: Routed | undefined = line ? JSON.parse(line) : undefined;
-  return result && (r.ok || result.failed) ? (result.failed ? result : withCriticalScore(result, weights))
-    : { failed: true, error: [r.stdout, r.stderr].join('\n').trim() || 'missing routing result' };
+  gaps: { type: 'string', default: '0,0.3,0.6' }, variant: { type: 'string', multiple: true, default: [] }, pin: { type: 'string', default: '' },
+  jobs: { type: 'string', default: String(CORES) }, screen: { type: 'boolean', default: false }, most: { type: 'string' },
+  compare: { type: 'string', multiple: true, default: [] }, critical: { type: 'boolean' }, weight: { type: 'string', multiple: true, default: [] },
+  resume: { type: 'boolean' }, 'audit-rejects': { type: 'string', default: '0' }, ...routingFlags,
+} });
+if (!json || !pcb || extra || (v.resume && !directory)) {
+  throw new Error('usage: route-score.ts BOARD.json BOARD.kicad_pcb [OUTDIR] [options]; --resume requires OUTDIR');
+}
+const number = (key: 'jobs' | 'tries' | 'keep' | 'audit-rejects' | 'most', value = v[key], min = 1) => {
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < min) throw new Error('--' + key + ' must be an integer >= ' + min);
+  return n;
 };
-mkdirSync(out, { recursive: true });
-
-const board: Board = JSON.parse(readFileSync(json, 'utf8'));
+const workers = number('jobs'), tries = number('tries'), keep = number('keep'), audit = number('audit-rejects', undefined, 0);
+if (audit && !v.screen) throw new Error('--audit-rejects requires --screen');
+const pool = new Pool(workers), applyPool = new Pool(1);
+const rough = v.screen ? findRoughRouter() : null;
+const most = number('most', v.most ?? (rough ? '12' : '40'));
+const board = readJson<Board>(json), input = resolve(pcb);
 const weights = criticalWeights(board, v.critical, v.weight);
 const prefixes = v.pin.split(',').filter(Boolean), pin = board.parts.map(p => p.locked || prefixes.some(x => p.ref.startsWith(x)));
 if (v.start !== 'random' && !board.starts[v.start]) {
-  // Boards exported without a scramble get a repeatable random one, so the original layout gives nothing away.
   const n = /^scramble(\d+)$/.exec(v.start)?.[1];
-  if (!n) throw new Error(`unknown start "${v.start}": use ${Object.keys(board.starts).join(', ')} random, or scramble1, scramble2, ...`);
+  if (!n) throw new Error('unknown start "' + v.start + '"');
   board.starts[v.start] = scramble(board, +n);
 }
 const startFor = (seed: number) => (v.start === 'random' ? scramble(board, seed) : board.starts[v.start])
-  .map((p, i) => (pin[i] ? board.starts.human[i] : p));
+  .map((p, i) => pin[i] ? board.starts.human[i] : p);
 
+const defaults = new Sim(board, board.starts.human).params;
+const variants = v.variant.length ? v.variant.map(s => {
+  const [name, list = ''] = s.split(':');
+  return [name, simSettings(defaults, list)] as const;
+}) : v.gaps.split(',').map(g => ['gap' + g, simSettings(defaults, 'gap=' + g)] as const);
 const human = score(board, board.starts.human);
-const jobs: Job[] = [{ name: 'human', board: resolve(pcb), bands: human.length, crossings: human.crossings }];
-for (const comparison of v.compare) {
-  const divider = comparison.indexOf('=');
-  const name = comparison.slice(0, divider);
-  if (divider < 1 || divider === comparison.length - 1 || !/^[\w.-]+$/.test(name)) {
-    throw new Error('--compare requires NAME=BOARD.kicad_pcb with a filename-safe name');
-  }
-  jobs.push({ name, board: resolve(comparison.slice(divider + 1)) });
+const baseline: Job[] = [{ name: 'human', board: basename(input), bands: human.length, crossings: human.crossings }];
+const sources = new Map([['human', input]]);
+for (const item of v.compare) {
+  const i = item.indexOf('='), name = item.slice(0, i);
+  if (i < 1 || i === item.length - 1 || !/^[\w.-]+$/.test(name)) throw new Error('--compare requires NAME=BOARD.kicad_pcb');
+  const file = resolve(item.slice(i + 1));
+  baseline.push({ name, board: basename(file) });
+  sources.set(name, file);
 }
-// Each variant is a named set of engine settings, so strategies can be compared by how they route.
-const variants: [string, Partial<SimParams>][] = v.variant.length
-  ? v.variant.map(s => {
-      const [name, list = ''] = s.split(':'), set = list.split(',').filter(Boolean).map(x => [x.split('=')[0], Number(x.split('=')[1])] as const);
-      for (const [k, n] of set) if (!(k in new Sim(board, board.starts.human).params) || !Number.isFinite(n)) throw new Error(`--variant ${s}: unknown setting or bad number "${k}"`);
-      return [name, Object.fromEntries(set)];
-    })
-  : v.gaps.split(',').map(g => [`gap${g}`, { gap: Number(g) }]);
-const screened: Job[] = [];
-const entries = await Promise.all(variants.map(async ([variant, settings]) => {
-  const placed = async (seed: number, f: Placement): Promise<Job> => {
-    const name = `${variant}-seed${seed}`, poses = join(out, `${name}.json`), file = resolve(out, `${name}-placed.kicad_pcb`);
-    writeFileSync(poses, JSON.stringify({ poses: Object.fromEntries(board.parts.map((p, i) => [p.id, f.poses[i]] as const).filter((_, i) => !pin[i])) }));
-    const r = await pool.run(() => runKicad(python, [kicad('apply.py'), pcb, poses, file, '--clear-routing']));
-    if (!r.ok) throw new Error(`apply failed for ${name}:\n${r.stdout}\n${r.stderr}`);
-    return { name, board: file, bands: f.length, crossings: f.crossings, variant };
-  };
-  const tries = await Promise.all(Array.from({ length: +v.tries }, async (_, i) => {
-    return { seed: i + 1, placement: await pool.place({ board, start: startFor(i + 1), seed: i + 1,
-      settings: weights ? { priority: 1, ...settings } : settings, pinned: pin }) };
-  }));
-  const found = tries.filter(t => t.placement.legal).sort((a, b) => a.placement.cost - b.placement.cost || a.seed - b.seed);
-  console.log(found.length ? `${variant}: ${found.length} of ${tries.length} layouts are legal` : `${variant}: no legal layout`);
-  if (!found.length) console.error(formatDiagnosis(board, aggregateDiagnostics(tries.map(t => t.placement))));
-  if (!v.screen) return Promise.all(found.slice(0, +v.keep).map(f => placed(f.seed, f.placement)));
-  const threads = Math.min(workers, found.length);
-  const estimates = roughRouter && threads ? await pool.run(() => roughRank(board, found.map(f => f.placement.poses), threads, roughRouter), threads) : null;
-  const most = Number(v.most ?? (estimates ? 12 : 40));
-  const selected = estimates ? shortlist(found, estimates, most) : found.slice(0, most).map(layout => ({ layout, roughScore: undefined }));
-  if (estimates) console.log(`${variant}: quick routing ${selected.length} of ${found.length} legal layouts (rough ranking with placement-cost picks, --most ${most})`);
-  const quick = await Promise.all(selected.map(async ({ layout: f, roughScore }) => {
-    const job = await placed(f.seed, f.placement);
-    job.roughScore = roughScore;
-    job.fast = await route(job, true);
-    return job;
-  }));
-  screened.push(...quick);
-  return quick.sort((a, b) => compareRoutes(a.fast!, b.fast!)).slice(0, +v.keep);
-}));
-jobs.push(...entries.flat());
-if (v.screen) writeFileSync(join(out, 'screened.json'), JSON.stringify(screened.sort((a, b) => compareRoutes(a.fast!, b.fast!)), null, 1));
+const work = variants.flatMap(([variant, settings]) => Array.from({ length: tries }, (_, i) =>
+  ({ name: variant + '-seed' + (i + 1), variant, settings, seed: i + 1 })));
+const names = [...baseline, ...work].map(j => j.name.toLowerCase());
+if (new Set(names).size !== names.length || names.some(n => !/^[\w.-]+$/.test(n))) throw new Error('layout names must be unique and filename-safe');
 
-if (new Set(jobs.map(j => j.name.toLowerCase())).size !== jobs.length) {
-  throw new Error('layout names must be unique');
+const out = resolve(directory ?? runDirectory(input));
+const routing = createRouting(out, input, v, { rough, record: true });
+const addBoard = (label: string, file: string) => boardInputs(file).map((f, n) => [label + (n ? ':' + f.slice(f.lastIndexOf('.')) : ''), f]);
+const inputFiles = { board: input, placement: resolve(json),
+  ...Object.fromEntries([...sources].flatMap(([name, f]) => addBoard('baseline:' + name, f))),
+  ...Object.fromEntries(routing.inputs.map((file, i) => ['routing:' + i, file])),
+};
+const fastMode = { fast: true, threads: 1, timeout: 300, preflight: 'reject' } as const;
+const fullMode = { threads: Math.min(4, workers), timeout: 600 };
+const settings = {
+  start: v.start, tries, keep, most, variants, pin: prefixes, jobs: workers, screen: v.screen, auditRejects: audit,
+  compare: [...sources.keys()].slice(1), weights: weights ? Object.fromEntries(weights) : null,
+  fast: routing.parameters(fastMode), full: routing.parameters(fullMode),
+};
+const pathOptions = new Set(['reference', 'rules', 'constraints', 'cache']);
+const args: string[] = [];
+let pathNext = '';
+for (const arg of process.argv.slice(2)) {
+  if (pathNext) { args.push(pathNext === 'compare' ? arg.replace(/=.*/, '=' + basename(arg.slice(arg.indexOf('=') + 1))) : basename(arg)); pathNext = ''; continue; }
+  const [option] = arg.split('='), key = option.slice(2);
+  if (option.startsWith('--') && (pathOptions.has(key) || key === 'compare')) {
+    if (arg === option) { args.push(option); pathNext = key; }
+    else {
+      const value = arg.slice(option.length + 1), i = key === 'compare' ? value.indexOf('=') + 1 : 0;
+      args.push(option + '=' + value.slice(0, i) + basename(value.slice(i)));
+    }
+  } else args.push(arg.startsWith('--') ? arg : basename(arg));
 }
-await Promise.all(jobs.map(async j => { j.result = await route(j, false); }));
-jobs.sort((a, b) => compareRoutes(a.result!, b.result!));
-console.log(`\n${board.name}, start ${v.start}\n${'layout'.padEnd(16)}  score${weights ? '  critical  ranked' : ''}  hard  open  viol  vias  track  | bands  cross`);
-for (const j of jobs) {
-  const r = j.result!;
-  if (r.failed) {
-    console.log(`${j.name.padEnd(16)}  router failed: ${r.error}${r.log ? ` (${r.log})` : ''}`);
-    continue;
+const run = openRun(out, { command: 'node scripts/route-score.ts', args, board, inputFiles, settings, resume: v.resume,
+  tools: { ...routing.tools, routingScripts: routing.scripts }, constraints: routing.constraints });
+
+const boardFile = (j: Job) => sources.get(j.name) ?? run.path(j.board);
+const targetFor = (j: Job, fast: boolean) => run.path(j.name + (fast ? '-fast' : '-routed') + '.kicad_pcb');
+const placementByName = new Map(run.placements.map(p => [p.name, p]));
+const prepared = new Set([...run.screened, ...run.results].filter(j => !sources.has(j.name)).map(j => j.name));
+const saveScreen = (j: Job) => {
+  if (!run.screened.includes(j)) run.screened.push(j);
+  run.screened.sort(byFast);
+  run.save('screened');
+};
+async function judge(j: Job, fast: boolean, preflight?: 'reject' | 'report') {
+  const mode = fast ? { ...fastMode, preflight } : fullMode;
+  const p = routing.parameters(mode);
+  const cores = Math.min(workers, Math.max(1, Math.ceil(p.threads / 2) * (p.fanout === 'both' ? 2 : 1)));
+  return pool.run(async () => {
+    const placed = boardFile(j), target = targetFor(j, fast);
+    if (j.variant && (!existsSync(placed) || (!v.resume && !prepared.has(j.name)))) {
+      const poseFile = run.path(j.name + '.json');
+      run.protect(poseFile);
+      run.protect(placed);
+      const temporary = sidecar(placed, '.pending.kicad_pcb');
+      run.protect(temporary);
+      await applyPool.run(() => routing.apply(input, poseFile, temporary, board, placementByName.get(j.name)!.poses, pin));
+      renameSync(temporary, placed);
+      prepared.add(j.name);
+    }
+    for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru', '.drc.json']) run.protect(sidecar(target, ext));
+    const start = performance.now();
+    const result = await routing.route(placed, target, { ...mode, placed: !!j.variant });
+    const used = result.cached ? 0 : (performance.now() - start) / 1000 * cores;
+    if (fast) j.fastCpuSeconds = (j.fastCpuSeconds ?? 0) + used;
+    else j.fullCpuSeconds = used;
+    return result.failed ? result : withCriticalScore(result, weights);
+  }, cores);
+}
+
+try {
+  const pending = work.filter(j => !placementByName.has(j.name));
+  const diagnostics = new Map<string, Placement[]>();
+  let cursor = 0;
+  await Promise.all(Array.from({ length: Math.min(workers, pending.length) }, async () => {
+    while (cursor < pending.length) {
+      const { name, variant, settings, seed } = pending[cursor++];
+      const t = performance.now();
+      const f = await pool.place({ board, start: startFor(seed), seed, settings: weights ? { priority: 1, ...settings } : settings, pinned: pin });
+      const placement = { name, variant, seed, legal: f.legal, cost: f.cost, crossings: f.crossings, length: f.length, poses: f.poses,
+        seconds: (performance.now() - t) / 1000 };
+      run.placements.push(placement);
+      placementByName.set(name, placement);
+      if (!f.legal) {
+        if (!diagnostics.has(variant)) diagnostics.set(variant, []);
+        diagnostics.get(variant)!.push(f);
+      }
+      run.save('placements');
+    }
+  }));
+
+  const existingScreen = new Map(run.screened.map(j => [j.name, j]));
+  const job = (f: PlacementRecord): Job => existingScreen.get(f.name) ?? {
+    name: f.name, board: f.name + '-placed.kicad_pcb', seed: f.seed, variant: f.variant, bands: f.length, crossings: f.crossings,
+  };
+  const full = [...baseline];
+  let remainingAudit = audit, audited = 0, falseRejections = 0;
+  if (v.screen) run.stage('screening');
+  for (const [variant] of variants) {
+    const found = run.placements.filter(p => p.variant === variant && p.legal).sort((a, b) => a.cost - b.cost || a.seed - b.seed);
+    console.log(variant + ': ' + found.length + ' of ' + tries + ' layouts are legal');
+    if (!found.length && diagnostics.has(variant)) console.error(formatDiagnosis(board, aggregateDiagnostics(diagnostics.get(variant)!)));
+    if (!v.screen) { full.push(...found.slice(0, keep).map(job)); continue; }
+    const threads = Math.min(workers, found.length);
+    if (rough && threads && found.some(f => f.roughRank === undefined)) {
+      const measured = await roughRank(board, found.map(f => f.poses), threads, rough);
+      for (const f of found) { f.roughRank = null; f.roughScore = null; }
+      measured?.forEach(({ index, score }, i) => Object.assign(found[index], { roughRank: i + 1, roughScore: score }));
+      run.save('placements');
+    }
+    const ranking = found.map((f, index) => ({ index, score: f.roughScore, rank: f.roughRank }));
+    const estimates = ranking.every(e => typeof e.score === 'number') && ranking.length
+      ? ranking.map(({ index, score, rank }) => ({ index, score: score!, rank: rank! })).sort((a, b) => a.rank - b.rank)
+      : null;
+    const layouts = found.map(job);
+    estimates?.forEach(({ index, score }, i) => Object.assign(layouts[index], { roughRank: i + 1, roughScore: score }));
+    const first = estimates ? shortlist(layouts, estimates, most).map(x => x.layout) : layouts.slice(0, most);
+    const firstSet = new Set(first);
+    const tail = estimates ? estimates.map(e => layouts[e.index]) : layouts;
+    const screened = await screen([...first, ...tail.filter(j => !firstSet.has(j))], most, remainingAudit,
+      (j, preflight) => judge(j, true, preflight), saveScreen,
+      n => console.log(variant + ': all candidates rejected by preflight; routing the ' + n + ' with the fewest faults'));
+    remainingAudit -= screened.audited;
+    audited += screened.audited;
+    falseRejections += screened.falseRejections;
+    full.push(...screened.routed.filter(j => !j.fast?.failed).slice(0, keep));
   }
-  const critical = weights ? ` ${r.critical!.toFixed(1).padStart(9)} ${r.critical_score!.toFixed(1).padStart(7)}` : '';
-  console.log(`${j.name.padEnd(16)} ${r.score.toFixed(1).padStart(6)}${critical} ${String(r.hard ?? 0).padStart(5)} ${String(r.unrouted).padStart(5)} ${String(r.violations).padStart(5)} ${String(r.vias).padStart(5)} ${r.track_mm.toFixed(1).padStart(6)}  | ${(j.bands?.toFixed(0) ?? '-').padStart(5)} ${String(j.crossings ?? '-').padStart(6)}`);
-}
-writeFileSync(join(out, 'results.json'), JSON.stringify(jobs, null, 1));
-console.log(`\n${'strategy'.padEnd(16)}   best  median  clean`);
-const summaryScore = (r: Routed) => r.failed ? 'failed' : (r.critical_score ?? r.score).toFixed(0);
-for (const [variant] of variants) {
-  const s = jobs.filter(j => j.variant === variant).map(j => j.result!);
-  if (s.length) console.log(`${variant.padEnd(16)} ${summaryScore(s[0]).padStart(6)} ${summaryScore(s[s.length >> 1]).padStart(7)}  ${s.filter(isFaultFree).length}/${s.length}`);
-}
-const best = jobs.find(j => j.variant !== undefined && !j.result!.failed);
-if (best?.result && !best.result.failed) {
-  const routed = parse(resolve(out, `${best.name}-routed.kicad_pcb`));
-  for (const extension of ['.kicad_pcb', '.kicad_pro', '.kicad_dru']) {
-    const file = join(routed.dir, routed.name + extension);
-    if (existsSync(file)) copyFileSync(file, join(out, 'best' + extension));
+  if (audit) console.log('Audited ' + audited + ' preflight rejects; ' + falseRejections + ' fault-free');
+  run.stage('full');
+  const completed = new Set(run.results.map(j => j.name));
+  await Promise.all(full.filter(j => !completed.has(j.name)).map(async j => {
+    j.result = await judge(j, false);
+    j.finishedSeconds = run.elapsed();
+    run.results.push(j);
+    run.results.sort(byFull);
+    run.save('results');
+  }));
+  for (const j of run.results) {
+    const r = j.result!;
+    console.log(j.name.padEnd(22) + (r.failed ? ' failed: ' + r.error :
+      ' score ' + r.score + ', ' + describeFaults(r) + ', ' + r.vias + ' vias' + (r.cached ? ' (cache)' : '')));
   }
-  const complete = isFaultFree(best.result);
-  writeFileSync(bestJson, JSON.stringify({ name: best.name, complete, ...faults(best.result), score: best.result.score }, null, 2) + '\n');
-  console.log(`${complete ? 'best' : 'best incomplete'}: ${best.name}${complete ? '' : `, ${describeFaults(best.result)}`} -> ${join(out, 'best.kicad_pcb')}`);
+
+  const best = winner(run.results);
+  if (best) {
+    for (const file of ['board.kicad_pcb', 'board.kicad_pro', 'board.kicad_dru', 'drc.json', 'poses.json', 'result.json', 'preview.svg']) {
+      run.protect(run.path('best/' + file));
+    }
+    const dest = saveBest(out, targetFor(best, false), run.path(best.name + '.json'));
+    writeJson(run.path('best/result.json'), { name: best.name, complete: isFaultFree(best.result!), ...best.result });
+    if (!existsSync(run.path('best/preview.svg'))) await preview(run.path('best/preview.svg'), ['Human', input], ['Best', dest]);
+    run.setPreview();
+    console.log((isFaultFree(best.result!) ? 'best: ' : 'best incomplete: ') + dest);
+  }
+  console.log('Report: ' + run.path('report.html'));
+  if (run.results.every(j => j.result!.failed)) throw new Error('all full routes failed');
+  run.finish('completed');
+  if (falseRejections) process.exitCode = 1;
+} catch (error) {
+  run.finish('failed', error);
+  throw error;
 }
-if (jobs.every(j => j.result!.failed)) process.exitCode = 1;

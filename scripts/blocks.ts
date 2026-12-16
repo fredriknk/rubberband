@@ -2,39 +2,35 @@
 // usage: node scripts/blocks.ts BOARD.json BOARD.kicad_pcb OUTDIR [--tries N] [--most N] [--keep N] [--gap MM] [--set k=v,...]
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { arrange, bandLength, blockBoard, grids, stamp, trimBlock } from '../src/engine/blocks.ts';
 import type { Block, Grid } from '../src/engine/blocks.ts';
 import { Sim } from '../src/engine/sim.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
-import { CORES, Pool, routeLimit, runKicad, simSettings } from './pool.ts';
+import { CORES, Pool, simSettings } from './pool.ts';
 import { findRoughRouter, rank } from './rough.ts';
 import { scramble } from './scramble.ts';
 import { compareRoutes } from './ranking.ts';
-import type { RouteFaults } from './ranking.ts';
-
-type Route = RouteFaults & ({ failed?: false; score: number; unrouted: number; violations: number; vias: number; track_mm: number }
-  | { failed: true; score?: number; unrouted?: number; violations?: number; vias?: number; track_mm?: number });
-interface Layout { name: string; poses: Pose[]; block: Block; grid: Grid; cost: number; rough?: number; fast?: Route; full?: Route }
+import { createRouting, routingFlags, saveBest } from './routing.ts';
+import type { RoutingResult as Route } from './routing.ts';
+import { screen } from './runs.ts';
+import type { Job } from './runs.ts';
+interface Layout { name: string; poses: Pose[]; block: Block; grid: Grid; cost: number; rough?: number; full?: Route }
 
 const { values: v, positionals } = parseArgs({ allowPositionals: true, options: {
   tries: { type: 'string', default: '40' }, most: { type: 'string', default: '16' }, keep: { type: 'string', default: '3' },
   gap: { type: 'string', default: '0.5' }, widest: { type: 'string', default: '3' }, jobs: { type: 'string', default: String(CORES) },
-  set: { type: 'string', default: 'gap=0.15' }, reference: { type: 'string' }, widths: { type: 'boolean' },
+  set: { type: 'string', default: 'gap=0.15' }, ...routingFlags,
 } });
 if (positionals.length !== 3) throw new Error('usage: blocks.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]');
 const [json, pcb, out] = positionals.map(path => resolve(path));
 const number = (name: 'tries' | 'most' | 'keep' | 'gap' | 'widest' | 'jobs') => {
   const n = Number(v[name]);
-  if (!(n > 0)) throw new Error(`--${name} must be positive`);
+  if (!Number.isFinite(n) || n <= 0 || (name !== 'gap' && !Number.isSafeInteger(n))) throw new Error(`--${name} must be positive`);
   return n;
 };
 const tries = number('tries'), most = number('most'), keep = number('keep'), gap = number('gap'), widest = number('widest');
-const freerouting = process.env.FREEROUTING;
-if (!freerouting) throw new Error('set FREEROUTING to the Freerouting CLI executable');
-const python = process.env.KICAD_PYTHON ?? 'C:/Program Files/KiCad/10.0/bin/python.exe';
-const kicad = (script: string) => fileURLToPath(new URL(`../kicad/${script}`, import.meta.url));
+const routing = createRouting(out, pcb, v);
 const pool = new Pool(number('jobs'));
 const board: Board = JSON.parse(readFileSync(json, 'utf8'));
 const copies = [...board.repeats ?? []].sort((a, b) => b.length * b[0].length - a.length * a[0].length)[0];
@@ -101,27 +97,37 @@ const estimates = binary ? await rank(board, layouts.map(l => l.poses), pool.cor
 for (const { index, score } of estimates ?? []) layouts[index].rough = score;
 layouts.sort((a, b) => (a.rough ?? a.cost) - (b.rough ?? b.cost));
 
-const run = (args: string[], seconds?: number) => runKicad(python, ['-B', ...args], seconds);
-async function route(layout: Layout, mode: 'fast' | 'full'): Promise<Route> {
-  const placed = join(out, `${layout.name}-placed.kicad_pcb`);
-  if (mode === 'fast') {
-    const file = join(out, `${layout.name}.json`);
-    writeFileSync(file, JSON.stringify({ poses: Object.fromEntries(board.parts.flatMap((p, i) => locked[i] ? [] : [[p.id, layout.poses[i]]])) }));
-    const applied = await run([kicad('apply.py'), pcb, file, placed, '--clear-routing']);
-    if (!applied.ok) throw new Error(applied.stdout + applied.stderr);
+const boards = new Set<string>();
+async function route(layout: Layout, mode: 'fast' | 'full', preflight?: 'reject' | 'report'): Promise<Route> {
+  const base = join(out, layout.name), placed = base + '-placed.kicad_pcb';
+  if (!boards.has(placed)) {
+    await routing.apply(pcb, base + '.json', placed, board, layout.poses, locked);
+    boards.add(placed);
   }
-  const seconds = mode === 'fast' ? 600 : 1500;
-  const result = await run([kicad('route.py'), placed, join(out, `${layout.name}-${mode}.kicad_pcb`), '--tool', freerouting!, '--reference', resolve(v.reference ?? pcb),
-    '--json', '--timeout', String(seconds), ...(mode === 'fast' ? ['--fast', '--threads', '1'] : ['--fanout', 'both', ...(v.widths ? ['--widths'] : [])])], routeLimit(seconds));
-  const line = result.stdout.split('\n').reverse().find(l => l.startsWith('{'));
-  return line ? JSON.parse(line) : { failed: true, score: Infinity, unrouted: 0, violations: 0, vias: 0, track_mm: 0 };
+  const fast = mode === 'fast';
+  return routing.route(placed, base + '-' + mode + '.kicad_pcb',
+    { fast, placed: true, preflight, threads: fast ? 1 : 4, timeout: fast ? 600 : 1500, fanout: fast ? 'off' : 'both' });
 }
 const show = (l: Layout, r: Route) => console.log(`${l.name.padEnd(9)} block ${l.block.w.toFixed(1)}x${l.block.h.toFixed(1)}  grid ${l.grid.cols}x${l.grid.rows} pitch ${l.grid.dx.toFixed(1)}x${l.grid.dy.toFixed(1)}  ` +
   (r.failed ? 'routing failed' : `score ${r.score.toFixed(0)}  hard ${r.hard ?? 0}  open ${r.unrouted}  violations ${r.violations}  vias ${r.vias}  track ${r.track_mm.toFixed(0)} mm`));
-const picked = layouts.slice(0, most);
-await Promise.all(picked.map(l => pool.run(async () => { l.fast = await route(l, 'fast'); show(l, l.fast); })));
-const best = picked.filter(l => !l.fast!.failed).sort((a, b) => compareRoutes(a.fast!, b.fast!)).slice(0, keep);
+const entries: (Job & { layout: Layout })[] = layouts.map(layout => ({ name: layout.name, board: layout.name + '-placed.kicad_pcb', layout }));
+const screened = await screen(entries, most, 0, (row, preflight) => pool.run(async () => {
+  const r = await route(row.layout, 'fast', preflight);
+  show(row.layout, r);
+  return r;
+}), () => {},
+n => console.log('All candidates rejected by preflight; routing the ' + n + ' with the fewest faults'));
+const best = screened.routed.filter(l => !l.fast?.failed).slice(0, keep);
 console.log('full routes');
-await Promise.all(best.map(l => pool.run(async () => { l.full = await route(l, 'full'); show(l, l.full); }, 2)));
-writeFileSync(join(out, 'results.json'), JSON.stringify(picked, null, 2));
-process.exit();
+const finalists = await Promise.all(best.map(row => pool.run(async () => {
+  const { layout } = row;
+  layout.full = await route(layout, 'full');
+  show(layout, layout.full);
+  return layout;
+}, 2)));
+const winner = finalists.filter(l => !l.full?.failed).sort((a, b) => compareRoutes(a.full!, b.full!))[0];
+if (winner) saveBest(out, join(out, winner.name + '-full.kicad_pcb'), join(out, winner.name + '.json'), [pcb, ...routing.inputs]);
+writeFileSync(join(out, 'results.json'), JSON.stringify(entries.filter(row => row.fast || row.rejection).map(row => {
+  const { layout, ...screened } = row;
+  return { ...layout, ...screened };
+}), null, 2));

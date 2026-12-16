@@ -1,6 +1,5 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { growRoutingMargins, Router } from '../src/engine/router.ts';
@@ -8,17 +7,17 @@ import type { Estimate, RoutingMargin } from '../src/engine/router.ts';
 import { Sim } from '../src/engine/sim.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
-import { CORES, Pool, routeLimit, runKicad } from './pool.ts';
+import { CORES, Pool } from './pool.ts';
 import { scramble } from './scramble.ts';
 import { compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
-import type { RouteFaults } from './ranking.ts';
+import { createRouting, routingFlags, saveBest } from './routing.ts';
+import type { RoutingResult } from './routing.ts';
+import { screen } from './runs.ts';
+import type { Job } from './runs.ts';
 
 interface Candidate { seed: number; round: number; poses: Pose[]; rough: Estimate }
 interface Search { board: Board; pinned: boolean[]; settings: Partial<SimParams>; seeds: number[]; rounds: number; keep: number }
 interface SearchResult { candidates: Candidate[]; legal: number; baseMs: number; springMs: number }
-type Judgement = RouteFaults & ({ failed?: false; score: number; unrouted: number; violations: number; vias: number; track_mm: number }
-  | { failed: true; error: string });
-
 const wasmPath = new URL('../router/rough_router.wasm', import.meta.url);
 const rank = (a: Candidate, b: Candidate) => a.rough.score - b.rough.score || a.seed - b.seed || a.round - b.round;
 const poseKey = (poses: Pose[]) => JSON.stringify(poses.map(({ x, y, rot }) =>
@@ -79,7 +78,7 @@ async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
     tries: { type: 'string', default: '8' }, rounds: { type: 'string', default: '4' }, keep: { type: 'string', default: '3' },
     pin: { type: 'string', default: '' }, jobs: { type: 'string', default: String(Math.min(8, CORES)) },
-    set: { type: 'string', multiple: true, default: [] }, fast: { type: 'boolean' },
+    set: { type: 'string', multiple: true, default: [] }, fast: { type: 'boolean' }, ...routingFlags,
   } });
   if (positionals.length !== 3) throw new Error('usage: spring.ts BOARD.json BOARD.kicad_pcb OUTDIR [--tries N --rounds N --keep K --pin PREFIXES --jobs N --set key=value --fast]');
   const number = (key: 'tries' | 'rounds' | 'keep' | 'jobs', min = 1) => {
@@ -96,10 +95,8 @@ async function main() {
   if (dirname(reference).toLowerCase() === out.toLowerCase() && /^(best|seed-\d+-round-\d+-(placed|routed))\.kicad_pcb$/i.test(basename(reference))) {
     throw new Error('routing outputs would overwrite the input board');
   }
-  const freerouting = process.env.FREEROUTING;
-  if (!freerouting) throw new Error('set FREEROUTING to the Freerouting CLI executable');
   if (!existsSync(wasmPath)) throw new Error('run npm run build:router first');
-  const python = process.env.KICAD_PYTHON ?? 'C:/Program Files/KiCad/10.0/bin/python.exe';
+  const routing = createRouting(out, reference, values);
   const board: Board = JSON.parse(readFileSync(source, 'utf8'));
   const prefixes = values.pin.split(',').filter(Boolean);
   const pinned = board.parts.map(({ locked, ref }) => locked || prefixes.some(prefix => ref.startsWith(prefix)));
@@ -128,35 +125,36 @@ async function main() {
   console.log(`${stats.legal}/${tries} legal starts, ${finalists.length} finalists, ${(stats.elapsedMs / 1000).toFixed(1)} s search`);
   mkdirSync(out, { recursive: true });
 
-  const script = (file: string) => fileURLToPath(new URL(`../kicad/${file}`, import.meta.url));
-  const threads = values.fast ? 1 : Math.min(4, jobs), limit = values.fast ? 300 : 600;
-  const judged = await Promise.all(finalists.map(candidate => pool.run(async () => {
-    const { seed, round, poses, rough } = candidate;
-    const name = `seed-${seed}-round-${round}`, file = join(out, name), placed = `${file}-placed.kicad_pcb`;
-    writeFileSync(`${file}.json`, JSON.stringify({ poses: Object.fromEntries(board.parts.flatMap(({ id }, i) => pinned[i] ? [] : [[id, poses[i]]])) }));
-    const applied = await runKicad(python, ['-B', script('apply.py'), reference, `${file}.json`, placed, '--clear-routing']);
-    let real: Judgement;
-    if (applied.ok) {
-      const routed = await runKicad(python, ['-B', script('route.py'), placed, `${file}-routed.kicad_pcb`, '--tool', freerouting,
-        '--reference', reference, '--json', '--threads', String(threads), '--timeout', String(limit), ...(values.fast ? ['--fast'] : [])], routeLimit(limit));
-      const line = routed.stdout.split('\n').reverse().find(row => row.startsWith('{'));
-      const result: Judgement | undefined = line && JSON.parse(line);
-      real = result && (routed.ok || result.failed) ? result : { failed: true, error: `${routed.stdout}\n${routed.stderr}`.trim() || 'missing routing result' };
-    } else real = { failed: true, error: `${applied.stdout}\n${applied.stderr}`.trim() };
-    console.log(`${name} rough ${rough.score.toFixed(1)} ${real.failed ? `failed: ${real.error}` : `real ${real.score.toFixed(1)} (${real.unrouted} open, ${real.violations} violations)`}`);
-    return { name, seed, round, rough, real };
-  }, threads)));
+  const candidates = new Map(finalists.map(candidate => ['seed-' + candidate.seed + '-round-' + candidate.round, candidate]));
+  const entries: Job[] = Array.from(candidates.keys(), name => ({ name, board: name + '-placed.kicad_pcb' }));
+  const boards = new Set<string>();
+  const mode = { fast: values.fast, placed: true, threads: values.fast ? 1 : Math.min(4, jobs), timeout: values.fast ? 300 : 600 };
+  const judge = (j: Job, preflight: 'reject' | 'report') => pool.run(async (): Promise<RoutingResult> => {
+    const file = join(out, j.name), placed = join(out, j.board), { poses, rough } = candidates.get(j.name)!;
+    if (!boards.has(placed)) {
+      try { await routing.apply(reference, file + '.json', placed, board, poses, pinned); }
+      catch (error) { return { failed: true, error: String(error) }; }
+      boards.add(placed);
+    }
+    const real = await routing.route(placed, file + '-routed.kicad_pcb', { ...mode, preflight });
+    console.log(j.name + ' rough ' + rough.score.toFixed(1) + (real.failed ? ' failed: ' + real.error :
+      ' real ' + real.score.toFixed(1) + ' (' + real.unrouted + ' open, ' + real.violations + ' violations)'));
+    return real;
+  }, routing.parameters(mode).threads);
+  if (values.fast) await screen(entries, keep, 0, judge, () => {},
+    n => console.log('All candidates rejected by preflight; routing the ' + n + ' with the fewest faults'));
+  else await Promise.all(entries.map(async j => { j.result = await judge(j, 'report'); }));
+  const judged = entries.map(j => {
+    const { seed, round, rough } = candidates.get(j.name)!;
+    return { name: j.name, seed, round, rough, real: (j.result ?? j.fast ?? j.rejection)!, rejection: j.rejection };
+  });
   judged.sort((a, b) => compareRoutes(a.real, b.real));
   const best = judged.find(row => !row.real.failed);
   const complete = !!best && isFaultFree(best.real);
   writeFileSync(join(out, 'results.json'), JSON.stringify({ ...stats, fast: !!values.fast, best: best?.name ?? null, complete, finalists: judged }, null, 2));
   if (!best) { process.exitCode = 1; return; }
-  copyFileSync(join(out, `${best.name}.json`), join(out, 'best.json'));
-  for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru']) {
-    const source = join(out, `${best.name}-routed${ext}`);
-    if (existsSync(source)) copyFileSync(source, join(out, `best${ext}`));
-  }
-  console.log(`${complete ? 'best' : 'best incomplete'}: ${best.name}${complete ? '' : `, ${describeFaults(best.real)}`} -> ${join(out, 'best.kicad_pcb')}`);
+  const dest = saveBest(out, join(out, best.name + '-routed.kicad_pcb'), join(out, best.name + '.json'), [source, reference, ...routing.inputs]);
+  console.log(`${complete ? 'best' : 'best incomplete'}: ${best.name}${complete ? '' : `, ${describeFaults(best.real)}`} -> ${dest}`);
 }
 
 if (!isMainThread && parentPort && workerData) {

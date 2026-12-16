@@ -1,19 +1,21 @@
 // node scripts/shrink.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, parse, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { boardArea, bounds, centreOf, isPinned, obviouslyTooSmall, overallSize, searchSizes, shrinkBoard, squeezePoint } from '../src/engine/shrink.ts';
 import type { Accepted, Judgement, Reduction } from '../src/engine/shrink.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 import { Sim } from '../src/engine/sim.ts';
 import { scramble } from './scramble.ts';
-import { CORES, Pool, routeLimit, runKicad, simSettings } from './pool.ts';
+import { CORES, Pool, simSettings } from './pool.ts';
 import { findRoughRouter, rank, shortlist } from './rough.ts';
 import { compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
-import type { RouteFaults } from './ranking.ts';
+import { boardInputs, createRouting, routingFlags, runScript, saveBest } from './routing.ts';
+import type { RouteScore } from './routing.ts';
+import { screen } from './runs.ts';
+import type { Job } from './runs.ts';
 
-interface Route extends RouteFaults { score: number; unrouted: number; violations: number; vias: number; track_mm: number; seconds: number }
+type Route = RouteScore;
 interface Layout { overall: { width: number; height: number }; route: Route; placed: string; path: string; poses: Pose[]; area: number }
 interface Candidate { poses: Pose[]; gap: number; seed: number; cost: number }
 interface Attempt extends Reduction {
@@ -22,25 +24,15 @@ interface Attempt extends Reduction {
 }
 
 const { values: v, positionals } = parseArgs({ allowPositionals: true, options: {
-  start: { type: 'string', default: 'human' }, reference: { type: 'string' }, pin: { type: 'string', multiple: true, default: [] },
+  start: { type: 'string', default: 'human' }, pin: { type: 'string', multiple: true, default: [] },
   goal: { type: 'string', default: 'unrouted=0,violations=0' }, 'min-gap': { type: 'string', default: '0.2' },
   'min-size': { type: 'string' }, axis: { type: 'string', default: 'both' },
   tries: { type: 'string', default: '8' }, keep: { type: 'string', default: '2' },
   step: { type: 'string', default: '0.5' }, jobs: { type: 'string', default: String(CORES) },
-  set: { type: 'string', default: '' }, widths: { type: 'boolean' },
+  set: { type: 'string', default: '' }, ...routingFlags,
 } });
 if (positionals.length !== 3) throw new Error('usage: shrink.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]');
 const [json, pcb, out] = positionals.map(path => resolve(path));
-const freerouting = process.env.FREEROUTING;
-if (!freerouting) throw new Error('set FREEROUTING to the freerouting-cli executable');
-const python = process.env.KICAD_PYTHON ?? 'C:/Program Files/KiCad/10.0/bin/python.exe';
-const kicad = (name: string) => fileURLToPath(new URL(`../kicad/${name}.py`, import.meta.url));
-const run = async (script: string, args: string[], cores = 1, seconds?: number) => {
-  const result = await pool.run(() => runKicad(python, [kicad(script), ...args], seconds), cores);
-  if (!result.ok) throw new Error([result.stdout, result.stderr].filter(Boolean).join('\n').trim());
-  return result.stdout;
-};
-
 function numeric(value: string, option: string, minimum: number): number {
   const n = Number(value);
   if (!value.trim() || !Number.isFinite(n) || n < minimum) throw new Error(`invalid ${option}: ${value}`);
@@ -76,14 +68,15 @@ const original: Board = JSON.parse(readFileSync(json, 'utf8'));
 const settings = simSettings(new Sim(original, original.starts.human).params, v.set);
 const minGap = numeric(settings.gap === undefined ? v['min-gap'] : String(settings.gap), '--min-gap', 0);
 if (v.start !== 'random' && !Object.hasOwn(original.starts, v.start)) throw new Error(`unknown start: ${v.start}`);
-const reference = resolve(v.reference ?? pcb); // faults this board already has are excused
+const routing = createRouting(out, pcb, v, { zones: 'rebuild', rough: roughRouter });
 const project = parse(pcb);
 if (!existsSync(join(project.dir, project.name + '.kicad_pro'))) throw new Error('input board needs its .kicad_pro');
-for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru']) {
-  const source = statSync(join(project.dir, project.name + ext), { throwIfNoEntry: false });
-  const target = statSync(join(out, 'best' + ext), { throwIfNoEntry: false });
-  if (source && target && source.dev === target.dev && source.ino === target.ino)
-    throw new Error(`best${ext} would overwrite an input`);
+for (const file of ['board.kicad_pcb', 'board.kicad_pro', 'board.kicad_dru', 'drc.json']) {
+  const target = statSync(join(out, 'best', file), { throwIfNoEntry: false });
+  if (target && [...boardInputs(pcb), ...routing.inputs].some(input => {
+    const source = statSync(input);
+    return source.dev === target.dev && source.ino === target.ino;
+  })) throw new Error('best/' + file + ' would overwrite an input');
 }
 const prefixes = v.pin.flatMap(p => p.split(',')).map(p => p.trim()).filter(Boolean);
 const pinned = original.parts.map(p => isPinned(p, prefixes));
@@ -138,37 +131,39 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
   const threads = Math.min(jobs, distinct.length);
   const estimates = roughRouter ? await pool.run(() => rank(board, distinct.map(c => c.poses), threads, roughRouter), threads) : null;
   const selected = estimates ? shortlist(distinct, estimates, SAMPLE).map(c => c.layout) : distinct;
+  const picked = new Set(selected);
+  const ordered = [...selected, ...(estimates ?? []).map(e => distinct[e.index]).filter(c => !picked.has(c))];
 
   let source = pcb;
   if (dx || dy) {
     source = join(dir, 'resized.kicad_pcb');
-    await run('resize', [pcb, source, '--dx', String(dx), '--dy', String(dy),
-      ...prefixes.flatMap(p => ['--pin', p])]);
+    const resized = await pool.run(() => runScript('resize.py', [pcb, source, '--dx', String(dx), '--dy', String(dy),
+      ...prefixes.flatMap(p => ['--pin', p])]));
+    if (!resized.ok) return fail(resized.stderr || resized.stdout);
   }
-  // One real route meeting the goals settles the size. A sample of hopeless real routes can stop it early.
-  const failed: string[] = [], screened: Layout[] = [];
-  let settled: ((layout: Layout | null) => void) | undefined, done = false;
-  const decided = new Promise<Layout | null>(resolve => { settled = layout => { done = true; resolve(layout); }; });
-  const quick = Promise.all(selected.map(async (candidate, index) => {
-    const base = join(dir, `candidate-${index + 1}`), placed = `${base}.kicad_pcb`, path = `${base}-fast.kicad_pcb`;
-    writeFileSync(`${base}.json`, JSON.stringify({ poses: Object.fromEntries(board.parts.flatMap((p, i) => pinned[i] ? [] : [[p.id, candidate.poses[i]]])) }));
-    const route = await pool.run(async () => {
-      if (done) return null;
-      const applied = await runKicad(python, [kicad('apply'), source, `${base}.json`, placed, '--clear-routing']);
-      if (!applied.ok) throw new Error(applied.stderr);
-      return done ? null : routeBoard(placed, path, true);
-    }).catch(error => { failed.push(String(error)); return null; });
-    if (!route || done) return;
-    const layout = { overall: overallSize(board, candidate.poses), route, placed, path, poses: candidate.poses, area };
-    screened.push(layout);
-    if (meetsGoals(route)) settled!(layout);
-    else if (screened.length >= SAMPLE && screened.every(hopeless)) settled!(null);
-  })).then(() => settled!(null));
-  let accepted = await decided;
-  screened.sort((a, b) => compareRoutes(a.route, b.route));
+  const failed: string[] = [];
+  const rows: (Job & { candidate: Candidate; path: string })[] = ordered.map((candidate, index) => {
+    const name = 'candidate-' + (index + 1);
+    return { name, board: join(dir, name + '.kicad_pcb'), path: join(dir, name + '-fast.kicad_pcb'), candidate };
+  });
+  const applied = new Set<string>();
+  let passed = false;
+  const quick = await screen(rows, selected.length, 0, (j, preflight) => pool.run(async () => {
+    if (!applied.has(j.name)) {
+      try { await routing.apply(source, join(dir, j.name + '.json'), j.board, board, j.candidate.poses, pinned); }
+      catch (error) { return { failed: true, error: String(error) }; }
+      applied.add(j.name);
+    }
+    const route = await routing.route(j.board, j.path, { fast: true, placed: true, preflight, threads: 1, timeout: 300 });
+    if (!route.failed && meetsGoals(route)) passed = true;
+    return route;
+  }), j => { if (j.fast?.failed) failed.push(j.fast.error); },
+  n => console.log('All candidates rejected by preflight; routing the ' + n + ' with the fewest faults'), jobs, () => passed);
+  const screened = quick.routed.flatMap(j => !j.fast || j.fast.failed ? [] : [{
+    overall: overallSize(board, j.candidate.poses), route: j.fast, placed: j.board, path: j.path, poses: j.candidate.poses, area,
+  }]);
+  let accepted: Layout | null = screened.find(s => meetsGoals(s.route)) ?? null;
   if (!accepted && !screened.every(hopeless)) {
-    await quick;
-    // Close: the full router may find the last few.
     const finals = await Promise.all(screened.filter(s => !hopeless(s)).slice(0, keep).map(s => finish(s).catch(error => { failed.push(String(error)); return s; })));
     screened.push(...finals);
     screened.sort((a, b) => compareRoutes(a.route, b.route));
@@ -183,23 +178,13 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
 const SAMPLE = 12, NEAR = 3;
 const hopeless = (s: Layout) => s.route.unrouted > (goals.unrouted ?? 0) + NEAR;
 
-async function routeBoard(placed: string, path: string, fast: boolean): Promise<Route> {
-  const threads = fast ? 1 : Math.min(4, jobs), limit = fast ? 300 : 600;
-  const result = await runKicad(python, [kicad('route'), placed, path, '--tool', freerouting!, '--reference', reference, '--threads', String(threads), '--json',
-    '--timeout', String(limit), ...(v.widths ? ['--widths'] : []),
-    ...(fast ? ['--fast'] : goals.unrouted === 0 ? ['--give-up', '6'] : [])], routeLimit(limit));
-  const line = result.stdout.split(/\r?\n/).reverse().find(l => l.startsWith('{'));
-  if (!result.ok || !line) throw new Error(result.stderr.trim() || 'router returned no score');
-  const route: Route = JSON.parse(line);
-  if (![route.score, route.unrouted, route.violations, route.vias, route.track_mm].every(Number.isFinite))
-    throw new Error('router returned an invalid score');
-  return route;
-}
-
-/** Route a layout in full, including the optimizer. Only that uses several threads, so reserve fewer cores than that. */
+/** Only the optimizer uses several threads, so reserve fewer cores than that. */
 async function finish(layout: Layout): Promise<Layout> {
   const path = layout.path.replace(/-fast\.kicad_pcb$/, '-routed.kicad_pcb');
-  return { ...layout, path, route: await pool.run(() => routeBoard(layout.placed, path, false), 2) };
+  const result = await pool.run(() => routing.route(layout.placed, path, { placed: true, threads: Math.min(4, jobs),
+    timeout: 600, giveUp: goals.unrouted === 0 ? 6 : undefined }), 2);
+  if (result.failed) throw new Error(result.error);
+  return { ...layout, path, route: result };
 }
 
 const best = await searchSizes({ width, height, minWidth, minHeight, axis, step, probes: Math.max(1, Math.floor(jobs / 5)) }, judge, entry => entry.result.area);
@@ -223,11 +208,7 @@ writeFileSync(join(out, 'shrink.json'), JSON.stringify({
     areaSavedPercent: 100 * (1 - best.result.area / originalArea), route: best.result.route },
 }, null, 2) + '\n');
 if (best) {
-  const routed = parse(best.result.path);
-  for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru']) {
-    const src = join(routed.dir, routed.name + ext);
-    if (ext !== '.kicad_dru' || existsSync(src)) copyFileSync(src, join(out, 'best' + ext));
-  }
+  saveBest(out, best.result.path);
   const label = isFaultFree(best.result.route) ? 'Best' : `Best incomplete (${describeFaults(best.result.route)})`;
   console.log(`\n${label} ${(width - best.reduction.dx).toFixed(2)} × ${(height - best.reduction.dy).toFixed(2)} mm, ${(100 * (1 - best.result.area / originalArea)).toFixed(1)}% area saved, ${seconds.toFixed(1)} s`);
   const before = overallSize(original, original.starts.human), after = best.result.overall;
