@@ -174,7 +174,9 @@ export class Sim {
       });
     }
     this.pinned = board.parts.map((p, i) => p.locked || !!this.hard?.fixed[i]);
-    const antennaBoxes: Box[][] = board.parts.map(() => []);
+    // Drill holes lie inside the body. A keepout that reaches past it also blocks parts on the same side.
+    const antennaBoxes: Box[][] = board.parts.map(({ body, through = [] }) => through.filter(b =>
+      Math.max(body.x0 - b.x0, b.x1 - body.x1, body.y0 - b.y0, b.y1 - body.y1) > 0.02));
     for (const a of compiled.antennas) {
       const j = projection.map[a.part], offset = projection.offsets[a.part];
       antennaBoxes[j].push(...a.strips.filter(s => strictAntenna || s.hard).map(s => antennaBox(offset, s.box)));

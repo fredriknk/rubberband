@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { prepareBoard } from '../src/engine/board.ts';
 import { checkConstraints } from '../src/engine/constraints.ts';
 import type { Board } from '../src/engine/types.ts';
 import { commit, editRules, historyFor, poseExport, redo, selectionRules, undo } from '../src/ui/editor-state.ts';
-import { makeSimulation } from '../src/ui/placement.ts';
+import { inspect, makeSimulation } from '../src/ui/placement.ts';
 
 const board: Board = {
   name: 'Fixture',
@@ -55,4 +56,13 @@ test('a dragged pose can be pinned and exported by footprint UUID', () => {
   while (!run.sim.done) run.sim.step(100);
   assert.deepEqual(run.poses()[1], poses[1]);
   assert.deepEqual(poseExport(board, run.poses()).poses['id-R1'], poses[1]);
+});
+
+test('a module keepout wider than its body also blocks parts on the same side', () => {
+  const source: Board = JSON.parse(readFileSync(new URL('../boards/espaper.json', import.meta.url), 'utf8'));
+  const prepared = prepareBoard(source, {}, false);
+  const run = makeSimulation(prepared, { poses: source.starts.human, rules: {}, pins: [] });
+  while (!run.sim.done) run.sim.step(100);
+  assert.ok(run.sim.legal);
+  assert.deepEqual(inspect(prepared, run.poses()).findings, []);
 });

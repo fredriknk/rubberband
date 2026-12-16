@@ -54,7 +54,7 @@ A relay multiplexer shrank from 124.00 × 60.00 mm to 121.00 × 58.55 mm, saving
 | 121.00 × 58.55 | 1 of 3 | 1485.8 mm, 25 vias |
 | 118.00 × 57.10 | 0 of 3 | — |
 
-Connector placement blocked the next step down. The full run, including repeats, took 494.4 seconds.
+Connector placement blocked the next step down. The full run, including repeats, took 494.4 seconds. These repeats used one placement per gap, far less effort than the search itself, so they understate how often the size can be reached. Repeats now use the search's own effort.
 
 ## Ideas that were tested
 
