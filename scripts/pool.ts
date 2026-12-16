@@ -1,3 +1,4 @@
+import type { Diagnosis } from '../src/engine/diagnosis.ts';
 // Shares the processor between placements (worker threads) and routers (child processes).
 import { execFile } from 'node:child_process';
 import { availableParallelism } from 'node:os';
@@ -6,7 +7,7 @@ import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 
 export interface PlaceJob { board: Board; start: Pose[]; seed: number; settings: Partial<SimParams>; pinned: boolean[] }
-export interface Placement { poses: Pose[]; legal: boolean; length: number; crossings: number; cost: number }
+export interface Placement { diagnosis?: Diagnosis; poses: Pose[]; legal: boolean; length: number; crossings: number; cost: number }
 
 export function simSettings(defaults: SimParams, list: string): Partial<SimParams> {
   return Object.fromEntries(list.split(',').filter(Boolean).map(setting => {

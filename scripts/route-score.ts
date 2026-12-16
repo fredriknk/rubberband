@@ -6,6 +6,7 @@
 //      [--start random]  give every try its own random start, which crowded boards need
 //      [--pin USB,J] [--jobs CORES] [--compare name=OTHER.kicad_pcb ...]
 // Needs FREEROUTING=path to freerouting-cli, and KICAD_PYTHON if KiCad is not in the default place.
+import { aggregateDiagnostics, formatDiagnosis } from '../src/engine/diagnosis.ts';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, parse, resolve } from 'node:path';
@@ -102,7 +103,8 @@ const entries = await Promise.all(variants.map(async ([variant, settings]) => {
       settings: weights ? { priority: 1, ...settings } : settings, pinned: pin }) };
   }));
   const found = tries.filter(t => t.placement.legal).sort((a, b) => a.placement.cost - b.placement.cost || a.seed - b.seed);
-  console.log(found.length ? `${variant}: ${found.length} of ${tries.length} layouts are legal` : `${variant}: no legal layout, board too full`);
+  console.log(found.length ? `${variant}: ${found.length} of ${tries.length} layouts are legal` : `${variant}: no legal layout`);
+  if (!found.length) console.error(formatDiagnosis(board, aggregateDiagnostics(tries.map(t => t.placement))));
   if (!v.screen) return Promise.all(found.slice(0, +v.keep).map(f => placed(f.seed, f.placement)));
   const threads = Math.min(workers, found.length);
   const estimates = roughRouter && threads ? await pool.run(() => roughRank(board, found.map(f => f.placement.poses), threads, roughRouter), threads) : null;
