@@ -124,7 +124,7 @@ fn near(ring: &[Pt], x: f32, y: f32, d: f32) -> bool {
 /// The same words route.py looks for when it chooses the net to pour.
 fn is_ground(net: &str) -> bool {
     net.split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|w| ["gnd", "agnd", "dgnd", "pgnd", "vss"].iter().any(|g| w.eq_ignore_ascii_case(g)))
+        .any(|w| ["gnd", "agnd", "dgnd", "pgnd", "vss", "earth"].iter().any(|g| w.eq_ignore_ascii_case(g)))
 }
 
 impl Grid {

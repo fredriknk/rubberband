@@ -146,6 +146,21 @@ def rules(b):
     return {"track": r(c.GetTrackWidth()), "clearance": r(c.GetClearance()), "via": r(c.GetViaDiameter())}
 
 
+def repeats(paths, parts):
+    """Sheets placed more than once: for each, its copies as lists of part indices, the same symbol at the same spot."""
+    copies = {}
+    for i, path in enumerate(paths):
+        sheet, _, symbol = path.rpartition("/")
+        if sheet:
+            copies.setdefault(sheet, {})[symbol] = i
+    kinds = {}
+    for copy in copies.values():
+        if len(copy) > 1 and not any(parts[i]["locked"] for i in copy.values()):
+            look = tuple((symbol, parts[i]["side"], len(parts[i]["pads"])) for symbol, i in sorted(copy.items()))
+            kinds.setdefault(look, []).append([i for _, i in sorted(copy.items())])
+    return [found for found in kinds.values() if len(found) > 1]
+
+
 def main(name, out, src, *extra, schematic=None):
     b = pcbnew.LoadBoard(src)
     edge, holes = outline(b)
@@ -169,8 +184,7 @@ def main(name, out, src, *extra, schematic=None):
             if sticks_out := beyond(edge, body, ps):
                 part["beyond"] = sticks_out
         parts.append(part)
-        if schematic:
-            paths.append(f.GetPath().AsString())
+        paths.append(f.GetPath().AsString())
     starts = {"human": human}
     for e in extra:
         k, path = e.split("=", 1)
@@ -179,6 +193,8 @@ def main(name, out, src, *extra, schematic=None):
         starts[k] = [by[p["id"]] for p in parts]
     data = {"name": name, "outline": edge, "holes": holes, "edgeClearance": clearance,
             "layers": b.GetCopperLayerCount(), "rules": rules(b), "parts": parts, "starts": starts}
+    if copies := repeats(paths, parts):
+        data["repeats"] = copies
     if schematic:
         data["schematic"] = hints(schematic, parts, paths)
     with open(out, "w", encoding="utf-8") as fh:

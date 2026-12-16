@@ -72,6 +72,8 @@ export interface Board {
   weights?: Record<string, number>;
   parts: Part[];
   schematic?: SchematicHints;
+  /** Schematic sheets used more than once. Each lists its copies as part indices, matching parts at the same place. */
+  repeats?: number[][][];
   /** Named pose sets, each parallel to `parts`. Always has `human`; fixtures also have `scramble1`, `scramble2`. */
   starts: Record<string, Pose[]>;
 }

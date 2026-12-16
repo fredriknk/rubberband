@@ -15,7 +15,7 @@ import pcbnew
 
 COPPER = {"clearance", "shorting_items", "tracks_crossing", "hole_clearance", "hole_to_hole", "copper_edge_clearance",
           "items_not_allowed", "annular_width", "via_diameter", "drill_out_of_range", "track_width", "zones_intersect"}
-GROUND = re.compile(r"(?<![a-z0-9])(?:[adp]?gnd|vss)(?![a-z0-9])", re.I)
+GROUND = re.compile(r"(?<![a-z0-9])(?:[adp]?gnd|vss|earth)(?![a-z0-9])", re.I)
 PART_REF = re.compile(r" of (\S+)(?: on | \(|$)")
 # Score in "equivalent mm of track", lower is better. A missing connection or a rule violation is a
 # fault someone must fix by hand, so one costs more than any sensible amount of extra track.

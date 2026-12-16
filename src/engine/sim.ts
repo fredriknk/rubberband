@@ -69,7 +69,7 @@ interface Seg { net: string; a: Pt; b: Pt }
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 const smooth = (v: number) => { const t = clamp(v, 0, 1); return t * t * (3 - 2 * t); };
-const isGround = (net: string) => /(^|[^a-z])(a|d|p)?gnd|vss/i.test(net);
+const isGround = (net: string) => /(^|[^a-z])(?:[adp]?gnd|earth)|vss/i.test(net);
 
 export class Sim {
   readonly board: Board;

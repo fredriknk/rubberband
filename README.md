@@ -77,6 +77,16 @@ node scripts/route-score.ts board.json my.kicad_pcb scores --start random --scre
 
 `grouping` runs from 0 to 1 and defaults to 0. A supply capacitor is tied to the power pin of the chip it is wired to or drawn next to. Parts drawn close together get a weak pull that goes slack near contact. When several sheets contain parts, each sheet also gets a loose cluster sized to its parts. These hints leave the placement score formula unchanged. Use `--set grouping=0.5` with `improve.ts` or `shrink.ts`.
 
+### Repeated sheets
+
+When a schematic uses the same sheet several times, `scripts/blocks.ts` lays out one copy, repeats it in a grid and places everything else around the grid. The exporter finds repeated sheets by itself. Copies are assigned to grid cells so that their connections are short. Lock connectors and mounting holes first, because the grid is fitted around locked parts.
+
+```powershell
+node scripts/blocks.ts board.json my.kicad_pcb blocks --tries 40 --most 16 --keep 3
+```
+
+Only the sheet with the most parts is repeated this way. Every copy has the same placement, but tracks are routed for the whole board and can differ between copies.
+
 ## Shrink a board
 
 `scripts/shrink.ts` looks for the smallest outline that still meets simple goals, by default no missing connections and no new rule violations. It removes strips from the middle of the board, so corners, cutouts and mounting holes keep their shape.
