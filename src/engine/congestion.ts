@@ -125,6 +125,12 @@ export class CongestionGrid {
     this.touched.length = this.pendingPads.length = this.pendingBands.length = 0;
   }
 
+  heatmap(): { x: number; y: number; usage: number }[] {
+    return this.cells.flatMap(({ supply, pads, demand }, i) => supply && pads + demand > 0
+      ? [{ x: this.x0 + i % this.width, y: this.y0 + Math.floor(i / this.width), usage: (pads + demand) / supply }]
+      : []);
+  }
+
   private replace(old: Area[] | undefined, next: Area[], field: 'pads' | 'demand') {
     if (old) for (const { cell, area } of old) this.add(cell, field, -area);
     for (const { cell, area } of next) this.add(cell, field, area);

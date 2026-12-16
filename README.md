@@ -19,16 +19,16 @@ This is an experiment, not a finished tool. It often beats a human placement on 
 
 [Results](docs/results.md) has the measurements, including the ideas that did not work.
 
-## Try the demo
+## Open the placement editor
 
-The demo runs in the browser with three sample boards. You need [Node.js](https://nodejs.org) 24.
+The browser editor includes three sample boards and opens exports from KiCad. You need [Node.js](https://nodejs.org) 24 to build it.
 
 ```
 npm install
 npm run build
 ```
 
-Then open `dist/index.html`.
+Open `dist/index.html` to move parts, edit constraints, optimize a selection or the whole board, and download poses and constraints. Files stay in your browser. See the [editor guide](docs/guide.md#placement-editor).
 
 ## Place your own KiCad board
 
