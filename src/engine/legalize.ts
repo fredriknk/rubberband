@@ -39,22 +39,23 @@ export function repack(s: Search, rounds: number) {
   const all = board.parts.map((_, i) => i), free = all.filter(i => !pinned[i]);
   let best = s.trouble(free), saved = all.map(s.read);
   if (!best) return;
-  const spans = free.map(s.rails);
+  const spans = all.map(i => pinned[i] ? undefined : s.rails(i));
   const priority = board.parts.map((p, i) => {
     const b = p.body, area = (b.x1 - b.x0) * (b.y1 - b.y0);
-    return { area: area * (p.through ? 4 : 1), rail: spans[free.indexOf(i)] };
+    return { area: area * (p.through ? 4 : 1), rail: spans[i] };
   });
   const edge = board.parts.map(p => edgeBox(p, (board.edgeClearance ?? 0) + 0.01));
   let budget = rounds * 1600;
   for (let round = 0; round < rounds && best && budget > 0; round++) {
     const bad = free.filter(i => !s.fits(i)), focus = saved[bad[Math.floor(rnd() * bad.length)]];
+    // Alternate local eviction with full restarts to escape a bad rail or through-hole placement.
     const distance = saved.map(p => Math.hypot(p.x - focus.x, p.y - focus.y) * (1 + rnd()));
     const group = round % 3 === 0 ? free.slice().sort((a, b) => distance[a] - distance[b]).slice(0, 8 + round % 9) : free.slice();
     const placed = all.map(i => !group.includes(i));
     const weights = priority.map(p => p.area * (0.65 + rnd()));
     group.sort((a, b) => (priority[a].rail?.length ?? Infinity) - (priority[b].rail?.length ?? Infinity) || weights[b] - weights[a]);
     const right = rnd() < 0.5, bottom = rnd() < 0.5, vertical = rnd() < 0.5;
-    let complete = true;
+
     for (const i of group) {
       const part = board.parts[i], rail = priority[i].rail;
       const attempt = (p: Pose) => {
@@ -88,12 +89,11 @@ export function repack(s: Search, rounds: number) {
           }
         }
       }
-      if (!ok) { s.put(i, saved[i]); complete = false; break; }
+      if (!ok) { s.put(i, saved[i]); break; }
       placed[i] = true;
     }
     const cost = s.trouble(free);
     if (cost < best) { best = cost; saved = all.map(s.read); }
     else for (const i of group) s.put(i, saved[i]);
-    if (complete && !cost) break;
   }
 }

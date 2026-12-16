@@ -1,3 +1,4 @@
+import { diagnosis, type Conflict, type Diagnosis } from './diagnosis.ts';
 import type { Band, Board, Box, Pose, Pt } from './types.ts';
 import { MAX_SIGNAL_PADS, OCT, boxCorners, edgeBox, inside, mst, netPads, octLength, quadInside, quadOverlap, segmentsCross, withinFrame } from './geometry.ts';
 import type { PadRef } from './geometry.ts';
@@ -622,14 +623,46 @@ export class Sim {
     const p = this.toPose(b, b), x = Math.round(p.x / GRID) * GRID, y = Math.round(p.y / GRID) * GRID;
     b.cx += x - p.x; b.cy += y - p.y;
   }
-  private fits(i: number, others?: boolean[]): boolean {
+  diagnose(): Diagnosis {
+    const unresolved: Conflict[] = [];
+    let proof: string | undefined;
+    const area = { F: 0, B: 0 };
+    this.b.forEach((b, i) => {
+      if (this.pinned[i]) return;
+      const c = { part: i, edge: false, rail: !!this.availableRails(i), blockers: [] };
+      // Count only the portion required inside the board, inset for overlap tolerance.
+      if (!c.rail && this.margin(i) >= 0) {
+        const w = Math.min(b.hw, b.fx) - Math.max(-b.hw, b.ex);
+        const h = Math.min(b.hh, b.fy) - Math.max(-b.hh, b.ey);
+        area[b.side] += Math.max(0, w - 0.002) * Math.max(0, h - 0.002);
+      }
+      if (this.fits(i, undefined, c)) return;
+      unresolved.push(c);
+      // A required rectangle cannot have a longer diagonal than the entire board's bounding box.
+      if (!c.rail && Math.hypot(b.fx - b.ex, b.fy - b.ey) > this.diag + 1e-6)
+        proof = this.board.parts[i].ref + ' exceeds the board diagonal';
+    });
+    const xs = this.board.outline.map(p => p.x), ys = this.board.outline.map(p => p.y);
+    const frame = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
+    for (const side of ['F', 'B'] as const) if (area[side] > frame + 1e-6)
+      proof ??= 'Required area on ' + side + ' exceeds the board bounding box';
+    return diagnosis(this.board, unresolved, proof);
+  }
+
+  private fits(i: number, others?: boolean[], conflict?: Conflict): boolean {
     const b = this.b[i], g = this.margin(i), q = this.quad(b, 1, g);
-    if (!this.padsFit(i)) return false;
+    if (!this.padsFit(i)) {
+      if (!conflict) return false;
+      conflict.edge = true;
+    }
     for (let j = 0; j < this.b.length; j++) {
       if (j === i || (others && !others[j])) continue;
-      if (this.overlapDepth(i, j, q, g) > 0.001) return false;
+      if (this.overlapDepth(i, j, q, g) > 0.001) {
+        if (!conflict) return false;
+        conflict.blockers.push({ part: j, pinned: this.pinned[j], through: b.side !== this.b[j].side });
+      }
     }
-    return true;
+    return !conflict || (!conflict.edge && !conflict.blockers.length);
   }
   private overlapDepth(i: number, j: number, q: Pt[], g: number): number {
     const b = this.b[i], o = this.b[j], opposite = o.side !== b.side;
@@ -689,7 +722,7 @@ export class Sim {
       }
       placed[i] = true;
     }
-    this.repair(80);
+    this.repair(240);
   }
 
   private repair(rounds: number) {
@@ -992,7 +1025,7 @@ export class Sim {
   }
   private finish() {
     if (this.best) this.b.forEach((b, i) => { if (!this.pinned[i]) Object.assign(b, this.best!.at[i]); });
-    this.repair(240);
+    this.repair(400);
     this.publish();
     this.poses = this.poses.map((p, i) => this.pinned[i] || this.availableRails(i) ? p :
       { x: +p.x.toFixed(4), y: +p.y.toFixed(4), rot: ((p.rot % 360) + 360) % 360 });
