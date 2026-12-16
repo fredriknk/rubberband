@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { RUN_TICKS, Sim } from '../src/engine/sim.ts';
 import { criticalWeights, routedRank, withCriticalScore } from './critical.ts';
 import type { CriticalRoute } from './critical.ts';
-import { CORES, routeLimit, runKicad } from './pool.ts';
+import { CORES, routeLimit, runKicad, simSettings } from './pool.ts';
 import { findRoughRouter, rank } from './rough.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose, Pt } from '../src/engine/types.ts';
@@ -228,18 +228,7 @@ async function main() {
   const prefixes = values.pin.split(',').filter(Boolean);
   const pinned = board.parts.map(part => part.locked || prefixes.some(prefix => part.ref.startsWith(prefix)));
   const poses = start.map((pose, i) => pinned[i] ? board.starts.human[i] : pose);
-  const defaults = new Sim(board, poses).params;
-  const settings: [string, number | boolean][] = weights ? [['priority', 1]] : [];
-  for (const setting of values.set.split(',').filter(Boolean)) {
-    const [key, value, extra] = setting.split('=');
-    const type = typeof defaults[key as keyof SimParams];
-    const parsed = value === 'true' ? true : value === 'false' ? false : Number(value);
-    if (!Object.hasOwn(defaults, key) || !value?.trim() || extra !== undefined ||
-        typeof parsed !== type || (typeof parsed === 'number' && !Number.isFinite(parsed))) {
-      throw new Error(`invalid simulation setting "${setting}"`);
-    }
-    settings.push([key, parsed]);
-  }
+  const settings = { ...(weights ? { priority: 1 } : {}), ...simSettings(new Sim(board, poses).params, values.set) };
   const kicad = (script: string) => fileURLToPath(new URL(`../kicad/${script}`, import.meta.url));
   const run = (args: string[], seconds?: number) => runKicad(python, ['-B', ...args], seconds);
   mkdirSync(out, { recursive: true });
@@ -269,7 +258,7 @@ async function main() {
   const rough = findRoughRouter();
   const history: Round[] = [];
   let saved: string | undefined;
-  const results = await improve({ id: 'start', poses }, options, placementProposer(board, pinned, Object.fromEntries(settings)), judge, round => {
+  const results = await improve({ id: 'start', poses }, options, placementProposer(board, pinned, settings), judge, round => {
     const { full, candidate } = round.best;
     if (saved !== candidate.id) {
       copyFileSync(file(candidate.id, '.json'), file('best', '.json'));

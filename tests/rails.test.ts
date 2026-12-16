@@ -72,6 +72,24 @@ test('connectors that want the same opening are legalized side by side', () => {
   assert.ok(quadOverlap(boxCorners(sim.poses[0], connector.body), boxCorners(sim.poses[1], connector.body)).depth <= 0.001);
 });
 
+test('schematic pull preserves a rail constraint through physics and refine', () => {
+  const start = [{ x: 12, y: 0.5, rot: 0 }, { x: 5, y: 3, rot: 0 }];
+  const anchor = { ...connector, connector: undefined, id: 'anchor', locked: true, side: 'B' as const, pads: [] };
+  const board = fixture([{ ...connector, pads: [] }, anchor], start);
+  board.schematic = { owners: [], near: [{ a: 0, b: 1, weight: 1 }], sheets: [] };
+  const sim = new Sim(board, start);
+  sim.params.grouping = 1;
+  sim.params.shake = 0;
+  sim.step(100);
+  assert.ok(sim.poses[0].x < start[0].x - 0.3);
+  assert.ok(Math.abs(sim.poses[0].y - start[0].y) < 1e-9);
+  sim.refine(start, { seed: 9, ticks: 60 });
+  sim.step(60);
+  assert.ok(sim.legal && sim.railFor(0));
+  assert.ok(sim.poses[0].x < start[0].x - 1);
+  assert.deepEqual(sim.poses[1], start[1]);
+});
+
 test('joint legalization reopens a connector placement when the only usable rail is jammed', () => {
   const edge = [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 5 }, { x: 0, y: 5 }];
   const wide = { ...connector, body: { ...connector.body, x0: -2.5, x1: 2.5 } };

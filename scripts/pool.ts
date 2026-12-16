@@ -8,6 +8,18 @@ import type { Board, Pose } from '../src/engine/types.ts';
 export interface PlaceJob { board: Board; start: Pose[]; seed: number; settings: Partial<SimParams>; pinned: boolean[] }
 export interface Placement { poses: Pose[]; legal: boolean; length: number; crossings: number; cost: number }
 
+export function simSettings(defaults: SimParams, list: string): Partial<SimParams> {
+  return Object.fromEntries(list.split(',').filter(Boolean).map(setting => {
+    const [key, raw, extra] = setting.split('=');
+    const value = raw === 'true' ? true : raw === 'false' ? false : Number(raw);
+    if (!Object.hasOwn(defaults, key) || !raw?.trim() || extra !== undefined ||
+        typeof value !== typeof defaults[key as keyof SimParams] || (typeof value === 'number' && !Number.isFinite(value))) {
+      throw new Error(`invalid simulation setting "${setting}"`);
+    }
+    return [key, value];
+  }));
+}
+
 /** Leave a little of the machine for everything else. */
 export const CORES = Math.max(1, availableParallelism() - 2);
 
