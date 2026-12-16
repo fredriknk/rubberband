@@ -144,9 +144,11 @@ export function repairProposer(board: Board, compiled: CompiledConstraints, pinn
       g.every(i => distance(poses[i], poses[g[0]]) <= 10));
     const oriented = fault?.endpoints.flatMap((e, k) => {
       const i = e.part ? byId.get(e.part) : undefined;
-      if (i === undefined || fixed[i] || locked.has(i)) return [];
-      const pose = poses[i], local = toWorld({ x: 0, y: 0, rot: -pose.rot }, e.x - pose.x, e.y - pose.y);
-      return distance(local, { x: 0, y: 0 }) >= 0.2 ? [{ i, local, at: k ? a : b }] : [];
+      if (i === undefined || fixed[i] || locked.has(i) || !e.pad_at) return [];
+      const pose = poses[i], pin = e.pad_at;
+      const local = toWorld({ x: 0, y: 0, rot: -pose.rot }, pin.x - pose.x, pin.y - pose.y);
+      const other = fault.endpoints[k ? 0 : 1];
+      return distance(local, { x: 0, y: 0 }) >= 0.2 && other ? [{ i, local, at: other.pad_at ?? other }] : [];
     }) ?? [];
     const available: Strategy[] = [];
     if (distance(a, b) && obstacles.length) available.push('clear corridor');

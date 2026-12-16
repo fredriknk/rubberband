@@ -110,7 +110,9 @@ def describe_faults(board, bare, routed, counted, limits, constraints=()):
             endpoint = dict(at, net=net, kind=description.split(" ", 1)[0])
             if pad is not None:
                 f = pad.GetParentFootprint()
-                endpoint.update(part=f.m_Uuid.AsString(), ref=f.GetReference(), pad=pad.m_Uuid.AsString())
+                position = pad.GetPosition()
+                endpoint.update(part=f.m_Uuid.AsString(), ref=f.GetReference(), pad=pad.m_Uuid.AsString(),
+                                pad_at=dict(x=position.x / MM, y=position.y / MM))
             elif len(refs[part_ref(entry)]) == 1:
                 endpoint.update(part=refs[part_ref(entry)][0].m_Uuid.AsString(), ref=part_ref(entry))
             endpoints.append(endpoint)

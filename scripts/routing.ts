@@ -28,7 +28,7 @@ export interface RouteFault {
   nets: string[];
   parts: string[];
   pins: string[];
-  endpoints: (Pt & { part?: string; pad?: string; ref?: string; kind: string; net: string })[];
+  endpoints: (Pt & { part?: string; pad?: string; pad_at?: Pt; ref?: string; kind: string; net: string })[];
   blockers: { kind: string; parts: string[]; net: string; layers: string[]; ref: string }[];
 }
 
