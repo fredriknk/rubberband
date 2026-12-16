@@ -8,6 +8,7 @@ import pcbnew
 from constraints import MM, matches
 
 OWNER = "rubberband-owner:"  # zone name prefix that ties an area to a part it does not lie under
+ANTENNA_MARGIN = "rubberband-antenna-margin:"
 
 
 def restricts_parts(zone):
@@ -84,7 +85,8 @@ def part_area(footprint):
 
 def classify_areas(board, constraints=None):
     """Return owned pairs, board-level areas, and ambiguous areas with candidate parts."""
-    zones = [z for z in board.Zones() if z.GetIsRuleArea() and z.Outline().Area()]
+    zones = [z for z in board.Zones() if z.GetIsRuleArea() and z.Outline().Area()
+             and not z.GetZoneName().startswith(ANTENNA_MARGIN)]
     if not zones:
         return [], [], []
     overrides = (constraints or {}).get("keepoutOwners", {})

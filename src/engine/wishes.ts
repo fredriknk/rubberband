@@ -1,13 +1,25 @@
 import { angleError, polygonDistance } from './constraint-geometry.ts';
 import type { CompiledConstraints, WishRule } from './constraints.ts';
-import { boxCorners, toWorld } from './geometry.ts';
+import { boxCorners, quadOverlap, toWorld } from './geometry.ts';
+import { groupingPressure } from './grouping.ts';
 import type { Board, Pose } from './types.ts';
 
 export interface WishResult { rule: WishRule['rule']; parts: string[]; name?: string; measured: number; wanted: number; ok: boolean }
 const smoothCost = (x: number) => x > 0 ? x * x / (x + 0.4) : 0;
 
-function measure(board: Board, rule: WishRule, pose: (i: number) => Pose) {
+function measure(board: Board, rule: WishRule, pose: (i: number) => Pose, report = false) {
   const p = rule.parts.map(pose);
+  if (rule.rule === 'antenna' || rule.rule === 'apart' && rule.strength) {
+    const a = rule.box ?? board.parts[rule.parts[0]].body, b = board.parts[rule.parts[1]].body;
+    const radius = (q: typeof a) => Math.hypot(Math.max(Math.abs(q.x0), Math.abs(q.x1)), Math.max(Math.abs(q.y0), Math.abs(q.y1)));
+    const wanted = rule.distance ?? 0;
+    const distance = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+    if (!report && distance >= radius(a) + radius(b) + wanted) return { measured: rule.box ? 0 : distance, wanted, ok: true, cost: 0 };
+    const A = boxCorners(p[0], a), B = boxCorners(p[1], b);
+    const measured = rule.box ? Math.max(0, quadOverlap(A, B).depth) : polygonDistance(A, B);
+    const error = rule.box ? measured : wanted - measured;
+    return { measured, wanted, ok: error <= 0.01, cost: (rule.box ? 16 : 0.25) * smoothCost(error) };
+  }
   const c = rule.parts.map((i, j) => {
     const b = board.parts[i].body;
     return toWorld(p[j], (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
@@ -62,7 +74,7 @@ function measure(board: Board, rule: WishRule, pose: (i: number) => Pose) {
 
 export function wishes(board: Board, compiled: CompiledConstraints, poses: Pose[]): WishResult[] {
   return compiled.soft.map(rule => {
-    const { measured, wanted, ok } = measure(board, rule, i => poses[i]);
+    const { measured, wanted, ok } = measure(board, rule, i => poses[i], true);
     return { rule: rule.rule, name: rule.name, parts: rule.parts.map(i => board.parts[i].ref), measured, wanted, ok };
   });
 }
@@ -83,21 +95,31 @@ export class WishEnergy {
     for (const r of compiled.soft) for (const i of new Set(r.parts.map(j => map[j]))) (this.byPart[i] ??= []).push(r);
   }
 
-  local(parts: number[]): number {
+  private weight(rule: WishRule, grouping: number, fill: number[]): number {
+    if (!rule.strength) return 1;
+    return grouping * groupingPressure(rule.strength, Math.max(...rule.parts.map(i => fill[this.map[i]] ?? 0)));
+  }
+
+  local(parts: number[], grouping = 0, fill: number[] = []): number {
     let sum = 0;
-    for (const rule of new Set(parts.flatMap(i => this.byPart[i] ?? []))) sum += measure(this.board, rule, this.at).cost;
+    for (const rule of new Set(parts.flatMap(i => this.byPart[i] ?? []))) {
+      const w = this.weight(rule, grouping, fill);
+      if (w) sum += w * measure(this.board, rule, this.at).cost;
+    }
     return sum;
   }
 
-  addForces(fx: Float64Array, fy: Float64Array, torque: Float64Array): void {
+  addForces(fx: Float64Array, fy: Float64Array, torque: Float64Array, grouping = 0, fill: number[] = []): void {
     const h = 0.02;
     this.byPart.forEach((rules, i) => {
       for (const r of rules) {
+        const w = this.weight(r, grouping, fill);
+        if (!w || (r.rule === 'antenna' || r.rule === 'apart' && r.strength) && !measure(this.board, r, this.at).cost) continue;
         const cost = (axis: 'x' | 'y' | 'rot', d: number) => measure(this.board, r, j => {
           const p = this.at(j);
           return this.map[j] === i ? { ...p, [axis]: p[axis] + d } : p;
         }).cost;
-        const force = (axis: 'x' | 'y' | 'rot') => (cost(axis, -h) - cost(axis, h)) / (2 * h);
+        const force = (axis: 'x' | 'y' | 'rot') => w * (cost(axis, -h) - cost(axis, h)) / (2 * h);
         fx[i] += force('x'); fy[i] += force('y'); torque[i] += force('rot') * 180 / Math.PI;
       }
     });

@@ -235,11 +235,13 @@ These allocations are a hypothesis. Compare them against the existing shortlist 
 
 The [grouping experiments](results.md#schematic-grouping) measured average supply-capacitor distance to the associated chip in placement-only runs.
 
-| Board | Grouping off | Grouping 0.5 | Grouping 1.0 | Human |
-| --- | ---: | ---: | ---: | ---: |
-| WiFi digital | 5.3 mm | 4.0 mm | 2.9 mm | 1.8 mm |
-| WiFi analog | 5.5 mm | 3.0 mm | 2.4 mm | 1.9 mm |
-| High-voltage detector | 21.0 mm | 9.3 mm | 7.9 mm | 3.2 mm |
+| Board | Centre, off | Centre, 0.5 | Centre, 1.0 | Centre, human | Pad, off | Pad, 0.55 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| WiFi digital | 5.3 mm | 4.0 mm | 2.9 mm | 1.8 mm | 11.02 mm | 1.00 mm |
+| WiFi analog | 5.5 mm | 3.0 mm | 2.4 mm | 1.9 mm | 7.85 mm | 2.36 mm |
+| High-voltage detector | 21.0 mm | 9.3 mm | 7.9 mm | 3.2 mm | 26.94 mm | 17.30 mm |
+
+Pad columns are the medians of each placement's average capacitor-to-supply-pin distance over 12 paired seeds. These runs used component roles and a zero courtyard gap.
 
 Closer placement did not consistently improve routing. In one paired run, grouping at 0.5 improved analog from 705 to 632 but worsened digital from 1428 to 1953.
 

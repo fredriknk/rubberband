@@ -1,5 +1,6 @@
 import { COURTYARD_AIR, boxCorners, inside, segmentsCross } from './geometry.ts';
 import type { Board, Part, Pose, Pt } from './types.ts';
+import { isMountingHole, roleOverrides } from './roles.ts';
 
 const EPS = 1e-7;
 export const bounds = (points: Pt[]) => ({
@@ -20,9 +21,9 @@ export const signedArea = (ring: Pt[]): number => {
 export const boardArea = (board: Board): number =>
   Math.abs(signedArea(board.outline)) - (board.holes ?? []).reduce((a, h) => a + Math.abs(signedArea(h)), 0);
 
-export const isPinned = (part: Part, prefixes: string[] = []): boolean =>
+export const isPinned = (part: Part, prefixes: string[] = [], role?: string, moveMountingHoles = false): boolean =>
   part.locked || prefixes.some(prefix => prefix && part.ref.startsWith(prefix)) ||
-  (!!part.through?.length && (/^H\d/i.test(part.ref) || /mounting[ _-]*hole/i.test(part.value)));
+  (!moveMountingHoles && (role === undefined ? isMountingHole(part) : role === 'mounting-hole'));
 
 // Match export.py's coordinate precision at the split.
 const far = (value: number, centre: number) => value > centre + 0.00005;
@@ -80,7 +81,7 @@ function collide(a: Pt[], b: Pt[], offset: Pt): boolean {
 }
 
 /** Squeeze one board, keeping all fixed features rigid and using the same split for every start. */
-export function shrinkBoard(board: Board, dx: number, dy: number, prefixes: string[] = []): Board | null {
+export function shrinkBoard(board: Board, dx: number, dy: number, prefixes: string[] = [], moveMountingHoles = false): Board | null {
   if (![dx, dy].every(n => Number.isFinite(n) && n >= 0) || board.outline.length < 3) return null;
   if (!dx && !dy) return board;
   const centre = centreOf(board.outline);
@@ -91,8 +92,9 @@ export function shrinkBoard(board: Board, dx: number, dy: number, prefixes: stri
     polygons: [h], offset: rigidOffset(h, centre, dx, dy),
   }));
   const holes = features.map(f => f.polygons[0].map(p => add(p, f.offset)));
+  const roles = roleOverrides(board);
   const fixed = board.parts.map((part, i) => {
-    if (!isPinned(part, prefixes)) return;
+    if (!isPinned(part, prefixes, roles[i], moveMountingHoles)) return;
     const pose = board.starts.human[i], body = boxCorners(pose, part.body);
     const through = (part.through ?? []).map(box => boxCorners(pose, box));
     const pads = part.pads.map(p => boxCorners(pose, {

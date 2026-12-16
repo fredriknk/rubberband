@@ -64,6 +64,6 @@ export function loadBoard(json: Board | string, constraintsFile?: string, pinPre
     ? { ...board, parts: board.parts.map((p, i) => ({ ...p, locked: pins[i] })) } : board;
   const { compiled, problems } = compileConstraints(forValidation, constraints);
   if (problems.length) throw new Error(formatProblems(problems));
-  const pinned = pins.map((pin, i) => pin || !!compiled.parts[i].fixed);
+  const pinned = pins.map((pin, i) => pin || !!compiled.parts[i].fixed || compiled.detected[i]?.role === 'mounting-hole');
   return { board, pinned, compiled };
 }

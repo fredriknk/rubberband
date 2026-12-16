@@ -9,7 +9,8 @@ import json
 from math import cos, radians, sin
 import sys
 import pcbnew
-from areas import area_name, area_side, area_warnings, bans_parts, bounds, classify_areas, corners, overlaps, polygon, restricts_parts
+from areas import ANTENNA_MARGIN, area_name, area_side, area_warnings, bans_parts, bounds, classify_areas, corners, overlaps, polygon, restricts_parts
+from antenna import footprint_name, keepout_box
 from connectors import detect
 from check import POLYGON_ERROR, pad_polygon
 from constraints import find, load, validate_matches
@@ -230,9 +231,11 @@ def main(name, out, src, *extra, schematic=None, constraint_path=None):
     default_owned = classify_areas(b)[0] if (constraints or {}).get("keepoutOwners") else owned
     owner_by_id = {z.m_Uuid.AsString(): f for f, z in owned}
     inferred = {z.m_Uuid.AsString(): f.m_Uuid.AsString() for f, z in default_owned}
-    parts, human, paths, antennas, areas = [], [], [], {}, []
+    parts, human, paths, antennas, areas, antenna_zones = [], [], [], {}, [], {}
+    for f, z in owned:
+        antenna_zones.setdefault(f.m_Uuid.AsString(), []).append(z)
     for z in b.Zones():
-        if not z.GetIsRuleArea():
+        if not z.GetIsRuleArea() or z.GetZoneName().startswith(ANTENNA_MARGIN):
             continue
         uuid = z.m_Uuid.AsString()
         entry = dict(id=uuid, name=z.GetZoneName())
@@ -248,12 +251,16 @@ def main(name, out, src, *extra, schematic=None, constraint_path=None):
         areas.append((z, entry))
     for f in b.GetFootprints():
         ps = pose(f)
+        key = f.m_Uuid.AsString()
+        source = pcbnew.FOOTPRINT(f) if f.Zones() or key in antenna_zones else None
         pads, body, through, connector = local(f, clearance, layers)
         if body is None:
             continue  # logo or text-only footprint
         human.append(ps)
-        part = {"id": f.m_Uuid.AsString(), "ref": f.GetReference(), "value": f.GetValue(),
+        part = {"id": key, "ref": f.GetReference(), "value": f.GetValue(), "footprint": footprint_name(f),
                 "side": "B" if f.IsFlipped() else "F", "locked": f.IsLocked(), "body": body, "pads": pads}
+        if source is not None and (box := keepout_box(source, pads, antenna_zones.get(key, []))):
+            part["antennaKeepout"] = box
         through += antennas.get(part["id"], [])
         if through:
             part["through"] = through

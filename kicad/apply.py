@@ -9,6 +9,7 @@ import sys
 import pcbnew
 
 from areas import move_area, owned_areas
+from antenna import add_rule_areas, reference_usage
 from constraints import find, load, validate_matches
 
 
@@ -56,6 +57,7 @@ def apply(board_path, pose_path, out_path, move_locked=False, clear_routing=Fals
     path = constraint_path or find(board_path)
     constraints = load(path) if path else {}
     validate_matches(constraints, board)
+    antenna_usage = reference_usage(board, constraints)
     areas = {}
     for owner, zone in owned_areas(board, constraints):
         areas.setdefault(owner.m_Uuid.AsString(), []).append(zone)
@@ -82,6 +84,7 @@ def apply(board_path, pose_path, out_path, move_locked=False, clear_routing=Fals
         elif routing or filled:
             print(f"Warning: placement changed; routing may be stale: {counts}",
                   file=sys.stderr)
+    add_rule_areas(board, constraints, antenna_usage)
     if not pcbnew.SaveBoard(str(out_path), board, True):
         raise ValueError(f"could not save {out_path}")
 

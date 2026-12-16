@@ -15,6 +15,7 @@ import shutil
 import pcbnew
 
 from areas import move_area, owned_areas
+from antenna import spatial_role
 from constraints import find, load
 from resize import contours
 
@@ -55,10 +56,6 @@ def screw_hole(board, number, size):
     return part, hole
 
 
-def is_hole(part):
-    return part["ref"][:1].upper() == "H" and part["ref"][1:2].isdigit() and bool(part.get("through"))
-
-
 def corner_holes(holes, old, new):
     """New centres: every hole takes the nearest free corner, all with the same distance to the edges."""
     x0, y0, x1, y1 = old
@@ -96,13 +93,14 @@ def rectangle(source, data, out, width, height, holes="keep", constraint_path=No
         board.Delete(item)
 
     parts, human = list(data["parts"]), list(data["starts"]["human"])
+    hole_parts = [p for p in parts if spatial_role(footprints[p["id"]], constraints or {}) == "mounting-hole"]
     centres = {}
     if holes == "keep":
-        own = [footprints[p["id"]] for p in parts if is_hole(p)]
+        own = [footprints[p["id"]] for p in hole_parts]
         if own:
             centres = corner_holes({f.m_Uuid.AsString(): (f.GetPosition().x, f.GetPosition().y) for f in own}, old, new)
     else:
-        for part in [p for p in parts if is_hole(p)]:
+        for part in hole_parts:
             i = parts.index(part)
             del parts[i], human[i]
             for zone in areas.get(part["id"], []):

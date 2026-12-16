@@ -24,6 +24,7 @@ export interface RawConstraints {
   symmetric?: { pairs: Pair[]; around: string }[];
   prefer?: Record<string, number[]>;
   roles?: Record<string, string>;
+  antennaMargin?: number;
   preserveZones?: boolean;
   groundNets?: string[];
 }
@@ -77,7 +78,7 @@ const schema = record({}, {
   lockedGroups: list(list(string, 2)), groups: list(record({ parts: refs }, { name: string, compact: bool })),
   align: list(list(string, 2)), near: list(relation), apart: list(relation),
   symmetric: list(record({ pairs: list(pair, 1), around: string })), prefer: mapping(angles),
-  roles: mapping(string), preserveZones: bool, groundNets: list(string),
+  roles: mapping(string), antennaMargin: distance, preserveZones: bool, groundNets: list(string),
 });
 
 export function validateConstraints(raw: unknown, problems: Problem[]): raw is RawConstraints {

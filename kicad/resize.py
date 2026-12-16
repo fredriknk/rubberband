@@ -3,7 +3,6 @@
 import argparse
 import math
 from pathlib import Path
-import re
 import shutil
 
 import pcbnew
@@ -163,11 +162,13 @@ def shape_path(shape, rings):
     raise ValueError("could not associate an Edge.Cuts graphic with its contour")
 
 
-def footprint_geometry(board, footprint, prefixes):
-    ref, value = footprint.GetReference(), footprint.GetValue()
-    mounting = re.match(r"^H\d", ref, re.I) or re.search(r"mounting[ _-]*hole", value, re.I)
+def footprint_geometry(board, footprint, prefixes, constraints=None, move_mounting_holes=False):
+    from antenna import spatial_role
+
+    ref = footprint.GetReference()
+    mounting = not move_mounting_holes and spatial_role(footprint, constraints or {}) == "mounting-hole"
     if not (footprint.IsLocked() or any(ref.startswith(p) for p in prefixes)
-            or (mounting and any(p.HasDrilledHole() for p in footprint.Pads()))):
+            or mounting):
         return None
     clearance = board.GetDesignSettings().m_CopperEdgeClearance / MM
     pads, body, through, _ = local(pcbnew.FOOTPRINT(footprint), clearance)
@@ -187,7 +188,7 @@ def footprint_geometry(board, footprint, prefixes):
     return polygons or [([(x, y)], False)]
 
 
-def resize(board, dx, dy, prefixes=(), constraints=None):
+def resize(board, dx, dy, prefixes=(), constraints=None, move_mounting_holes=False):
     if dx == dy == 0:
         return
     rings = contours(board)
@@ -210,7 +211,7 @@ def resize(board, dx, dy, prefixes=(), constraints=None):
     moves = {}
     for f in footprints:
         shapes.extend((f, shape) for shape in f.GraphicalItems() if shape.GetLayer() == EDGE)
-        geom = footprint_geometry(board, f, prefixes)
+        geom = footprint_geometry(board, f, prefixes, constraints, move_mounting_holes)
         if geom is not None:
             move = rigid([p for poly, _ in geom for p in poly])
             moves[f.m_Uuid.AsString()] = move
@@ -257,7 +258,7 @@ def resize(board, dx, dy, prefixes=(), constraints=None):
     contours(board)  # KiCad must also recognize the transformed outline.
 
 
-def resize_file(source, out, dx, dy, prefixes=(), constraint_path=None):
+def resize_file(source, out, dx, dy, prefixes=(), constraint_path=None, move_mounting_holes=False):
     pairs = [(source.with_suffix(ext), out.with_suffix(ext)) for ext in (".kicad_pro", ".kicad_dru")]
     inputs = [source, *(a for a, _ in pairs)]
     for target in [out, *(b for _, b in pairs)]:
@@ -270,7 +271,7 @@ def resize_file(source, out, dx, dy, prefixes=(), constraint_path=None):
     if board is None:
         raise ValueError(f"could not load {source}")
     path = constraint_path or find(source)
-    resize(board, round(dx * MM), round(dy * MM), prefixes, load(path) if path else None)
+    resize(board, round(dx * MM), round(dy * MM), prefixes, load(path) if path else None, move_mounting_holes)
     if not pcbnew.SaveBoard(str(out), board, True):
         raise ValueError(f"could not save {out}")
     for a, b in pairs:
@@ -286,10 +287,11 @@ def main():
     parser.add_argument("--dy", required=True, type=float)
     parser.add_argument("--pin", action="append", default=[])
     parser.add_argument("--constraints", type=Path)
+    parser.add_argument("--move-mounting-holes", action="store_true")
     a = parser.parse_args()
     prefixes = [p.strip() for arg in a.pin for p in arg.split(",") if p.strip()]
     try:
-        resize_file(a.board, a.out, a.dx, a.dy, prefixes, a.constraints)
+        resize_file(a.board, a.out, a.dx, a.dy, prefixes, a.constraints, a.move_mounting_holes)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"error: {error}\n")
 

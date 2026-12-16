@@ -7,6 +7,11 @@ import { boxCorners, edgeBox, toWorld } from './geometry.ts';
 import { connectorRails, edgeRuns } from './rails.ts';
 import type { Rail } from './rails.ts';
 import type { Board, Box, Part, Pose, Pt } from './types.ts';
+import { antennaMargins, bodyEnters } from './antenna.ts';
+import type { Antenna } from './antenna.ts';
+import { partRoles } from './roles.ts';
+import type { PartRole } from './roles.ts';
+import { roleWishes } from './role-wishes.ts';
 
 export { wishes } from './wishes.ts';
 export { composeGroups } from './locked-groups.ts';
@@ -19,12 +24,14 @@ export interface PartRules {
   rails?: Rail[]; searchAngles?: number[];
 }
 export interface WishRule {
-  rule: 'groups' | 'align' | 'near' | 'apart' | 'symmetric' | 'prefer';
+  rule: 'groups' | 'align' | 'near' | 'apart' | 'symmetric' | 'prefer' | 'antenna';
   parts: number[];
   name?: string;
   compact?: boolean;
   distance?: number;
   angles?: number[];
+  strength?: 'strong' | 'moderate' | 'weak';
+  box?: Box;
 }
 export interface CompiledConstraints {
   parts: PartRules[];
@@ -34,6 +41,8 @@ export interface CompiledConstraints {
   copper: CopperPair[];
   soft: WishRule[];
   roles: Record<number, string>;
+  detected: PartRole[];
+  antennas: Antenna[];
   active: boolean;
 }
 export interface BrokenRule { rule: string; parts: string[]; detail: string }
@@ -89,7 +98,8 @@ const edgeOfRail = (r: Rail) => EDGES.find(s => angleError(facing(r.outward), fa
 
 export function compileConstraints(board: Board, raw: unknown = board.constraints): { compiled: CompiledConstraints; problems: Problem[] } {
   const problems: Problem[] = [], frame = bounds(board.outline), parts: PartRules[] = board.parts.map(() => ({}));
-  const compiled: CompiledConstraints = { parts, frame, lockedGroups: [], opposites: [], copper: [], soft: [], roles: {}, active: false };
+  const compiled: CompiledConstraints = { parts, frame, lockedGroups: [], opposites: [], copper: [], soft: [], roles: {},
+    detected: [], antennas: [], active: false };
   if (raw !== undefined && !validateConstraints(raw, problems)) return { compiled, problems };
   const data = (raw ?? {}) as RawConstraints;
   const names = [...new Set([...board.nets ?? [], ...board.parts.flatMap(p => p.pads.map(q => q.net)).filter(Boolean)])];
@@ -144,6 +154,14 @@ export function compileConstraints(board: Board, raw: unknown = board.constraint
     for (const [a, b] of pairs) for (const p of pair('symmetric', a, b)) soft.push({ rule: 'symmetric', parts: [...p, i] });
   for (const [p, angles] of Object.entries(data.prefer ?? {})) for (const i of refs('prefer', p)) soft.push({ rule: 'prefer', parts: [i], angles });
   for (const [p, role] of Object.entries(data.roles ?? {})) for (const i of refs('roles', p)) compiled.roles[i] = role;
+  compiled.detected = partRoles({ ...board, constraints: data }, compiled.roles);
+  compiled.antennas = antennaMargins(board, compiled.detected, data.antennaMargin ?? 5);
+  soft.push(...roleWishes(board, compiled.detected));
+  for (const a of compiled.antennas) for (const { box, hard } of a.strips) if (!hard) {
+    board.parts.forEach((_, i) => {
+      if (i !== a.part) soft.push({ rule: 'antenna', parts: [a.part, i], box });
+    });
+  }
 
   const anchored = board.parts.map((p, i) => p.locked || !!parts[i].fixed);
   for (const group of compiled.lockedGroups) if (group.some(i => anchored[i])) for (const i of group) anchored[i] = true;
@@ -158,13 +176,18 @@ export function compileConstraints(board: Board, raw: unknown = board.constraint
       if (!anchored[i] && !rule.rails.length) problem(candidates.length ? 'orientation' : rule.edges ? 'edges' : 'oppositeEdges', [i],
         candidates.length ? 'No allowed rotation faces an allowed edge.' : 'There is no placement rail on an allowed edge.');
     }
+    const antenna = compiled.antennas.find(a => a.part === i);
+    if (antenna && !anchored[i]) {
+      const candidates = antenna.rails.filter(r => rotationAllowed(rule, r.rot) && (!hasEdge || sides.includes(edgeOfRail(r)!)));
+      if (candidates.length) rule.rails = candidates;
+    }
     if (rule.regions) {
       const available = anchored[i] ? [board.starts.human[i].rot] : rule.rails?.map(r => r.rot) ?? rotations;
       const fitting = regionAngles(part, rule.regions, available);
       if (!fitting.length) problem('regions', [i], 'The body cannot fit inside its region at an allowed rotation.');
       else if (!available && !regionAngles(part, rule.regions, ordinaryAngles).length) rule.searchAngles = fitting;
     }
-    if (anchored[i]) return onEdges(part, board.starts.human[i], frame);
+    if (anchored[i]) return hasEdge ? onEdges(part, board.starts.human[i], frame) : [];
     return rule.rails?.length ? [...new Set(rule.rails.map(edgeOfRail).filter(s => s !== undefined))] : [];
   });
   for (const [a, b] of compiled.opposites) if (a === b || !possible[a].some(s => possible[b].includes(OPPOSITE[s])))
@@ -199,7 +222,8 @@ export function compileConstraints(board: Board, raw: unknown = board.constraint
     const group = compiled.lockedGroups.find(g => g.some(i => f.parts.includes(board.parts[i].ref)) && g.some(i => anchored[i]));
     if (group) problem('lockedGroups', group, 'The group cannot keep its original arrangement with its fixed members.');
   }
-  compiled.active = parts.some(p => Object.keys(p).length) || !!(compiled.copper.length || soft.length || compiled.lockedGroups.length);
+  compiled.active = parts.some(p => Object.keys(p).length) ||
+    !!(compiled.copper.length || soft.some(w => !w.strength) || compiled.lockedGroups.length || compiled.antennas.length);
   return { compiled, problems };
 }
 
@@ -292,6 +316,12 @@ export function checkConstraints(board: Board, compiled: CompiledConstraints, po
     const gap = copperViolation(p, poses[p.a], poses[p.b]);
     if (gap !== undefined) fail(p.rule, [p.a, p.b], p.pads.map(d => d.num + ' (' + d.net + ')').join(' to ') +
       ' has ' + gap.toFixed(3) + ' mm of clearance, needs ' + p.distance.toFixed(3) + ' mm.');
+  }
+  for (const a of compiled.antennas) if (!include || include[a.part]) {
+    board.parts.forEach((p, i) => {
+      if (i !== a.part && (!include || include[i]) && a.strips.some(s => s.hard && bodyEnters(s.box, poses[a.part], p, poses[i])))
+        fail('antenna', [a.part, i], 'Body enters the antenna margin.');
+    });
   }
   return failures;
 }

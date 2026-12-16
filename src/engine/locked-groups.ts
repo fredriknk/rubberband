@@ -64,7 +64,8 @@ export function composeGroups(board: Board, compiled: CompiledConstraints): Grou
   });
 
   const schematic = board.schematic && {
-    owners: board.schematic.owners.flatMap(h => map[h.part] === map[h.owner] ? [] : [{
+    owners: board.schematic.owners.flatMap(h => map[h.part] === map[h.owner] ||
+      compiled.detected[h.part]?.role === 'none' || compiled.detected[h.owner]?.role === 'none' ? [] : [{
       ...h, part: map[h.part], pin: h.pin + padOffsets[h.part], owner: map[h.owner],
       ownerPin: h.ownerPin === undefined ? undefined : h.ownerPin + padOffsets[h.owner],
     }]),
