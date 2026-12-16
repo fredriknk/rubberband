@@ -10,8 +10,10 @@ import { Sim } from '../src/engine/sim.ts';
 import { scramble } from './scramble.ts';
 import { CORES, Pool, routeLimit, runKicad, simSettings } from './pool.ts';
 import { findRoughRouter, rank, shortlist } from './rough.ts';
+import { compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
+import type { RouteFaults } from './ranking.ts';
 
-interface Route { score: number; unrouted: number; violations: number; vias: number; track_mm: number; seconds: number }
+interface Route extends RouteFaults { score: number; unrouted: number; violations: number; vias: number; track_mm: number; seconds: number }
 interface Layout { overall: { width: number; height: number }; route: Route; placed: string; path: string; poses: Pose[]; area: number }
 interface Candidate { poses: Pose[]; gap: number; seed: number; cost: number }
 interface Attempt extends Reduction {
@@ -163,14 +165,14 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
     else if (screened.length >= SAMPLE && screened.every(hopeless)) settled!(null);
   })).then(() => settled!(null));
   let accepted = await decided;
-  screened.sort((a, b) => a.route.score - b.route.score);
+  screened.sort((a, b) => compareRoutes(a.route, b.route));
   if (!accepted && !screened.every(hopeless)) {
     await quick;
     // Close: the full router may find the last few.
     const finals = await Promise.all(screened.filter(s => !hopeless(s)).slice(0, keep).map(s => finish(s).catch(error => { failed.push(String(error)); return s; })));
     screened.push(...finals);
-    screened.sort((a, b) => a.route.score - b.route.score);
-    accepted = finals.filter(s => meetsGoals(s.route)).sort((a, b) => a.route.score - b.route.score)[0] ?? null;
+    screened.sort((a, b) => compareRoutes(a.route, b.route));
+    accepted = finals.filter(s => meetsGoals(s.route)).sort((a, b) => compareRoutes(a.route, b.route))[0] ?? null;
   }
   const closest = accepted ?? screened[0];
   report({ ...attempt, pass: !!accepted, best: closest?.route, problem: failed.join('\n') });
@@ -204,7 +206,7 @@ const best = await searchSizes({ width, height, minWidth, minHeight, axis, step,
 if (best && best.result.path.endsWith('-fast.kicad_pcb')) {
   // The search only asked whether it can be routed; tidy up the winner.
   const full = await finish(best.result).catch(() => null);
-  if (full && meetsGoals(full.route) && full.route.score < best.result.route.score) best.result = full;
+  if (full && meetsGoals(full.route) && compareRoutes(full.route, best.result.route) < 0) best.result = full;
 }
 const seconds = (performance.now() - startTime) / 1000;
 console.log('\nSize (mm)           Area      Result       Score  Open  Viol  Vias  Track');
@@ -217,7 +219,8 @@ for (const a of attempts) {
 writeFileSync(join(out, 'shrink.json'), JSON.stringify({
   original: { width, height, area: originalArea }, goals, seconds, attempts,
   best: best && { ...best.reduction, width: width - best.reduction.dx, height: height - best.reduction.dy,
-    overall: best.result.overall, area: best.result.area, areaSavedPercent: 100 * (1 - best.result.area / originalArea), route: best.result.route },
+    complete: isFaultFree(best.result.route), overall: best.result.overall, area: best.result.area,
+    areaSavedPercent: 100 * (1 - best.result.area / originalArea), route: best.result.route },
 }, null, 2) + '\n');
 if (best) {
   const routed = parse(best.result.path);
@@ -225,7 +228,8 @@ if (best) {
     const src = join(routed.dir, routed.name + ext);
     if (ext !== '.kicad_dru' || existsSync(src)) copyFileSync(src, join(out, 'best' + ext));
   }
-  console.log(`\nBest ${(width - best.reduction.dx).toFixed(2)} × ${(height - best.reduction.dy).toFixed(2)} mm, ${(100 * (1 - best.result.area / originalArea)).toFixed(1)}% area saved, ${seconds.toFixed(1)} s`);
+  const label = isFaultFree(best.result.route) ? 'Best' : `Best incomplete (${describeFaults(best.result.route)})`;
+  console.log(`\n${label} ${(width - best.reduction.dx).toFixed(2)} × ${(height - best.reduction.dy).toFixed(2)} mm, ${(100 * (1 - best.result.area / originalArea)).toFixed(1)}% area saved, ${seconds.toFixed(1)} s`);
   const before = overallSize(original, original.starts.human), after = best.result.overall;
   console.log(`With overhanging parts ${after.width.toFixed(2)} × ${after.height.toFixed(2)} mm, was ${before.width.toFixed(2)} × ${before.height.toFixed(2)} mm`);
 } else {

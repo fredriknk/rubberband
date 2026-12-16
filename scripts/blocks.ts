@@ -11,8 +11,11 @@ import type { Board, Pose } from '../src/engine/types.ts';
 import { CORES, Pool, routeLimit, runKicad, simSettings } from './pool.ts';
 import { findRoughRouter, rank } from './rough.ts';
 import { scramble } from './scramble.ts';
+import { compareRoutes } from './ranking.ts';
+import type { RouteFaults } from './ranking.ts';
 
-interface Route { failed?: boolean; score: number; unrouted: number; violations: number; vias: number; track_mm: number }
+type Route = RouteFaults & ({ failed?: false; score: number; unrouted: number; violations: number; vias: number; track_mm: number }
+  | { failed: true; score?: number; unrouted?: number; violations?: number; vias?: number; track_mm?: number });
 interface Layout { name: string; poses: Pose[]; block: Block; grid: Grid; cost: number; rough?: number; fast?: Route; full?: Route }
 
 const { values: v, positionals } = parseArgs({ allowPositionals: true, options: {
@@ -114,10 +117,10 @@ async function route(layout: Layout, mode: 'fast' | 'full'): Promise<Route> {
   return line ? JSON.parse(line) : { failed: true, score: Infinity, unrouted: 0, violations: 0, vias: 0, track_mm: 0 };
 }
 const show = (l: Layout, r: Route) => console.log(`${l.name.padEnd(9)} block ${l.block.w.toFixed(1)}x${l.block.h.toFixed(1)}  grid ${l.grid.cols}x${l.grid.rows} pitch ${l.grid.dx.toFixed(1)}x${l.grid.dy.toFixed(1)}  ` +
-  (r.failed ? 'routing failed' : `score ${r.score.toFixed(0)}  open ${r.unrouted}  violations ${r.violations}  vias ${r.vias}  track ${r.track_mm.toFixed(0)} mm`));
+  (r.failed ? 'routing failed' : `score ${r.score.toFixed(0)}  hard ${r.hard ?? 0}  open ${r.unrouted}  violations ${r.violations}  vias ${r.vias}  track ${r.track_mm.toFixed(0)} mm`));
 const picked = layouts.slice(0, most);
 await Promise.all(picked.map(l => pool.run(async () => { l.fast = await route(l, 'fast'); show(l, l.fast); })));
-const best = picked.filter(l => !l.fast!.failed).sort((a, b) => a.fast!.score - b.fast!.score).slice(0, keep);
+const best = picked.filter(l => !l.fast!.failed).sort((a, b) => compareRoutes(a.fast!, b.fast!)).slice(0, keep);
 console.log('full routes');
 await Promise.all(best.map(l => pool.run(async () => { l.full = await route(l, 'full'); show(l, l.full); }, 2)));
 writeFileSync(join(out, 'results.json'), JSON.stringify(picked, null, 2));

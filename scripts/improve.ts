@@ -3,14 +3,16 @@ import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { RUN_TICKS, Sim } from '../src/engine/sim.ts';
-import { criticalWeights, routedRank, withCriticalScore } from './critical.ts';
+import { criticalWeights, withCriticalScore } from './critical.ts';
 import type { CriticalRoute } from './critical.ts';
+import { compareRoutes, isFaultFree } from './ranking.ts';
+import type { RouteFaults } from './ranking.ts';
 import { CORES, routeLimit, runKicad, simSettings } from './pool.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose, Pt } from '../src/engine/types.ts';
 
 interface HotSpot extends Pt { kind: string; refs: string[] }
-export interface RouteScore extends CriticalRoute {
+export interface RouteScore extends CriticalRoute, RouteFaults {
   failed?: false;
   score: number;
   unrouted: number;
@@ -20,7 +22,7 @@ export interface RouteScore extends CriticalRoute {
   hot: HotSpot[];
   via_positions: Pt[];
 }
-type Routing = RouteScore | { failed: true; error: string; exit?: string | number; log?: string };
+type Routing = RouteScore | (RouteFaults & { failed: true; error: string; exit?: string | number; log?: string });
 export interface Candidate {
   id: string;
   poses: Pose[];
@@ -91,16 +93,16 @@ export async function improve(
       if (!expired()) trial.fast = await judge(trial.candidate, 'fast');
     });
     const shortlist = trials.flatMap(trial => trial.fast && !trial.fast.failed ? [{ trial, fast: trial.fast }] : [])
-      .sort((a, b) => routedRank(a.fast) - routedRank(b.fast))
+      .sort((a, b) => compareRoutes(a.fast, b.fast))
       .slice(0, Math.max(2, options.beam)).map(({ trial }) => trial);
     await parallel(shortlist, options.jobs, async trial => {
       if (!expired()) trial.full = await judge(trial.candidate, 'full');
     });
     const entrants = shortlist.flatMap(({ candidate, full }) => full && !full.failed ? [{ candidate, full }] : []);
-    const previous = routedRank(beam[0].full);
-    beam = [...beam, ...entrants].sort((a, b) => routedRank(a.full) - routedRank(b.full)).slice(0, options.beam);
+    const previous = beam[0].full;
+    beam = [...beam, ...entrants].sort((a, b) => compareRoutes(a.full, b.full)).slice(0, options.beam);
     record(number, shake, trials);
-    if (routedRank(beam[0].full) < previous) stalled = 0;
+    if (compareRoutes(beam[0].full, previous) < 0) stalled = 0;
     else if (shake) break;
     else stalled++;
     shake = stalled >= 2;
@@ -112,7 +114,7 @@ const distance = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
 
 function placementProposer(board: Board, pinned: boolean[], params: Partial<SimParams>): Propose {
   return ({ candidate: parent, full }, seed, child, shake) => {
-    const faulted = full.unrouted + full.violations > 0;
+    const faulted = !isFaultFree(full);
     const points = faulted ? full.hot : full.via_positions;
     const local = [...new Map(points.map(p => [`${p.x},${p.y}`, p])).values()];
     // Every shaken child loosens the parts around another crowded spot.
@@ -255,8 +257,8 @@ async function main() {
     history.push(round);
     writeFileSync(file('history', '.json'), JSON.stringify(history, null, 2));
     const label = round.number === 0 ? 'start' : `round ${round.number}${round.shake ? ' (shake)' : ''}`;
-    const critical = weights ? `  critical ${full.critical!.toFixed(1)} mm  ranked ${routedRank(full).toFixed(1)}` : '';
-    console.log(`${label}  score ${full.score.toFixed(1)}${critical}  unrouted ${full.unrouted}  violations ${full.violations}  vias ${full.vias}  track ${full.track_mm.toFixed(1)} mm`);
+    const critical = weights ? `  critical ${full.critical!.toFixed(1)} mm  ranked ${full.critical_score!.toFixed(1)}` : '';
+    console.log(`${label}  ${isFaultFree(full) ? 'best' : 'best incomplete'} ${candidate.id}  score ${full.score.toFixed(1)}${critical}  hard ${full.hard ?? 0}  unrouted ${full.unrouted}  violations ${full.violations}  vias ${full.vias}  track ${full.track_mm.toFixed(1)} mm`);
   });
   if (weights) writeFileSync(file('results', '.json'), JSON.stringify(results, null, 2));
 }

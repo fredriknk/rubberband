@@ -59,3 +59,26 @@ test('uses the critical score to screen and keep an improvement over the startin
   assert.deepEqual(fullyRouted, ['start', 'child-2', 'child-3']);
   assert.equal(best.candidate.id, 'child-2');
 });
+
+test('keeps a clean layout over lower-scoring faulty layouts during screening and full routing', async () => {
+  const fullyRouted: string[] = [];
+  const { best } = await improve(candidate('start', 0), { ...options, rounds: 1 },
+    (_, seed) => candidate(`child-${seed}`, seed),
+    async (entry, mode) => {
+      if (mode === 'full') fullyRouted.push(entry.id);
+      if (entry.id === 'start') return result(100);
+      if (entry.id === 'child-1') return { ...result(10), violations: 1 };
+      if (entry.id === 'child-2') return result(120);
+      return mode === 'fast' ? result(30) : { ...result(40), unrouted: 1 };
+    });
+  assert.deepEqual(fullyRouted, ['start', 'child-3', 'child-2']);
+  assert.equal(best.candidate.id, 'start');
+});
+
+test('clearing a fault resets the stall count even when the score increases', async () => {
+  const { best, history } = await improve(candidate('start', 0), { ...options, rounds: 3, children: 1, beam: 1 },
+    (_, seed) => candidate(`child-${seed}`, seed),
+    async entry => entry.id === 'child-2' ? result(100) : { ...result(50), unrouted: 1 });
+  assert.equal(best.candidate.id, 'child-2');
+  assert.deepEqual(history.map(round => round.shake), [false, false, false, false]);
+});
