@@ -1,13 +1,12 @@
 // node scripts/shrink.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]
-import { execFile } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, parse, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs, promisify } from 'node:util';
+import { parseArgs } from 'node:util';
 import { boardArea, bounds, centreOf, isPinned, obviouslyTooSmall, overallSize, searchSizes, shrinkBoard, squeezePoint } from '../src/engine/shrink.ts';
 import type { Accepted, Judgement, Reduction } from '../src/engine/shrink.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
-import { CORES, Pool } from './pool.ts';
+import { CORES, Pool, routeLimit, runKicad } from './pool.ts';
 
 interface Route { score: number; unrouted: number; violations: number; vias: number; track_mm: number; seconds: number }
 interface Layout { overall: { width: number; height: number }; route: Route; path: string; poses: Pose[]; area: number }
@@ -30,14 +29,10 @@ const freerouting = process.env.FREEROUTING;
 if (!freerouting) throw new Error('set FREEROUTING to the freerouting-cli executable');
 const python = process.env.KICAD_PYTHON ?? 'C:/Program Files/KiCad/10.0/bin/python.exe';
 const kicad = (name: string) => fileURLToPath(new URL(`../kicad/${name}.py`, import.meta.url));
-const exec = promisify(execFile);
-const run = async (script: string, args: string[], cores = 1) => {
-  try {
-    return (await pool.run(() => exec(python, [kicad(script), ...args], { maxBuffer: 1 << 24 }), cores)).stdout;
-  } catch (error) {
-    const process = error as Error & { stdout?: string; stderr?: string };
-    throw new Error([process.stdout, process.stderr || process.message].filter(Boolean).join('\n').trim());
-  }
+const run = async (script: string, args: string[], cores = 1, seconds?: number) => {
+  const result = await pool.run(() => runKicad(python, [kicad(script), ...args], seconds), cores);
+  if (!result.ok) throw new Error([result.stdout, result.stderr].filter(Boolean).join('\n').trim());
+  return result.stdout;
 };
 
 function numeric(value: string, option: string, minimum: number): number {
@@ -138,9 +133,9 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
   const route = async (placed: string, path: string, fast: boolean): Promise<Route | null> => {
     try {
       // Only the optimizer at the end of a full route uses several threads, so reserve fewer cores than that.
-      const threads = fast ? 1 : Math.min(4, jobs);
+      const threads = fast ? 1 : Math.min(4, jobs), limit = fast ? 300 : 600;
       const output = await run('route', [placed, path, '--tool', freerouting!, '--reference', pcb, '--threads', String(threads), '--json',
-        ...(fast ? ['--fast', '--timeout', '300'] : goals.unrouted === 0 ? ['--give-up', '6'] : [])], fast ? 1 : 2);
+        '--timeout', String(limit), ...(fast ? ['--fast'] : goals.unrouted === 0 ? ['--give-up', '6'] : [])], fast ? 1 : 2, routeLimit(limit));
       const line = output.split(/\r?\n/).reverse().find(l => l.startsWith('{'));
       if (!line) throw new Error('router returned no score');
       const route: Route = JSON.parse(line);

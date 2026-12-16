@@ -4,7 +4,6 @@
 //      [--screen]   quickly route every legal layout and keep the best, instead of the shortest bands
 //      [--pin USB,J] [--jobs CORES] [--compare name=OTHER.kicad_pcb ...]
 // Needs FREEROUTING=path to freerouting-cli, and KICAD_PYTHON if KiCad is not in the default place.
-import { execFile } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, parse, resolve } from 'node:path';
@@ -12,7 +11,7 @@ import { parseArgs } from 'node:util';
 import { Sim } from '../src/engine/sim.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import { score } from '../src/engine/geometry.ts';
-import { CORES, Pool } from './pool.ts';
+import { CORES, Pool, routeLimit, runKicad } from './pool.ts';
 import type { Placement } from './pool.ts';
 import { scramble } from './scramble.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
@@ -34,14 +33,11 @@ const freerouting = process.env.FREEROUTING;
 if (!freerouting) throw new Error('set FREEROUTING to the freerouting-cli executable');
 const python = process.env.KICAD_PYTHON ?? 'C:/Program Files/KiCad/10.0/bin/python.exe';
 const kicad = (f: string) => fileURLToPath(new URL(`../kicad/${f}`, import.meta.url));
-const run = (args: string[]) => new Promise<{ ok: boolean; stdout: string; stderr: string }>(done =>
-  execFile(python, args, { maxBuffer: 1 << 26 }, (error, stdout, stderr) =>
-    done({ ok: !error, stdout, stderr: stderr || error?.message || '' })));
 // Only the optimizer at the end of a full route uses several threads, so reserve fewer cores than that.
 const route = async (j: Job, fast: boolean): Promise<Routed> => {
-  const threads = fast ? 1 : Math.min(4, workers);
-  const r = await pool.run(() => run([kicad('route.py'), j.board, resolve(out, `${j.name}-${fast ? 'fast' : 'routed'}.kicad_pcb`), '--tool', freerouting,
-    '--reference', pcb, '--json', '--threads', String(threads), ...(fast ? ['--fast', '--timeout', '300'] : [])]), fast ? 1 : 2);
+  const threads = fast ? 1 : Math.min(4, workers), limit = fast ? 300 : 600;
+  const r = await pool.run(() => runKicad(python, [kicad('route.py'), j.board, resolve(out, `${j.name}-${fast ? 'fast' : 'routed'}.kicad_pcb`), '--tool', freerouting,
+    '--reference', pcb, '--json', '--threads', String(threads), '--timeout', String(limit), ...(fast ? ['--fast'] : [])], routeLimit(limit)), fast ? 1 : 2);
   const line = r.stdout.split('\n').reverse().find(l => l.startsWith('{'));
   const result: Routed | undefined = line ? JSON.parse(line) : undefined;
   return result && (r.ok || result.failed) ? result
@@ -83,7 +79,7 @@ const entries = await Promise.all(variants.map(async ([variant, settings]) => {
   const placed = async (seed: number, f: Placement): Promise<Job> => {
     const name = `${variant}-seed${seed}`, poses = join(out, `${name}.json`), file = resolve(out, `${name}-placed.kicad_pcb`);
     writeFileSync(poses, JSON.stringify({ poses: Object.fromEntries(board.parts.map((p, i) => [p.id, f.poses[i]] as const).filter((_, i) => !pin[i])) }));
-    const r = await pool.run(() => run([kicad('apply.py'), pcb, poses, file, '--clear-routing']));
+    const r = await pool.run(() => runKicad(python, [kicad('apply.py'), pcb, poses, file, '--clear-routing']));
     if (!r.ok) throw new Error(`apply failed for ${name}:\n${r.stdout}\n${r.stderr}`);
     return { name, board: file, bands: f.length, crossings: f.crossings, variant };
   };
