@@ -300,7 +300,8 @@ def freerouting(a, src, dst, work):
     cmd = [a.tool, "-de", design, "-do", ses, f"--router.autorouter.max_passes={a.passes}",
            f"--router.max_threads={a.threads}"]
     if getattr(a, "fast", False):
-        cmd.append("--router.optimizer.enabled=false")
+        # Bringing every pin out to a via first takes half the time on dense boards and scores no better on average.
+        cmd += ["--router.optimizer.enabled=false", "--router.fanout.enabled=false"]
     patience = getattr(a, "give_up", None)
     code = (run_until_stuck(cmd, a.timeout, work / "router.log", work, patience) if patience
             else run(cmd, a.timeout, work / "router.log", cwd=work))
@@ -393,7 +394,7 @@ def main():
     p.add_argument("--python", default="python", help="Python with KiCadRoutingTools' requirements")
     p.add_argument("--reference", type=Path, help="original layout; faults it already has are excused")
     p.add_argument("--rules", type=Path); p.add_argument("--passes", type=int)
-    p.add_argument("--fast", action="store_true", help="screen with at most six passes and no optimizer")
+    p.add_argument("--fast", action="store_true", help="screen with at most six passes, no fanout and no optimizer")
     p.add_argument("--give-up", type=int, metavar="N",
                    help="fail once N passes in a row bring no fewer missing connections")
     p.add_argument("--threads", type=int, default=4); p.add_argument("--timeout", type=int, default=600)
