@@ -166,6 +166,33 @@ On the analog board, eight random placements produced one finalist picked by pla
 
 The ordinary route won on this finalist. Thin routing followed by widening left six fewer connections open than starting wide. The human placement had one connection open after its ordinary route.
 
+## Local repair
+
+`improve.ts` was run from six generated layouts with the old random nudges and with the new targeted repair. Both got six minutes, two parallel jobs and the same router settings. The numbers are missing connections:
+
+| Start | Before | Old nudges | Targeted repair |
+| --- | ---: | ---: | ---: |
+| Relay board A | 16 | 16 | 16 |
+| Relay board B | 15 | 15 | **11** |
+| Analog board A | 3 | 1 | **0** |
+| Analog board B | 2 | **0** | 1 |
+| Digital board A | 7 | 2 | **0** |
+| Digital board B | 6 | 4 | 4 |
+| Total | 49 | 38 | **32** |
+
+Each entry is one run, and repeated runs of the same start have differed by three connections, so this is a modest gain. Turning a part to face its target cleared the fault in 14 of 19 measured tries. Clearing a corridor produced a routed candidate in only 6 of 56 tries, mostly because the moved parts had nowhere legal to go.
+
+## Preserving the original
+
+`--profile preserve` with 24 tries for each of two gaps, against the original placement through the same autorouter:
+
+| Board | Original | Preserve | Mean move | Largest move |
+| --- | --- | --- | ---: | ---: |
+| Small WiFi relay board | 776.8 | 772.3 | 0.25 mm | 3.4 mm |
+| Small WiFi analog board | 800.0, 1 connection missing | **529.5**, all connected | 0.12 mm | 2.0 mm |
+
+Eight near-identical layouts get a full route and the best one wins, so part of the gain is luck in the router.
+
 ## Copper pours following placement
 
 The same generated placement on each board was routed with `preserve` and `follow`. Both modes used eight passes, two threads, fanout off and the optimizer disabled. Every route had zero new DRC violations.
