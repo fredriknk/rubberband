@@ -44,6 +44,18 @@ The smallest board that still routed with no faults, compared with the original 
 | Private: small WiFi relay board | −5% |
 | Private: very full relay board | +10% |
 
+### Constrained shrink with pour rebuilding
+
+A relay multiplexer shrank from 124.00 × 60.00 mm to 121.00 × 58.55 mm, saving 4.79% of its outline area. The run used fixed aspect, a 3 mm step, and movement on the right and top edges. The left and bottom coordinates matched exactly in KiCad. The winning route measured 1446.1 mm of track and 27 vias. KiCad's constraint checker returned no findings. The route had zero open connections, counted copper violations or hard faults, and retained the original pour on both filled layers. The full KiCad report listed 23 silkscreen errors and 19 footprint-library warnings.
+
+| Outline (mm) | Independent seeds passed | Track and vias in successful repeats |
+| --- | --- | --- |
+| 124.00 × 60.00 | 1 of 3 | 1441.4 mm, 26 vias |
+| 121.00 × 58.55 | 1 of 3 | 1485.8 mm, 25 vias |
+| 118.00 × 57.10 | 0 of 3 | — |
+
+Connector placement blocked the next step down. The full run, including repeats, took 494.4 seconds.
+
 ## Ideas that were tested
 
 | Idea | Result | Status |
