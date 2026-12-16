@@ -89,7 +89,8 @@ def box(key, value, **options):
 
 
 def keepout(key, value):
-    box(key, value, name=string, side=one_of("F", "B", "both"), **{"except": array(string)})
+    box(key, value, name=string, side=one_of("F", "B", "both"),
+        points=array(record({"x": number, "y": number}), 3), **{"except": array(string)})
 
 
 REFS = array(string, 1)
@@ -131,7 +132,7 @@ def select(patterns, names):
 
 
 def nets(board):
-    return {str(name) for name in board.GetNetsByName().keys() if name}
+    return {str(name) for name in board.GetNetsByName().keys() if str(name)}
 
 
 def validate_matches(data, board, refs=None):
@@ -328,7 +329,7 @@ def isolation_errors(board, rules):
 def check(board, reference, constraints):
     """Check placement against a source board without moving either board's items."""
     from areas import area_name, bans_parts, bounds, classify_areas, corners, overlaps, polygon
-    from export import board_keepouts, local
+    from export import board_keepouts, copper_keepouts, local
 
     data = constraints or {}
     validate_matches(data, reference)
@@ -399,7 +400,7 @@ def check(board, reference, constraints):
             if z is None or not same_outline(expected, z.Outline()):
                 fail("keepoutOwners", refs, f"area {area_name(zone)!r} should " + ("follow its owner" if ref else "stay in place"))
 
-    board_areas = []
+    board_areas = copper_keepouts(reference)
     if any(bans_parts(z) for z in unowned):
         parts, poses = [], []
         for ref, f in original.items():
@@ -407,7 +408,7 @@ def check(board, reference, constraints):
             if body:
                 parts.append(dict(ref=ref, side="B" if f.IsFlipped() else "F", body=body))
                 poses.append(at)
-        board_areas = board_keepouts(unowned, parts, poses)
+        board_areas.extend(board_keepouts(unowned, parts, poses))
 
     edge = {}
     if data.get("edges") or data.get("oppositeEdges"):

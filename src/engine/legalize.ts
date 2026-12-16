@@ -7,6 +7,8 @@ interface Search {
   grid: number;
   margin(i: number): number;
   rails(i: number): Pose[] | undefined;
+  rotations?: (number[] | undefined)[];
+  region?(i: number, rot: number): Box | undefined;
   read(i: number): Pose;
   put(i: number, p: Pose): void;
   fits(i: number, placed?: boolean[]): boolean;
@@ -75,11 +77,13 @@ export function repack(s: Search, rounds: number) {
           for (const b of o.side === part.side ? [o.body] : o.through ?? []) obstacles.push(rect(p, b, s.margin(j)));
         }
         const first = Math.floor(rnd() * 4);
-        turns: for (let k = 0; k < 4 && budget > 0; k++) {
-          const rot = (first + k) % 4 * 90, origin = { x: 0, y: 0, rot };
+        const turns = s.rotations?.[i] ?? Array.from({ length: 4 }, (_, k) => (first + k) % 4 * 90);
+        turns: for (const rot of turns) {
+          if (budget <= 0) break;
+          const origin = { x: 0, y: 0, rot }, region = s.region?.(i, rot);
           const e = rect(origin, edge[i]), b = rect(origin, part.body, s.margin(i));
-          const xs = axis(frame.x0 - e.x0, frame.x1 - e.x1, b.x0, b.x1, obstacles.map(o => [o.x0, o.x1]), grid, right);
-          const ys = axis(frame.y0 - e.y0, frame.y1 - e.y1, b.y0, b.y1, obstacles.map(o => [o.y0, o.y1]), grid, bottom);
+          const xs = axis(Math.max(frame.x0 - e.x0, region?.x0 ?? -Infinity), Math.min(frame.x1 - e.x1, region?.x1 ?? Infinity), b.x0, b.x1, obstacles.map(o => [o.x0, o.x1]), grid, right);
+          const ys = axis(Math.max(frame.y0 - e.y0, region?.y0 ?? -Infinity), Math.min(frame.y1 - e.y1, region?.y1 ?? Infinity), b.y0, b.y1, obstacles.map(o => [o.y0, o.y1]), grid, bottom);
           for (const u of vertical ? xs : ys) for (const v of vertical ? ys : xs) {
             const x = vertical ? u : v, y = vertical ? v : u;
             if (obstacles.some(o => x + b.x1 > o.x0 + 0.001 && x + b.x0 < o.x1 - 0.001 &&
