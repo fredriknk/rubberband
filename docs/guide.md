@@ -1,6 +1,7 @@
 # Guide
 
 - [Setup](#setup)
+- [Placement editor](#placement-editor)
 - [Find the best layout](#find-the-best-layout)
 - [Polish a layout](#polish-a-layout)
 - [Make the board smaller](#make-the-board-smaller)
@@ -41,6 +42,15 @@ Everything starts with an export. The scripts take both the exported `board.json
 ```powershell
 & $py kicad/export.py "My board" board.json my.kicad_pcb
 ```
+
+## Placement editor
+
+Build with `npm ci` and `npm run build`, then open `dist/index.html`. Choose a bundled board, open a JSON export from `kicad/export.py`, or drop the export on the editor. **Project files** loads and saves [constraints](constraints.md) and downloads poses for `kicad/apply.py`. The editor works locally.
+
+- Click a footprint to select it, Shift-click to extend the selection, or drag a selection box. Use the arrow keys on the canvas to pick parts with the keyboard. Drag to move a part and watch the bands pull on nearby footprints. Press **R** or double-click to rotate and **P** to pin.
+- **Fix original** restores the KiCad position and rotation and saves a `fixed` rule. **Pin here** holds the current placement for the session. The poses download includes that placement. **Locked group** uses the original relative arrangement. **Restore original** resets a selection and its locked groups.
+- Assign edges or rotations, group or align a selection, and draw a keepout. Set its side and bounds in the inspector. Choose **Selection** or **Whole board** before optimizing. To move a locked group during selection optimization, select all its members.
+- Click a finding to locate the associated footprints. Toggle congestion or critical nets on the board. **Compare** shows the original and current layout by default. Save snapshots to compare later with their captured constraints. Press **Ctrl+Z** to undo and **Ctrl+Shift+Z** or **Ctrl+Y** to redo.
 
 ## Find the best layout
 
@@ -150,7 +160,7 @@ node scripts/shrink.ts board.json my.kicad_pcb smaller --goal unrouted=0,violati
 
 Parts beside a stationary edge keep their offset from that edge when pinned. With `--edges left,top`, for example, the right and bottom edges stay at their exact coordinates. The [constraints guide](constraints.md#resizing) describes how rule areas follow the new outline.
 
-The search prints the closest rejected size and what blocked it when the checks identify a rule, a part or a routing hot spot. `shrink.json` records the attempts and the winner's resized reference and constraints alongside the routed board in `best/`. The search can miss a smaller board. Repeat measurements start from an independent randomized layout per seed and use one placement per gap. The report includes the pass count and the range of track lengths, via counts and scores across successful runs.
+The search prints the closest rejected size and what blocked it when the checks identify a rule, a part or a routing hot spot. `shrink.json` records the attempts and the winner's resized reference and constraints alongside the routed board in `best/`. The search can miss a smaller board. Each repeat searches the size again with new random starts and the same effort, so it costs about as much as one size in the search. The report includes the pass count and the range of track lengths, via counts and scores across successful runs.
 
 To forget the original outline, swap it for a plain rectangle first. Start larger than you expect to end up, and try a few shapes:
 
