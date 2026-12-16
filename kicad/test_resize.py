@@ -10,6 +10,7 @@ import unittest
 
 import pcbnew
 
+from constraints import check, load
 from export import outline
 from resize import ARC, CIRCLE, EDGE, MM, POLYGON, RECT, contours, resize, resize_file, vector
 
@@ -27,6 +28,60 @@ def shape(board, kind, start, end):
 
 
 class ResizeTests(unittest.TestCase):
+    def test_fixed_reference_and_resized_constraints(self):
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder) / "source.kicad_pcb"
+            dst = Path(folder) / "resized.kicad_pcb"
+            board = pcbnew.BOARD()
+            shape(board, RECT, (0, 0), (20.000001, 20.000001))
+            for ref, x, y in (("R1", 5, 5), ("R10", 7, 5), ("H1", 5, 15)):
+                f = pcbnew.FOOTPRINT(board)
+                f.SetReference(ref)
+                f.SetPosition(vector((x * MM, y * MM)))
+                board.Add(f)
+                pad = pcbnew.PAD(f)
+                pad.SetSize(vector((MM, MM)))
+                pad.SetPosition(f.GetPosition())
+                f.Add(pad)
+            pcbnew.SaveBoard(str(src), board)
+            limits = src.with_suffix(".rubberband.json")
+            limits.write_text(json.dumps({
+                "fixed": ["R1"], "roles": {"H1": "none"},
+                "regions": {"R1": {"x0": 2, "y0": 2, "x1": 10, "y1": 10}},
+                "keepouts": [{"x0": 12, "y0": 12, "x1": 16, "y1": 16,
+                              "points": [{"x": 12, "y": 12}, {"x": 16, "y": 12}, {"x": 16, "y": 16}]}],
+            }), encoding="utf-8")
+            resize_file(src, dst, 4, 3, fixed_refs=("R1",), movable=("left", "top"))
+            resized = pcbnew.LoadBoard(str(dst))
+            self.assertEqual({f.GetReference(): tuple(f.GetPosition()) for f in resized.GetFootprints()},
+                             {"R1": (9 * MM, 8 * MM), "R10": (7 * MM, 5 * MM), "H1": (5 * MM, 15 * MM)})
+            outer = contours(resized)[0]
+            self.assertEqual((max(x for x, _ in outer), max(y for _, y in outer)), (20 * MM + 1, 20 * MM + 1))
+            data = load(dst.with_suffix(".rubberband.json"))
+            self.assertAlmostEqual(data["regions"]["R1"]["x0"], 5.6, places=6)
+            self.assertAlmostEqual(data["keepouts"][0]["points"][0]["y"], 13.2, places=6)
+            self.assertEqual(check(resized, pcbnew.LoadBoard(str(dst)), data), [])
+            self.assertIn("fixed", {e["rule"] for e in check(resized, pcbnew.LoadBoard(str(src)), data)})
+
+    def test_rule_area_holes_scale_with_the_outline(self):
+        board = pcbnew.BOARD()
+        shape(board, RECT, (0, 0), (20, 20))
+        area = pcbnew.ZONE(board)
+        area.SetIsRuleArea(True)
+        board.Add(area)
+        outline = area.Outline()
+        outline.NewOutline()
+        for x, y in [(4, 4), (16, 4), (16, 16), (4, 16)]:
+            outline.Append(x * MM, y * MM)
+        outline.NewHole(0)
+        for x, y in [(8, 8), (8, 12), (12, 12), (12, 8)]:
+            outline.Append(x * MM, y * MM, 0, 0)
+        data = resize(board, 5 * MM, 10 * MM, movable=("left", "bottom"))
+        self.assertEqual(outline.HoleCount(0), 1)
+        self.assertEqual({tuple(outline.CHole(0, 0).CPoint(i)) for i in range(4)},
+                         {(11 * MM, 4 * MM), (11 * MM, 6 * MM), (14 * MM, 4 * MM), (14 * MM, 6 * MM)})
+        self.assertEqual(data["keepoutOwners"], {area.m_Uuid.AsString(): None})
+
     def test_rectangle_circle_and_fixed_footprints(self):
         board = pcbnew.BOARD()
         shape(board, RECT, (0, 0), (20, 20))

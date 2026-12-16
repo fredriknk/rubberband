@@ -50,7 +50,8 @@ function reassignKeepouts(board: Board, raw: RawConstraints): Board {
   return { ...board, parts, ruleAreas, keepouts };
 }
 
-export function loadBoard(json: Board | string, constraintsFile?: string, pinPrefixes: string[] = []) {
+export function loadBoard(json: Board | string, constraintsFile?: string, pinPrefixes: string[] = [],
+  moveMountingHoles = false, mechanicalPins?: boolean[]) {
   const source: Board = typeof json === 'string'
     ? JSON.parse((json.trimStart().startsWith('{') ? json : readFileSync(json, 'utf8')).trimStart()) : json;
   const constraints: unknown = constraintsFile ? JSON.parse(readFileSync(constraintsFile, 'utf8').trimStart()) : source.constraints;
@@ -63,11 +64,12 @@ export function loadBoard(json: Board | string, constraintsFile?: string, pinPre
       throw new Error('keepoutOwners requires rule areas from a fresh KiCad export.');
     board = reassignKeepouts({ ...source, constraints }, constraints);
   }
-  const pins = board.parts.map(p => p.locked || pinPrefixes.some(prefix => p.ref.startsWith(prefix)));
+  const pins = board.parts.map((p, i) => p.locked || !!mechanicalPins?.[i] || pinPrefixes.some(prefix => p.ref.startsWith(prefix)));
   const forValidation = pins.some((pin, i) => pin !== board.parts[i].locked)
     ? { ...board, parts: board.parts.map((p, i) => ({ ...p, locked: pins[i] })) } : board;
   const { compiled, problems } = compileConstraints(forValidation, constraints);
   if (problems.length) throw new Error(formatProblems(problems));
-  const pinned = pins.map((pin, i) => pin || !!compiled.parts[i].fixed || compiled.detected[i]?.role === 'mounting-hole');
+  const pinned = pins.map((pin, i) => pin || !!compiled.parts[i].fixed ||
+    !moveMountingHoles && compiled.detected[i]?.role === 'mounting-hole');
   return { board, pinned, compiled };
 }

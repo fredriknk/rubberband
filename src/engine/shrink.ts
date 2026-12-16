@@ -1,6 +1,10 @@
 import { COURTYARD_AIR, boxCorners, inside, segmentsCross } from './geometry.ts';
-import type { Board, Part, Pose, Pt } from './types.ts';
+import type { Board, Box, Part, Pose, Pt } from './types.ts';
+import type { Edge, Keepout, RawConstraints } from './constraint-schema.ts';
+import { glob } from './constraint-schema.ts';
 import { isMountingHole, roleOverrides } from './roles.ts';
+import { angleError, enters, rectangle } from './constraint-geometry.ts';
+import { connectorRails, edgeRuns, railDistance } from './rails.ts';
 
 const EPS = 1e-7;
 export const bounds = (points: Pt[]) => ({
@@ -27,8 +31,68 @@ export const isPinned = (part: Part, prefixes: string[] = [], role?: string, mov
 
 // Match export.py's coordinate precision at the split.
 const far = (value: number, centre: number) => value > centre + 0.00005;
-export const squeezePoint = <T extends Pt>(p: T, c: Pt, dx: number, dy: number): T =>
-  ({ ...p, x: p.x - (far(p.x, c.x) ? dx : 0), y: p.y - (far(p.y, c.y) ? dy : 0) });
+const DEFAULT_EDGES: Edge[] = ['right', 'bottom'];
+const IU = 1_000_000;
+const rounded = (mm: number) => Math.round(mm * IU) / IU;
+export function edgeMoves(dx: number, dy: number, edges = DEFAULT_EDGES) {
+  const split = (d: number, near: Edge, far: Edge) => {
+    const a = edges.includes(near), b = edges.includes(far);
+    const first = a ? b ? Math.floor(Math.round(d * IU) / 2) / IU : d : 0;
+    return [first, b ? rounded(d - first) : 0] as const;
+  };
+  const [left, right] = split(rounded(dx), 'left', 'right');
+  const [top, bottom] = split(rounded(dy), 'top', 'bottom');
+  return { left, right, top, bottom };
+}
+type EdgeMoves = ReturnType<typeof edgeMoves>;
+
+export const squeezePoint = <T extends Pt>(p: T, c: Pt, m: EdgeMoves): T =>
+  ({ ...p, x: p.x + (far(p.x, c.x) ? -m.right : m.left), y: p.y + (far(p.y, c.y) ? -m.bottom : m.top) });
+
+// Board-level areas keep their fractional coordinates in the outline bounds.
+function resizeAreas(board: Board, outline: Pt[], moves: Map<string, Pt>): Partial<Board> {
+  const a = bounds(board.outline), b = bounds(outline);
+  const x = (v: number) => b.x0 + (v - a.x0) * (b.x1 - b.x0) / (a.x1 - a.x0);
+  const y = (v: number) => b.y0 + (v - a.y0) * (b.y1 - b.y0) / (a.y1 - a.y0);
+  const point = (p: Pt) => ({ x: x(p.x), y: y(p.y) });
+  const box = <T extends Box>(r: T, transform = point): T => {
+    const a = transform({ x: r.x0, y: r.y0 }), b = transform({ x: r.x1, y: r.y1 });
+    return { ...r, x0: a.x, y0: a.y, x1: b.x, y1: b.y };
+  };
+  const keepout = (r: Keepout, transform = point) =>
+    ({ ...box(r, transform), ...(r.points && { points: r.points.map(transform) }) });
+  const raw = board.constraints as RawConstraints | undefined;
+  const constraints = raw && { ...raw,
+    ...(raw.regions && { regions: Object.fromEntries(Object.entries(raw.regions).map(([ref, r]) => [ref, box(r)])) }),
+    ...(raw.keepouts && { keepouts: raw.keepouts.map(r => keepout(r)) }),
+  };
+  const referenceBodies = board.parts.map((p, i) => {
+    const at = board.starts.human[i], offset = moves.get(p.id);
+    return boxCorners(offset ? add(at, offset) : at, p.body);
+  });
+  const boardAreas = new Map<string, Keepout>();
+  const ruleAreas = board.ruleAreas?.map(z => {
+    const move = z.owner ? moves.get(z.owner) : undefined;
+    if (z.owner && !move) return z;
+    const transform = move ? (p: Pt) => add(p, move) : point;
+    const keepouts = z.keepouts.map(r => {
+      const next = keepout(r, transform);
+      if (z.owner) return next;
+      const poly = next.points ?? rectangle(next);
+      const except = board.parts.flatMap((p, i) =>
+        (!next.side || next.side === 'both' || next.side === p.side) && enters(poly, referenceBodies[i]) ? [p.ref] : []);
+      const area = { ...next, except: except.length ? except : undefined };
+      boardAreas.set(JSON.stringify(r), area);
+      return area;
+    });
+    return { ...z, points: z.points?.map(transform), keepouts };
+  });
+  return { constraints,
+    keepouts: board.keepouts?.map(r => boardAreas.get(JSON.stringify(r)) ??
+      (r.name === 'copper text' || r.name === 'copper graphic' ? r : keepout(r))),
+    ruleAreas,
+  };
+}
 
 const add = <T extends Pt>(p: T, d: Pt): T => ({ ...p, x: p.x + d.x, y: p.y + d.y });
 const edges = (p: Pt[]) => p.map((a, i) => [a, p[(i + 1) % p.length]] as const);
@@ -50,9 +114,12 @@ function cutsFeature(before: Pt[], after: Pt[], poly: Pt[], moved: Pt[], allowOv
   }));
 }
 
-function rigidOffset(points: Pt[], c: Pt, dx: number, dy: number): Pt {
+function rigidOffset(points: Pt[], c: Pt, m: EdgeMoves): Pt {
   const b = bounds(points);
-  return { x: far(b.x0, c.x) ? -dx : 0, y: far(b.y0, c.y) ? -dy : 0 };
+  return {
+    x: m.right && far(b.x0, c.x) ? -m.right : m.left && !far(b.x1, c.x) ? m.left : 0,
+    y: m.bottom && far(b.y0, c.y) ? -m.bottom : m.top && !far(b.y1, c.y) ? m.top : 0,
+  };
 }
 
 function validOutline(before: Pt[], after: Pt[]): boolean {
@@ -67,7 +134,7 @@ function validOutline(before: Pt[], after: Pt[]): boolean {
   });
 }
 
-type Feature = { polygons: Pt[][]; offset: Pt; side?: Part['side']; through?: Pt[][] };
+type Feature = { label: string; polygons: Pt[][]; offset: Pt; side?: Part['side']; through?: Pt[][] };
 
 function collide(a: Pt[], b: Pt[], offset: Pt): boolean {
   const ae = edges(a), be = edges(b);
@@ -81,37 +148,60 @@ function collide(a: Pt[], b: Pt[], offset: Pt): boolean {
 }
 
 /** Squeeze one board, keeping all fixed features rigid and using the same split for every start. */
-export function shrinkBoard(board: Board, dx: number, dy: number, prefixes: string[] = [], moveMountingHoles = false): Board | null {
-  if (![dx, dy].every(n => Number.isFinite(n) && n >= 0) || board.outline.length < 3) return null;
+export function shrinkBoard(board: Board, dx: number, dy: number, prefixes: string[] = [], moveMountingHoles = false,
+  options: { edges?: Edge[]; pinned?: boolean[]; groups?: number[][]; reject?: (reason: string) => void } = {}): Board | null {
+  const fail = (reason: string) => { options.reject?.(reason); return null; };
+  if (![dx, dy].every(n => Number.isFinite(n) && n >= 0) || board.outline.length < 3) return fail('Invalid board size');
   if (!dx && !dy) return board;
   const centre = centreOf(board.outline);
-  const outline = board.outline.map(p => squeezePoint(p, centre, dx, dy));
-  if (!validOutline(board.outline, outline)) return null;
+  const transition = edgeMoves(dx, dy, options.edges);
+  if (rounded(transition.left + transition.right) !== rounded(dx) ||
+      rounded(transition.top + transition.bottom) !== rounded(dy)) return fail('No movable edge on a requested axis');
+  const outline = board.outline.map(p => squeezePoint(p, centre, transition));
+  if (!validOutline(board.outline, outline)) return fail('The Edge.Cuts outline would fold or cross itself');
 
-  const features: Feature[] = (board.holes ?? []).map(h => ({
-    polygons: [h], offset: rigidOffset(h, centre, dx, dy),
+  const features: Feature[] = (board.holes ?? []).map((h, i) => ({
+    label: 'Cutout ' + (i + 1), polygons: [h], offset: rigidOffset(h, centre, transition),
   }));
   const holes = features.map(f => f.polygons[0].map(p => add(p, f.offset)));
   const roles = roleOverrides(board);
-  const fixed = board.parts.map((part, i) => {
-    if (!isPinned(part, prefixes, roles[i], moveMountingHoles)) return;
+  const raw = board.constraints as RawConstraints | undefined;
+  const matches = (part: Part, patterns: string[]) => patterns.some(pattern => glob(pattern).test(part.ref));
+  const pinned = options.pinned ?? board.parts.map((part, i) =>
+    isPinned(part, prefixes, roles[i], moveMountingHoles) || matches(part, raw?.fixed ?? []));
+  const groups = options.groups ?? (raw?.lockedGroups ?? []).map(patterns =>
+    board.parts.flatMap((p, i) => matches(p, patterns) ? [i] : []));
+  const geometry = board.parts.map((part, i) => {
     const pose = board.starts.human[i], body = boxCorners(pose, part.body);
     const through = (part.through ?? []).map(box => boxCorners(pose, box));
     const pads = part.pads.map(p => boxCorners(pose, {
       x0: p.x - p.w / 2, x1: p.x + p.w / 2, y0: p.y - p.h / 2, y1: p.y + p.h / 2,
     }));
     const polygons = [body, ...through, ...pads];
-    const offset = rigidOffset(polygons.flat(), centre, dx, dy);
-    features.push({ polygons, offset, side: part.side, through });
-    return add(pose, offset);
+    return { label: part.ref, polygons, side: part.side, through };
   });
+  const grouped = new Set(groups.flat()), moves = new Map<string, Pt>();
+  const stationary = new Set<number>();
+  for (const group of [...groups.filter(g => g.length), ...board.parts.flatMap((_, i) =>
+    pinned[i] && !grouped.has(i) ? [[i]] : [])]) {
+    const offset = rigidOffset(group.flatMap(i => geometry[i].polygons.flat()), centre, transition);
+    const held = group.some(i => pinned[i]);
+    for (const i of group) {
+      moves.set(board.parts[i].id, offset);
+      if (held) {
+        stationary.add(i);
+        features.push({ ...geometry[i], offset });
+      }
+    }
+  }
 
   for (let i = 0; i < features.length; i++) {
     const a = features[i];
     for (const poly of a.polygons) {
       const moved = poly.map(p => add(p, a.offset));
       // Connector courtyards may already overhang an edge.
-      if (cutsFeature(board.outline, outline, poly, moved, a.side !== undefined)) return null;
+      if (cutsFeature(board.outline, outline, poly, moved, a.side !== undefined))
+        return fail(a.label + ' would cross the resized outline');
     }
     for (const b of features.slice(i + 1)) {
       const relative = { x: a.offset.x - b.offset.x, y: a.offset.y - b.offset.y };
@@ -119,12 +209,16 @@ export function shrinkBoard(board: Board, dx: number, dy: number, prefixes: stri
       if (a.polygons.some(p => b.polygons.some(q =>
         (a.side === undefined || b.side === undefined || a.side === b.side ||
           a.through?.includes(p) || b.through?.includes(q)) &&
-        collide(p, q, relative)))) return null;
+        collide(p, q, relative)))) return fail(a.label + ' would collide with ' + b.label);
     }
   }
   const starts = Object.fromEntries(Object.entries(board.starts).map(([name, poses]) =>
-    [name, poses.map((p, i) => fixed[i] ?? squeezePoint(p, centre, dx, dy))]));
-  return { ...board, outline, holes, starts };
+    [name, poses.map((p, i) => {
+      const offset = moves.get(board.parts[i].id);
+      return offset ? add(stationary.has(i) ? board.starts.human[i] : p, offset) :
+        squeezePoint(p, centre, transition);
+    })]));
+  return { ...board, ...resizeAreas(board, outline, moves), outline, holes, starts };
 }
 
 /**
@@ -155,6 +249,32 @@ export function overallSize(board: Board, poses: Pose[]): { width: number; heigh
   return { width: b.x1 - b.x0, height: b.y1 - b.y0 };
 }
 
+export function connectorSpacing(board: Board, poses: Pose[], minimum: number): string | undefined {
+  if (!minimum) return;
+  for (const run of edgeRuns(board.outline)) {
+    const spans = board.parts.flatMap((part, i) => {
+      if (!part.connector) return [];
+      const at = poses[i];
+      const [rail] = connectorRails([run], part);
+      if (!rail || angleError(at.rot, rail.rot) > 0.1) return [];
+      const along = railDistance(rail, at);
+      const across = (at.x - rail.origin.x) * run.outward.x + (at.y - rail.origin.y) * run.outward.y;
+      if (Math.abs(across) > 1 || along < 0 || along > run.length) return [];
+      const extent = boxCorners(at, part.body).map(p => railDistance(rail, p));
+      return [{ part, lo: Math.min(...extent), hi: Math.max(...extent) }];
+    }).sort((a, b) => a.lo - b.lo);
+    for (const side of ['F', 'B']) {
+      const sameSide = spans.filter(s => s.part.side === side);
+      for (let i = 1; i < sameSide.length; i++) {
+        const a = sameSide[i - 1], b = sameSide[i];
+        const gap = b.lo - a.hi;
+        if (gap < minimum - EPS)
+          return `${a.part.ref} and ${b.part.ref} have ${gap.toFixed(2)} mm between bodies on the same edge. Need ${minimum} mm`;
+      }
+    }
+  }
+}
+
 export interface Reduction { dx: number; dy: number }
 export interface SearchOptions {
   width: number;
@@ -162,20 +282,33 @@ export interface SearchOptions {
   minWidth: number;
   minHeight: number;
   step: number;
-  axis: 'both' | 'x' | 'y';
+  axis: 'both' | 'x' | 'y' | 'fixed-aspect';
+  edges?: Edge[];
   /** Sizes to judge at the same time, default 1. */
   probes?: number;
 }
 export interface Accepted<T> { reduction: Reduction; result: T }
 export interface Judgement<T> { result: T | null; retry?: boolean }
 
+export function sizeGrid({ width, height, minWidth, minHeight, step, axis, edges = DEFAULT_EDGES }: SearchOptions) {
+  const max = (length: number, minimum: number, increment: number) =>
+    Math.max(0, Math.floor((length - minimum + EPS) / increment));
+  const horizontal = axis !== 'y' && edges.some(e => e === 'left' || e === 'right');
+  const vertical = axis !== 'x' && edges.some(e => e === 'top' || e === 'bottom');
+  const longest = Math.max(width, height);
+  const sx = axis === 'fixed-aspect' ? step * width / longest : step;
+  const sy = axis === 'fixed-aspect' ? step * height / longest : step;
+  const nx = horizontal ? max(width, minWidth, sx) : 0;
+  const ny = vertical ? max(height, minHeight, sy) : 0;
+  return { nx, ny, sx, sy };
+}
+
 /** Search the diagonal by increasing area reduction, then probe both axes independently. */
 export async function searchSizes<T>(options: SearchOptions, judge: (
   size: Reduction, retry: number, warm: Accepted<T> | null,
 ) => Promise<Judgement<T>>, remainingArea?: (entry: Accepted<T>) => number): Promise<Accepted<T> | null> {
-  const { width, height, minWidth, minHeight, step, axis } = options;
-  const nx = axis === 'y' ? 0 : Math.max(0, Math.floor((width - minWidth + EPS) / step));
-  const ny = axis === 'x' ? 0 : Math.max(0, Math.floor((height - minHeight + EPS) / step));
+  const { width, height, axis } = options;
+  const { nx, ny, sx, sy } = sizeGrid(options);
   const probes = Math.max(1, options.probes ?? 1);
   const seen = new Map<string, Promise<Accepted<T> | null>>();
   const ask = (x: number, y: number, warm: Accepted<T> | null) => {
@@ -183,7 +316,7 @@ export async function searchSizes<T>(options: SearchOptions, judge: (
     const known = seen.get(key);
     if (known) return known;
     const judged = (async () => {
-      const reduction = { dx: x * step, dy: y * step };
+      const reduction = { dx: rounded(x * sx), dy: rounded(y * sy) };
       let attempt = await judge(reduction, 0, warm);
       if (attempt.result === null && attempt.retry !== false) attempt = await judge(reduction, 1, warm);
       return attempt.result === null ? null : { reduction, result: attempt.result };
@@ -223,6 +356,7 @@ export async function searchSizes<T>(options: SearchOptions, judge: (
     }
     return { index: low, found };
   };
+  if (axis === 'fixed-aspect') return (await line(Math.min(nx, ny), original, i => [i, i])).found;
   const { index, found: anchor } = await line(maxDiagonal, original, diagonal);
   const [x, y] = diagonal(index);
   // Explore both ways around the diagonal endpoint. Each probe grows only

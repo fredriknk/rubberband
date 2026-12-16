@@ -64,7 +64,8 @@ class RectangleTests(unittest.TestCase):
             transformed = pcbnew.LoadBoard(str(out))
             self.assertEqual(zone_origins(transformed), {"hole": (24 * MM, 19 * MM), "board": (53 * MM, 33 * MM)})
             resize(transformed, 5 * MM, 4 * MM, constraints=constraints)
-            self.assertEqual(zone_origins(transformed), {"hole": (19 * MM, 15 * MM), "board": (53 * MM, 33 * MM)})
+            self.assertEqual(zone_origins(transformed), {"hole": (19 * MM, 15 * MM),
+                                                        "board": (round(53 * 25 / 30 * MM), 27720000)})
             none = rectangle(source, data, out, 30, 25, "none")
             self.assertEqual((none["parts"], len(pcbnew.LoadBoard(str(out)).GetFootprints())), ([], 0))
             new = rectangle(source, data, out, 30, 25, "M2")
