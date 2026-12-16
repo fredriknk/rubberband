@@ -119,6 +119,24 @@ class KiCadTests(unittest.TestCase):
             parts = json.loads(export.read_text(encoding="utf-8"))["parts"]
             self.assertEqual([p["ref"] for p in parts if p.get("mayOverhang")], expected)
 
+    def test_export_blocks_both_sides_of_an_antenna_keep_out(self):
+        board = pcbnew.LoadBoard(str(self.source("esp32")))
+        module = next(f for f in board.GetFootprints() if f.GetReference() == "U2")
+        center = module.GetPosition()
+        zone = pcbnew.ZONE(module)
+        zone.SetIsRuleArea(True)
+        zone.SetDoNotAllowFootprints(True)
+        zone.SetLayerSet(pcbnew.LSET.AllCuMask(2))
+        zone.Outline().NewOutline()
+        for x, y in ((-9, -16), (9, -16), (9, -10), (-9, -10)):
+            zone.Outline().Append(center.x + round(x * 1e6), center.y + round(y * 1e6))
+        module.Add(zone)
+        source, export = self.temp / "antenna.kicad_pcb", self.temp / "export.json"
+        pcbnew.SaveBoard(str(source), board, True)
+        self.assert_success(run_script("export.py", "antenna", export, source))
+        part = next(p for p in json.loads(export.read_text(encoding="utf-8"))["parts"] if p["ref"] == "U2")
+        self.assertIn({"x0": -9, "y0": -16, "x1": 9, "y1": -10}, part["through"])
+
     def test_scramble_round_trips(self):
         for name in BOARDS:
             with self.subTest(board=name):

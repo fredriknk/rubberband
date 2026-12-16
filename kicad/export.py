@@ -44,12 +44,21 @@ def local(f, clearance):
         pads.append({"num": p.GetNumber(), "net": p.GetNetname(), "x": r(c.x), "y": r(c.y), "w": r(b.GetWidth()), "h": r(b.GetHeight())})
         if p.HasDrilledHole():
             through.append(through_box(p, b, c))
+    for z in f.Zones():
+        # An antenna keep-out that belongs to the part bans parts on both sides of the board.
+        if z.GetIsRuleArea() and (z.GetDoNotAllowFootprints() or z.GetDoNotAllowPads()):
+            b = z.Outline().BBox()
+            through.append(dict(x0=r(b.GetLeft()), y0=r(b.GetTop()), x1=r(b.GetRight()), y1=r(b.GetBottom())))
     back = f.IsFlipped()
     f.BuildCourtyardCaches()
     cy = f.GetCourtyard(pcbnew.B_CrtYd if back else pcbnew.F_CrtYd)
     if cy.OutlineCount():
         b = cy.BBox()
         box = [r(b.GetLeft()), r(b.GetTop()), r(b.GetRight()), r(b.GetBottom())]
+        for p in pads:  # some courtyards leave out a few pads
+            x, y = p["w"] / 2 + MARGIN, p["h"] / 2 + MARGIN
+            if max(box[0] - p["x"] + x, p["x"] + x - box[2], box[1] - p["y"] + y, p["y"] + y - box[3]) > MARGIN + 0.05:
+                box = [min(box[0], p["x"] - x), min(box[1], p["y"] - y), max(box[2], p["x"] + x), max(box[3], p["y"] + y)]
     else:
         fab = pcbnew.B_Fab if back else pcbnew.F_Fab
         bs = [p.GetBoundingBox() for p in f.Pads()]

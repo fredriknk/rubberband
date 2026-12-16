@@ -28,7 +28,7 @@ export interface Part {
   locked: boolean;
   /** Space the part needs (courtyard, or pads + fab outline + margin), own frame. */
   body: Box;
-  /** Through-hole pins, own frame: they also block the opposite side of the board. */
+  /** Through-hole pins and antenna keep-outs, own frame: they also block the opposite side of the board. */
   through?: Box[];
   /** Set for connectors that belong on the board edge. */
   connector?: {
