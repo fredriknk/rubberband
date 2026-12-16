@@ -56,6 +56,15 @@ A relay multiplexer shrank from 124.00 × 60.00 mm to 121.00 × 58.55 mm, saving
 
 Connector placement blocked the next step down. The full run, including repeats, took 494.4 seconds. These repeats used one placement per gap, far less effort than the search itself, so they understate how often the size can be reached. Repeats now use the search's own effort.
 
+A small WiFi relay board was repeated with the search's effort, five new random starts per size and its placement constraints enforced. The right edge moved in 1 mm steps:
+
+| Outline (mm) | Starts passed | Track and vias in successful repeats |
+| --- | --- | --- |
+| 52.25 × 20.00 (original) | 4 of 5 | 589 to 754 mm, 41 to 75 vias |
+| 51.25 × 20.00 | 3 of 5 | 611 to 769 mm, 51 to 70 vias |
+
+A separate search found no fault-free layout at 50.25 × 20.00 mm, where four connections stayed open.
+
 ## Ideas that were tested
 
 | Idea | Result | Status |
