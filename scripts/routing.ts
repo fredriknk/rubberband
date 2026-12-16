@@ -111,8 +111,8 @@ function copyArtifacts(from: string, to: string, drc = sidecar(to, '.drc.json'))
   }
 }
 
-export function saveBest(out: string, routed: string, poses?: string, inputs: string[] = []) {
-  const best = join(out, 'best');
+export function saveBest(out: string, routed: string, poses?: string, inputs: string[] = [], directory = 'best') {
+  const best = join(out, directory);
   mkdirSync(best, { recursive: true });
   for (const file of ['board.kicad_pcb', 'board.kicad_pro', 'board.kicad_dru', 'drc.json', 'poses.json']) protectInput(join(best, file), inputs);
   copyArtifacts(routed, join(best, 'board.kicad_pcb'), join(best, 'drc.json'));
