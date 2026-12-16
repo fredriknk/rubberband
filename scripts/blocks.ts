@@ -107,9 +107,9 @@ async function route(layout: Layout, mode: 'fast' | 'full'): Promise<Route> {
     const applied = await run([kicad('apply.py'), pcb, file, placed, '--clear-routing']);
     if (!applied.ok) throw new Error(applied.stdout + applied.stderr);
   }
-  const seconds = mode === 'fast' ? 300 : 900;
+  const seconds = mode === 'fast' ? 600 : 1500;
   const result = await run([kicad('route.py'), placed, join(out, `${layout.name}-${mode}.kicad_pcb`), '--tool', freerouting!, '--reference', resolve(v.reference ?? pcb),
-    '--json', '--timeout', String(seconds), ...(v.widths ? ['--widths'] : []), ...(mode === 'fast' ? ['--fast', '--threads', '1'] : ['--fanout', 'both'])], routeLimit(seconds));
+    '--json', '--timeout', String(seconds), ...(mode === 'fast' ? ['--fast', '--threads', '1'] : ['--fanout', 'both', ...(v.widths ? ['--widths'] : [])])], routeLimit(seconds));
   const line = result.stdout.split('\n').reverse().find(l => l.startsWith('{'));
   return line ? JSON.parse(line) : { failed: true, score: Infinity, unrouted: 0, violations: 0, vias: 0, track_mm: 0 };
 }

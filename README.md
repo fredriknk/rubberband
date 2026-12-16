@@ -77,6 +77,12 @@ node scripts/route-score.ts board.json my.kicad_pcb scores --start random --scre
 
 `grouping` runs from 0 to 1 and defaults to 0. A supply capacitor is tied to the power pin of the chip it is wired to or drawn next to. Parts drawn close together get a weak pull that goes slack near contact. When several sheets contain parts, each sheet also gets a loose cluster sized to its parts. These hints leave the placement score formula unchanged. Use `--set grouping=0.5` with `improve.ts` or `shrink.ts`.
 
+### Power tracks
+
+Boards are routed with ordinary track widths. Add `--widths` to any of the scripts, or to `kicad/route.py`, to widen the tracks afterwards: every net grows towards its usual width on the reference board and stays narrow only beside pins and other nets. `kicad/widen.py` does the same to a board that is already routed, and lists how much of each net reached its width.
+
+Freerouting normally sends usage statistics, including its command line with file paths, to its makers. Rubberband always switches that off.
+
 ### Repeated sheets
 
 When a schematic uses the same sheet several times, `scripts/blocks.ts` lays out one copy, repeats it in a grid and places everything else around the grid. The exporter finds repeated sheets by itself. Copies are assigned to grid cells so that their connections are short. Lock connectors and mounting holes first, because the grid is fitted around locked parts.

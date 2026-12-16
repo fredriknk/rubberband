@@ -16,6 +16,7 @@ from xml.etree import ElementTree
 import pcbnew
 
 import route
+import widen
 
 
 HERE = Path(__file__).resolve().parent
@@ -56,7 +57,7 @@ class WidthTests(unittest.TestCase):
         track.SetNet(board.FindNet(name))
         board.Add(track)
 
-    def test_widths_use_length_renamed_pad_set_pours_and_pad_limits(self):
+    def test_widths_use_length_renamed_pad_set_and_pours(self):
         ref = self.board([("input", 1, 1_200_000), ("power", 2, 1_200_000),
                           ("signal", 3, 300_000), ("qfn", 4, 180_000)])
         for _ in range(4):
@@ -77,33 +78,47 @@ class WidthTests(unittest.TestCase):
         default = board.GetDesignSettings().m_NetSettings.GetDefaultNetclass().GetTrackWidth()
         self.assertEqual(route.reference_widths(board, ref), {
             "renamed": 800_000, "power": next(w for w in route.WIDE_STEPS if w > default),
-            "signal": 150_000, "qfn": 175_000,
+            "signal": 150_000, "qfn": 800_000,
         })
 
-    def test_saved_width_is_exposed_in_the_dsn_and_checked_by_kicad(self):
-        with tempfile.TemporaryDirectory() as folder:
-            work = Path(folder)
-            name = "supply*literal"
-            ref = self.board([(name, 1, 1_200_000)])
-            self.track(ref, name, 1_000_000, 800_000)
-            board = self.board([(name, 1, 1_200_000)])
-            self.track(board, name, 1_000_000, 250_000)
-            edge = pcbnew.PCB_SHAPE()
-            edge.SetShape(pcbnew.SHAPE_T_RECT)
-            edge.SetLayer(pcbnew.Edge_Cuts)
-            edge.SetStart(pcbnew.VECTOR2I(-2_000_000, -2_000_000))
-            edge.SetEnd(pcbnew.VECTOR2I(10_000_000, 10_000_000))
-            board.Add(edge)
-            reference, bare, output = (work / f"{stem}.kicad_pcb" for stem in ("ref", "bare", "out"))
-            route.save(ref, reference)
-            route.save(board, bare)
-            self.assertEqual(route.apply_reference_widths(bare, reference), {name: 800_000})
-            shutil.copyfile(bare, output)
-            route.copy_rules(bare.with_suffix(".kicad_pro"), output)
-            dsn = work / "out.dsn"
-            self.assertTrue(pcbnew.ExportSpecctraDSN(route.load(output), str(dsn)))
-            self.assertIn("(width 800)", dsn.read_text(encoding="utf-8"))
-            self.assertTrue(any(kind == "track_width" for kind, _ in route.drc(output, work)[1]))
+    def test_widening_narrows_only_beside_other_nets_and_keeps_every_connection(self):
+        board = self.board([("power", 1, 1_200_000), ("signal", 2, 300_000)])
+        for pad in board.GetPads():
+            pad.SetPosition(pcbnew.VECTOR2I(50_000_000, pad.GetPosition().x))  # out of the way
+        self.track(board, "power", 20_000_000, 200_000)
+        other = pcbnew.PCB_TRACK(board)
+        other.SetStart(pcbnew.VECTOR2I(9_000_000, 500_000))
+        other.SetEnd(pcbnew.VECTOR2I(11_000_000, 500_000))
+        other.SetWidth(200_000)
+        other.SetNet(board.FindNet("signal"))
+        board.Add(other)
+        report = widen.widen(board, {"power": 800_000})
+        power = sorted((t for t in board.GetTracks() if t.GetNetname() == "power"), key=lambda t: t.GetStart().x)
+        self.assertEqual((power[0].GetStart().x, power[-1].GetEnd().x), (0, 20_000_000))
+        for a, b in zip(power, power[1:]):
+            self.assertEqual((a.GetEnd().x, a.GetEnd().y), (b.GetStart().x, b.GetStart().y))
+        self.assertEqual([power[0].GetWidth(), power[-1].GetWidth()], [800_000, 800_000])
+        clearance = other.GetOwnClearance(pcbnew.F_Cu)
+        tight = [t.GetWidth() for t in power if t.GetStart().x < 11_000_000 and t.GetEnd().x > 9_000_000]
+        self.assertTrue(tight and all(200_000 <= w <= 2 * (500_000 - 100_000 - clearance) for w in tight), tight)
+        self.assertEqual(other.GetWidth(), 200_000)
+        self.assertEqual(report["power"]["wanted"], 0.8)
+        self.assertGreaterEqual(report["power"]["reached"], 15)
+
+    def test_teardrops_are_not_copper_areas(self):
+        ref, board = (self.board([("signal", 1, 1_200_000)]) for _ in range(2))
+        self.track(ref, "signal", 1_000_000, 200_000)
+        zone = pcbnew.ZONE(ref)
+        zone.SetNet(ref.FindNet("signal"))
+        zone.SetLayer(pcbnew.F_Cu)
+        zone.Outline().NewOutline()
+        for x, y in ((0, 0), (1_000_000, 0), (0, 1_000_000)):
+            zone.Outline().Append(x, y)
+        ref.Add(zone)
+        # KiCad's Python cannot mark a zone as a teardrop, so pretend it is one.
+        with patch.object(pcbnew.ZONE, "IsTeardropArea", return_value=True):
+            self.assertEqual(route.reference_widths(board, ref), {"signal": 200_000})
+        self.assertGreater(route.reference_widths(board, ref)["signal"], 200_000)
 
 
 class FeedbackTests(unittest.TestCase):

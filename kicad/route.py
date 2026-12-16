@@ -21,8 +21,10 @@ PART_REF = re.compile(r" of (\S+)(?: on | \(|$)")
 # fault someone must fix by hand, so one costs more than any sensible amount of extra track.
 FAULT_MM, VIA_MM = 200, 5
 KICAD_CLI = Path(sys.executable).with_name("kicad-cli.exe" if os.name == "nt" else "kicad-cli")
+# Freerouting reports usage, with its command line, to its makers unless told not to. It also logs to one ever-growing file.
+PRIVATE = ["--profile.allow_telemetry=false", "--profile.allow_contact=false", "--usage_and_diagnostic_data.disable_analytics=true",
+           "--logging.file.enabled=false"]
 WIDE_STEPS = (300_000, 500_000, 800_000, 1_200_000)
-FINE_WIDTH = 150_000
 
 
 def run(cmd, timeout, log, cwd=None, env=None):
@@ -160,12 +162,13 @@ def pad_signature(pads):
 
 
 def reference_widths(board, reference):
+    """Typical width of every net on the reference board, one step more where it has a copper area there."""
     lengths = defaultdict(Counter)
     for track in reference.GetTracks():
         if track.GetClass() != "PCB_VIA" and track.GetLength() > 0:
             lengths[str(track.GetNetname())][track.GetWidth()] += track.GetLength()
     poured = {str(z.GetNetname()) for z in reference.Zones()
-              if not z.GetIsRuleArea() and z.IsOnCopperLayer() and z.Outline().Area() > 0}
+              if not z.GetIsRuleArea() and not z.IsTeardropArea() and z.IsOnCopperLayer() and z.Outline().Area() > 0}
     pads_by_net = net_pads(reference)
     by_signature = defaultdict(list)
     for name, pads in pads_by_net.items():
@@ -194,64 +197,10 @@ def reference_widths(board, reference):
                 if remaining <= 0:
                     typical = width
                     break
-        # Use sub-default widths only when the original routing supports them.
         width = typical if typical < default else min(steps, key=lambda step: (abs(typical - step), step))
         if original in poured:
             width = next((step for step in steps if step > max(width, default)), max(width, default))
-        pad_limit = min(min(p.GetSizeX(), p.GetSizeY()) for p in pads)
-        if width > pad_limit:
-            # A narrow pad can require a sub-default width. Below the fine
-            # width, require evidence from the original net or its default.
-            floor = min(default, FINE_WIDTH, min(histogram) if histogram else default)
-            width = max(min(width, pad_limit // 25_000 * 25_000), floor)
         widths[name] = max(minimum, width)
-    return widths
-
-
-def apply_reference_widths(board_path, reference_path):
-    board = load(board_path)
-    widths = reference_widths(board, load(reference_path))
-    if not widths:
-        return widths
-    project = board_path.with_suffix(".kicad_pro")
-    data = json.loads(project.read_text(encoding="utf-8-sig")) if project.exists() else {}
-    settings = data.setdefault("net_settings", {"meta": {"version": 4}})
-    classes = settings.setdefault("classes", [])
-    assignments = settings.get("netclass_assignments") or {}
-    settings["netclass_assignments"] = assignments
-    priority = min((c.get("priority", 0) for c in classes), default=1) - 1
-    used_names = {c["name"] for c in classes}
-    class_names = {}
-    for width in sorted(set(widths.values())):
-        base = f"Rubberband width {width / 1e6:g} mm"
-        name = base
-        suffix = 2
-        while name in used_names:
-            name = f"{base} ({suffix})"
-            suffix += 1
-        used_names.add(name)
-        class_names[width] = name
-        # Leave other properties unset so existing classes still supply clearance and via sizes.
-        classes.append({"name": name, "priority": priority, "track_width": width / 1e6})
-    for net, width in widths.items():
-        assignments[net] = [class_names[width], *(assignments.get(net) or [])]
-    project.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-    # The netclass width is a routing preference in KiCad. Add a minimum so DRC
-    # also catches a router silently substituting narrower tracks.
-    custom = board_path.with_suffix(".kicad_dru")
-    original = custom.read_text(encoding="utf-8-sig") if custom.exists() else "(version 1)\n"
-    version = re.search(r"(?m)^\s*\(version\s+\d+\)", original)
-    if not version:
-        raise ValueError(f"missing rule version in {custom}")
-    generated = "\n".join(
-        f'(rule "{name}"\n'
-        f'  (condition "A.hasNetclass(\'{name}\')")\n'
-        f'  (constraint track_width (min {width / 1e6:g}mm)))'
-        for width, name in class_names.items()
-    )
-    # Existing explicit rules keep priority over these inferred minima.
-    custom.write_text(original[:version.end()] + "\n\n" + generated + "\n" + original[version.end():], encoding="utf-8")
     return widths
 
 
@@ -410,11 +359,7 @@ def freerouting(a, src, dst, work):
     # KiCad's export leaves out edge, hole and zone rules; Freerouting reads them from the KiCad files.
     design = "+".join(str(x) for x in (dsn, src.with_suffix(".kicad_pro"), router_board) if x.exists())
     cmd = [a.tool, "-de", design, "-do", ses, f"--router.autorouter.max_passes={a.passes}",
-           f"--router.max_threads={a.threads}"]
-    if getattr(a, "widths", False):
-        # Freerouting can retry an entire connection at its neck width.
-        cmd += ["--router.automatic_neckdown=false", "--profile.allow_telemetry=false",
-                "--usage_and_diagnostic_data.disable_analytics=true"]
+           f"--router.max_threads={a.threads}", *PRIVATE]
     if getattr(a, "fast", False):
         cmd.append("--router.optimizer.enabled=false")
     if getattr(a, "fanout", "on") == "off":
@@ -459,17 +404,6 @@ def score_layout(a, work):
         excused = drc(ref, work)[1]
         template = load(ref)
     pours = prepare(a.board, bare, rules, template)
-    if getattr(a, "widths", False):
-        apply_reference_widths(bare, a.reference or a.board)
-        project = bare.with_suffix(".kicad_pro")
-        if project.exists():
-            # pcbnew caches project settings when a board is loaded. Use a new
-            # basename so the DSN exporter sees the generated project.
-            fresh = work / "widths.kicad_pcb"
-            shutil.copyfile(bare, fresh)
-            copy_rules(project, fresh)
-            bare = fresh
-            rules = project
     needed, own, bare_report = drc(bare, work)
     if same_reference:
         excused = own
@@ -482,6 +416,12 @@ def score_layout(a, work):
         return {"failed": True, "exit": code, "seconds": round(seconds, 1),
                 "error": "router did not produce a successful result"}
     copy_rules(rules, routed)
+    widened = None
+    if getattr(a, "widths", False):
+        from widen import widen
+        b = load(routed)
+        widened = widen(b, reference_widths(b, load(a.reference or a.board)))
+        save(b, routed)
     fill(routed)
     unrouted, after, routed_report = drc(routed, work)
     b = load(routed)
@@ -508,6 +448,8 @@ def score_layout(a, work):
               "via_positions": sorted(({"x": v.GetPosition().x / 1e6, "y": v.GetPosition().y / 1e6}
                                        for v in vias), key=lambda p: (p["x"], p["y"])),
               "pours": pours, "seconds": round(seconds, 1), "exit": code}
+    if widened is not None:
+        result["widths"] = widened
     a.out.parent.mkdir(parents=True, exist_ok=True)
     copy_rules(rules, a.out)
     shutil.copyfile(routed, a.out)
@@ -552,7 +494,7 @@ def main():
     p.add_argument("--python", default="python", help="Python with KiCadRoutingTools' requirements")
     p.add_argument("--reference", type=Path, help="original layout; faults it already has are excused")
     p.add_argument("--rules", type=Path); p.add_argument("--passes", type=int)
-    p.add_argument("--widths", action="store_true", help="infer routing widths from the reference or input board")
+    p.add_argument("--widths", action="store_true", help="afterwards widen each net towards its width on the reference board")
     p.add_argument("--fast", action="store_true", help="screen with at most six passes, no fanout and no optimizer")
     p.add_argument("--fanout", choices=["on", "off", "both"],
                    help="bring every pin out to a via first; 'both' routes each way and keeps the better (default: on, off with --fast)")
