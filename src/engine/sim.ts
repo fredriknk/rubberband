@@ -50,6 +50,8 @@ export interface RefineOptions {
   heat?: number;
   hot?: Pt[];
   hotRadius?: number;
+  /** Millimetres of band length that moving a part 1 mm, or turning it 90 degrees, must be worth. */
+  stay?: number;
   routingMargins?: readonly RoutingMargin[];
 }
 
@@ -135,6 +137,7 @@ export class Sim {
   private congestionGrid: CongestionGrid | null = null;
   private congestionWeight = 0;
   private refineRun: Required<Omit<RefineOptions, 'routingMargins'>> | null = null;
+  private anchors?: { cx: number; cy: number; rot: number }[];
   private routingMargins?: readonly RoutingMargin[];
   private routingRadii: number[] = [];
   private shown: { cx: number; cy: number; rot: number }[] = [];
@@ -255,10 +258,16 @@ export class Sim {
   }
 
   /** Anneal from a legal grid placement without running the physics phase. */
-  refine(start: Pose[], { seed, ticks = 300, heat = 0.3, hot = [], hotRadius = 4, routingMargins }: RefineOptions): void {
+  refine(start: Pose[], { seed, ticks = 300, heat = 0.3, hot = [], hotRadius = 4, stay = 0, routingMargins }: RefineOptions): void {
     this.held = -1;
     this.restart(start, seed);
-    this.refineRun = { seed, ticks, heat, hot: hot.map(p => ({ ...p })), hotRadius };
+    this.refineRun = { seed, ticks, heat, hot: hot.map(p => ({ ...p })), hotRadius, stay };
+    this.anchors = this.bodyPositions();
+    if (stay) {
+      // Existing overlaps and connector positions are the designer's choice, unless they break a hard rule.
+      const held = this.b.map((_, i) => this.hardFits(i) && (!!this.board.parts[i].connector || !this.fits(i)));
+      this.pinned = this.pinned.map((pin, i) => pin || held[i]);
+    }
     if (routingMargins?.some(margin => margin.some(value => value > 0))) {
       const margins: RoutingMargin[] = routingMargins.map(margin => [...margin]);
       this.routingMargins = margins;
@@ -1030,6 +1039,11 @@ export class Sim {
     for (const i of parts) if (this.b[i].rot % 90 && !this.availableRails(i)) c += 0.3 * this.params.detent; // 45s are fine, 90s are nicer
     if (this.settleGrouping && this.schematicGrouping) c += this.settleGrouping * this.schematicGrouping.local(parts);
     if (this.routingMargins) c += this.routingSpace(parts, this.routingMargins);
+    const stay = this.refineRun?.stay;
+    if (stay) for (const i of parts) {
+      const b = this.b[i], home = this.anchors![i];
+      c += stay * (Math.hypot(b.cx - home.cx, b.cy - home.cy) + angleError(b.rot, home.rot) / 90);
+    }
     if (this.wishes) c += this.wishes.local(parts, this.settleGrouping, this.fill);
     return c;
   }

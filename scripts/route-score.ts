@@ -243,7 +243,7 @@ try {
       const t = performance.now();
       const f = await pool.place({ board, start: startFor(start, seed), seed,
         settings: plan.weighted(profiles[0]) ? { priority: 1, ...settings } : settings, pinned: pin,
-        ...(refine ? { refine: {} } : {}) });
+        refine });
       const placement = { name, variant, seed, legal: f.legal, cost: f.cost, crossings: f.crossings, length: f.length, poses: f.poses,
         seconds: (performance.now() - t) / 1000 };
       run.placements.push(placement);

@@ -6,6 +6,7 @@ import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 import { mechanicalShortfalls } from '../src/engine/wishes.ts';
 import { simSettings } from './pool.ts';
+import type { PlaceJob } from './pool.ts';
 import { compareFaults, compareRoutes, faults, isFaultFree } from './ranking.ts';
 import { DUPLICATE_DISTANCE, layoutDistance } from './rough.ts';
 import type { RouteScore, RoutingResult } from './routing.ts';
@@ -13,7 +14,7 @@ import type { RouteScore, RoutingResult } from './routing.ts';
 interface Profile {
   start: string;
   gaps?: string;
-  refine?: true;
+  refine?: PlaceJob['refine'];
   critical?: true;
   preference: 'score' | 'area' | 'vias' | 'wishes' | 'movement';
 }
@@ -24,7 +25,7 @@ export const profiles = {
   'low-cost': { start: 'human', preference: 'vias' },
   signal: { start: 'human', critical: true, preference: 'score' },
   mechanical: { start: 'human', preference: 'wishes' },
-  preserve: { start: 'human', gaps: '0', refine: true, preference: 'movement' },
+  preserve: { start: 'human', gaps: '0,-0.2', refine: { stay: 1 }, preference: 'movement' },
 } satisfies Record<string, Profile>;
 
 export type ProfileName = keyof typeof profiles;
@@ -46,7 +47,7 @@ export function profilePlan(flags: Flags, count = flags.profile.length ? 3 : 1) 
   });
   if (new Set(custom.map(([name]) => name.toLowerCase())).size !== custom.length) throw new Error('--variant names must be unique');
   const weighted = (name: ProfileName) => !flags['no-critical'] && !!(flags.critical || flags.weight.length || (profiles[name] as Profile).critical);
-  const variants = new Map<string, { variant: string; start: string; settings: Partial<SimParams>; refine?: true; profiles: ProfileName[] }>();
+  const variants = new Map<string, { variant: string; start: string; settings: Partial<SimParams>; refine?: PlaceJob['refine']; profiles: ProfileName[] }>();
   const variantNames = new Set<string>();
   for (const name of names) {
     const { start, gaps, refine }: Profile = profiles[name];

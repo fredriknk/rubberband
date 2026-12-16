@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { toWorld } from '../src/engine/geometry.ts';
 import type { Board } from '../src/engine/types.ts';
 import { loadBoard } from '../scripts/board.ts';
+import { place } from '../scripts/place-worker.ts';
 import { layoutMeasures, profilePlan, profiles, rankProfile, selectLayouts, tradeoffTable } from '../scripts/profiles.ts';
 import type { ProfileName } from '../scripts/profiles.ts';
 import { compareRoutes } from '../scripts/ranking.ts';
@@ -57,7 +58,7 @@ test('profile variants share work and explicit flags override defaults', () => {
   assert.equal(shared.count, 3);
   assert.equal(shared.variants.length, 5);
   assert.deepEqual(shared.variants[0].profiles, ['balanced', 'low-cost', 'compact']);
-  assert.equal(profilePlan({ ...flags, profile: ['preserve'] }).variants[0].refine, true);
+  assert.equal(profilePlan({ ...flags, profile: ['preserve'] }).variants[0].refine?.stay, 1);
   assert.deepEqual(profilePlan({ ...flags, profile: ['compact', 'mechanical'], start: 'random', variant: ['own:gap=0.7,grouping=0'] }).variants,
     [{ variant: 'own', start: 'random', settings: { gap: 0.7, grouping: 0 }, refine: undefined, profiles: ['compact', 'mechanical'] }]);
   assert.deepEqual(profilePlan({ ...flags, profile: ['compact'], gaps: '0.8' }).variants.map(v => v.settings), [{ gap: 0.8 }]);
@@ -125,4 +126,15 @@ test('profile results appear in the run report and profile changes prevent resum
   assert.match(html, /best score<\/dt><dd>115/);
   assert.doesNotMatch(html, /Critical \(mm\)/);
   assert.throws(() => openRun(join(out, 'profiles'), { ...config, resume: true, settings: { ...settings, profiles: ['balanced', 'compact'] } }), /settings changed/);
+});
+
+test('preserve keeps connectors in place and moves the rest only a little', () => {
+  const { pinned } = loadBoard(fixture), human = board.starts.human;
+  const { settings, refine } = profilePlan({ ...flags, profile: ['preserve'] }).variants[0];
+  const placed = place({ board, start: human, seed: 1, settings, pinned, refine }, compiled);
+  assert.ok(placed.legal);
+  const moves = placed.poses.map((p, i) => Math.hypot(p.x - human[i].x, p.y - human[i].y));
+  assert.ok(moves.some(mm => mm > 0.05));
+  assert.ok(moves.reduce((a, b) => a + b) / moves.length < 1);
+  board.parts.forEach((p, i) => { if (p.connector) assert.ok(moves[i] < 1e-6); });
 });
