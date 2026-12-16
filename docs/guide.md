@@ -148,7 +148,7 @@ node scripts/shrink.ts board.json my.kicad_pcb smaller --goal unrouted=0,violati
 
 Parts beside a stationary edge keep their offset from that edge when pinned. With `--edges left,top`, for example, the right and bottom edges stay at their exact coordinates. The [constraints guide](constraints.md#resizing) describes how rule areas follow the new outline.
 
-The search prints the closest rejected size and what blocked it when the checks identify a rule, a part or a routing hot spot. `shrink.json` records the attempts and the winner's resized reference and constraints alongside the routed board in `best/`. The search can miss a smaller board. Repeat measurements start from an independent randomized layout per seed and use one placement per gap. The report includes the pass count and the range of track lengths, via counts and scores across successful runs.
+The search prints the closest rejected size and what blocked it when the checks identify a rule, a part or a routing hot spot. `shrink.json` records the attempts and the winner's resized reference and constraints alongside the routed board in `best/`. The search can miss a smaller board. Each repeat searches the size again with new random starts and the same effort, so it costs about as much as one size in the search. The report includes the pass count and the range of track lengths, via counts and scores across successful runs.
 
 To forget the original outline, swap it for a plain rectangle first. Start larger than you expect to end up, and try a few shapes:
 

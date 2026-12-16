@@ -27,7 +27,7 @@ interface Layout {
 interface Candidate { poses: Pose[]; gap: number; seed: number; cost: number }
 interface Attempt extends Reduction {
   width: number; height: number; areaPercent: number | null; retry: number;
-  pass: boolean; best?: Route; problem?: string; seed?: number;
+  pass: boolean; best?: Route; problem?: string; sample?: number;
 }
 
 const { values: v, positionals } = parseArgs({ allowPositionals: true, options: {
@@ -117,18 +117,18 @@ function report(attempt: Attempt): void {
   attempts.push(attempt);
   const { width, height, areaPercent, pass, problem, best } = attempt;
   const score = best && `score ${best.score}, open ${best.unrouted}, hard ${best.hard}, violations ${best.violations}, vias ${best.vias}, track ${best.track_mm} mm`;
-  const label = attempt.seed === undefined ? attempt.retry ? ' (retry)' : '' : ` (seed ${attempt.seed})`;
+  const label = attempt.sample === undefined ? attempt.retry ? ' (retry)' : '' : ` (repeat ${attempt.sample})`;
   console.log(`${width.toFixed(2)} × ${height.toFixed(2)} mm, ${areaPercent?.toFixed(1) ?? '—'}% area, ${pass ? 'PASS' : 'FAIL'}${label} — ${[score, problem].filter(Boolean).join('. ')}`);
 }
 
-async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout> | null, sampleSeed?: number): Promise<Judgement<Layout>> {
+async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout> | null, sample?: number): Promise<Judgement<Layout>> {
   const { dx, dy } = reduction;
   let rejected = '';
   const board = shrinkBoard(original, dx, dy, prefixes, moveMountingHoles,
     { edges, pinned, groups: compiled.lockedGroups, reject: reason => { rejected = reason; } });
   const area = board ? boardArea(board) : null;
   const attempt: Attempt = { dx, dy, width: width - dx, height: height - dy,
-    areaPercent: area === null ? null : 100 * area / originalArea, retry, pass: false, seed: sampleSeed };
+    areaPercent: area === null ? null : 100 * area / originalArea, retry, pass: false, sample };
   const fail = (problem: string, canRetry = true) => {
     report({ ...attempt, problem }); return { result: null, retry: canRetry };
   };
@@ -140,7 +140,7 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
 
   const dir = join(work, String(++folders));
   mkdirSync(dir);
-  const fresh = (seed: number) => (sampleSeed !== undefined || v.start === 'random' ? scramble(board, seed) : board.starts[v.start])
+  const fresh = (seed: number) => (sample !== undefined || v.start === 'random' ? scramble(board, seed) : board.starts[v.start])
     .map((p, i) => pinned[i] ? board.starts.human[i] : p);
   const wx = dx - (warm?.reduction.dx ?? 0), wy = dy - (warm?.reduction.dy ?? 0);
   const prevMoves = warm && wx >= 0 && wy >= 0 ? edgeMoves(warm.reduction.dx, warm.reduction.dy, edges) : null;
@@ -153,9 +153,9 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
     })) : null;
 
   const attemptGap = async (gap: number) => Promise.all(
-    Array.from({ length: (sampleSeed === undefined ? placementTries : 1) + (squeeze ? 1 : 0) }, (_, k) => {
+    Array.from({ length: placementTries + (squeeze ? 1 : 0) }, (_, k) => {
       const i = squeeze ? k - 1 : k;
-      const seed = sampleSeed ?? retry * (placementTries + 1) + i + 2;
+      const seed = (sample ?? 0) * 1_000_000 + retry * (placementTries + 1) + i + 2;
       const start = i === -1 ? squeeze! : fresh(seed);
       return pool.place({ board, start, seed, settings: { ...settings, gap, moveMountingHoles }, pinned, compiled: rules })
         .then(p => ({ ...p, gap, seed }));
@@ -169,7 +169,7 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
     const hard = checkConstraints(board, rules, tight[0].poses).slice(0, 3)
       .map(r => `${r.parts.join(', ')} ${r.detail}`);
     return fail([diagnosis.proof ?? 'No legal placement found', refs.length && `Conflicting parts are ${refs.join(', ')}`,
-      ...diagnosis.restrictions, ...hard].filter(Boolean).join('. '), false);
+      diagnosis.restrictions.length && `Limited by ${diagnosis.restrictions.join(', ').toLowerCase()}`, ...hard.map(h => h.replace(/\.$/, ''))].filter(Boolean).join('. '), false);
   }
   const placed = [...tight, ...(await Promise.all([minGap + 0.1, minGap + 0.25].map(attemptGap))).flat()].filter(p => p.legal);
   const spacing = placed.map(p => connectorSpacing(board, p.poses, minConnectorGap));
@@ -289,7 +289,7 @@ if (best && repeat) {
   }
   for (const size of sizes) {
     const first = attempts.length;
-    for (let i = 0; i < repeat; i++) await judge(size, 0, null, 1_000_001 + i);
+    for (let i = 1; i <= repeat; i++) await judge(size, 0, null, i);
     const trials = attempts.slice(first);
     const passed = trials.flatMap(a => a.pass && a.best ? [a.best] : []);
     const spread = (key: 'score' | 'vias' | 'track_mm') => passed.length
