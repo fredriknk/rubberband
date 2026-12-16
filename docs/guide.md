@@ -59,6 +59,9 @@ Open `scores/report.html` for the run status, metrics, route results and a previ
 | `--keep N` | 3 | Layouts per variant to route fully |
 | `--screen` | off | Quick-route a shortlist first and fully route only the best of it |
 | `--most N` | 12, or 40 without the rough router | Maximum quick routing attempts per variant. Preflight rejects are skipped and backfilled |
+| `--shortlist rough\|diverse` | rough | Choose which placements go to screening |
+| `--compare-shortlists N` | off | Fully route both shortlists and sample up to N other placements per variant |
+| `--adaptive --route-minutes N` | off | Route every finalist with the ordinary settings, then try alternatives within N minutes |
 | `--variant NAME:key=value,...` | three gaps | A named set of [placement settings](#placement-settings). Repeat it to compare sets |
 | `--gaps 0,0.3,0.6` | `0,0.3,0.6` | The gaps to try when no variant is given |
 | `--start NAME` | `human` | Where the parts start. `random` gives every try its own start, which crowded boards need |
@@ -71,7 +74,23 @@ Open `scores/report.html` for the run status, metrics, route results and a previ
 
 Use `--resume` with the same output folder, inputs and search options to continue an interrupted run. `--audit-rejects N` routes up to N preflight rejects as a check. If preflight rejects the entire shortlist and all its replacements, the candidates with the fewest faults get a route anyway.
 
+### Compare shortlists
+
+Use `--screen --shortlist diverse` to split a 12-place shortlist into five picks by rough score, two by placement cost, two by rough-router overlapping cells, one by weighted critical-net pad distance and two by geometry. The last two picks maximize the distance to the closest layout already picked. Shortlists of other sizes use the same proportions. When estimates have no overlap count or there are no weighted critical nets, the rough ranking fills the extra places. Critical-net detection uses the same rules as `--critical` and only affects the shortlist unless you ask for critical-net scoring.
+
+Both strategies remove near-duplicate placements within each variant, keeping the rough router's higher-ranked placement first. Distance is the largest difference across all footprints. For each footprint it is the greater of its translation divided by the board diagonal and its shortest rotation divided by 900 degrees. A distance of 0.01 admits up to 1% of the diagonal and 9° of rotation as near-duplicates. Footprint IDs match across layouts and each footprint keeps its side. Equal-value parts still have separate IDs. `rough` keeps the familiar rough-score ranking and reserves about a sixth of its places for low-cost placements.
+
+`--compare-shortlists 4` gives each strategy the same placements and up to `--most` full routes per variant. It routes each shared candidate once and samples up to four discarded layouts at evenly spaced rough ranks. Read `shortlist-comparison.json` for the best fault-first result per strategy and among the discarded sample. This mode measures shortlist quality directly with full routes. It skips quick screening and `--keep`.
+
 Compare completed or partial runs with `node scripts/compare-runs.ts scores-a scores-b`. The CPU-minute metric uses allocated cores and elapsed job time. Estimated routing time saved uses the rejection count and median quick-route time.
+
+### Adapt finalist routing
+
+Use `--adaptive --route-minutes 20` to give full routing a 20-minute wall-clock budget. Placement, quick screening and output rendering happen outside that budget. Every finalist and comparison board gets an ordinary route first. Use `--timeout` and `--jobs` to control how many ordinary routes can fit. Each wave needs its full router timeout plus up to three minutes for KiCad checks and output. A smaller budget can require a shorter timeout. An interrupted run charges the time its active routing attempts used before it resumes.
+
+The most competitive placements then try the opposite fanout setting and a different pass count. When the reference calls for wider nets, they also try routing with those widths from the start and routing at ordinary widths before widening. Each attempt is recorded with its settings, result, wall time and board in `results.json`. Successful cached attempts still participate in the same ranking. The winning artifacts come from the best attempt in fault-first order.
+
+Every attempt refills pours and runs KiCad DRC with the same saved project rules and the same reference fault exclusions. Widened tracks are checked after widening. The score ranks connectivity, violations and route cost using the same rules in every mode. Width coverage is reported by the widening step and does not add a ranking bonus or penalty.
 
 ### Shared routing options
 

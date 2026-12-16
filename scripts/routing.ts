@@ -35,7 +35,9 @@ export interface RouteScore extends CriticalRoute, RouteFaults {
   via_positions: Pt[];
   constraints?: unknown[];
 }
-export type RoutingResult = (RouteScore | (RouteFaults & { failed: true; error: string; exit?: number | string; seconds?: number; log?: string })) & {
+export type RoutingResult = (RouteScore | (RouteFaults & {
+  failed: true; error: string; exit?: number | string; seconds?: number; log?: string; budgetExpired?: true;
+})) & {
   preflight?: { faults: number; constraints?: unknown[] };
   cached?: boolean;
 };
@@ -49,7 +51,8 @@ export const routingFlags = {
 type Flags = { [K in keyof typeof routingFlags]?: K extends 'widths' ? boolean : K extends 'ground-net' ? string[] : string };
 
 export const python = () => process.env.KICAD_PYTHON ?? 'C:/Program Files/KiCad/10.0/bin/python.exe';
-export const runScript = (file: string, args: string[], seconds?: number) => runKicad(python(), ['-B', kicad(file), ...args], seconds);
+export const runScript = (file: string, args: string[], seconds?: number, attempts?: number) =>
+  runKicad(python(), ['-B', kicad(file), ...args], seconds, attempts);
 export const safeError = (message: string) => message
   .replace(/(?:[a-z]:[\\/]|\\\\)[^\r\n"'<>|]+|(?<![\w/])\/(?:[^/\s"'<>]+\/)+[^\s"'<>]*/gi, '[path]').slice(-2400);
 
@@ -63,7 +66,8 @@ function toolVersions(tool: string, rough?: string | null) {
     const result = spawnSync(binary, args, { encoding: 'utf8', timeout: 5000, windowsHide: true });
     return (result.stdout ?? '') + (result.stderr ?? '');
   };
-  const ki = version(cli, ['version']), fr = version(tool, ['--version']);
+  const ki = version(cli, ['version']), fr = version(tool, ['--version', '--profile.allow_telemetry=false',
+    '--profile.allow_contact=false', '--usage_and_diagnostic_data.disable_analytics=true', '--logging.file.enabled=false']);
   return {
     node: process.version,
     kicad: ki.match(/\d+\.\d+(?:\.\d+)?(?:[-.\w]+)?/)?.[0] ?? null,
@@ -122,6 +126,11 @@ export interface RouteMode {
   timeout: number;
   threads: number;
   fanout?: string;
+  fanoutOverride?: 'on' | 'off';
+  passes?: number;
+  widths?: boolean;
+  widthMode?: 'reference' | 'thin';
+  deadline?: number;
   giveUp?: number;
 }
 const positive = (value: string | undefined, name: string) => {
@@ -175,11 +184,19 @@ export function createRouting(out: string, source: string, flags: Flags, default
   const referenceCache = join(resolve(out), '.reference-cache', digest({ hashes: hashes.map(h => h.sha256), tools, scripts }));
   const cache = flags.cache && resolve(flags.cache);
   const parameters = (mode: RouteMode) => ({
-    fast: !!mode.fast, preflight: mode.preflight ?? 'report', widths: !!flags.widths, zones: zones ?? null,
-    ground: flags['ground-net'] ?? [], fanout: flags.fanout ?? mode.fanout ?? (mode.fast ? 'off' : 'on'),
+    fast: !!mode.fast, preflight: mode.preflight ?? 'report', widths: mode.widths ?? !!flags.widths, zones: zones ?? null,
+    ground: flags['ground-net'] ?? [], fanout: mode.fanoutOverride ?? flags.fanout ?? mode.fanout ?? (mode.fast ? 'off' : 'on'),
     threads: threads ?? mode.threads, timeout: (mode.fast ? fastTimeout : timeout) ?? mode.timeout,
-    passes: passes ?? (mode.fast ? 6 : 20), giveUp: mode.giveUp ?? null,
+    passes: mode.passes ?? passes ?? (mode.fast ? 6 : 20), giveUp: mode.giveUp ?? null,
+    ...(mode.widthMode ? { widthMode: mode.widthMode } : {}),
   });
+
+  async function hasWideNets() {
+    const result = await (defaults.run ?? runScript)('route.py', [source, '--reference', reference, '--width-plan',
+      ...(rules ? ['--rules', rules] : [])]);
+    if (!result.ok) throw new Error(safeError(result.stderr || 'could not read reference widths'));
+    return readWidthPlan(result.stdout).length > 0;
+  }
 
   async function apply(source: string, file: string, placed: string, board: Board, poses: Pose[], pinned: boolean[]) {
     const local = sidecar(source, '.rubberband.json');
@@ -219,8 +236,14 @@ export function createRouting(out: string, source: string, flags: Flags, default
       '--threads', String(p.threads), '--timeout', String(p.timeout), '--fanout', p.fanout, '--passes', String(p.passes), '--preflight', p.preflight,
       ...(p.zones ? ['--zones', p.zones] : []), ...p.ground.flatMap(net => ['--ground-net', net]),
       ...(rules ? ['--rules', rules] : []), ...(constraints ? ['--constraints', constraints] : []),
-      ...(p.widths ? ['--widths'] : []), ...(p.fast ? ['--fast'] : []), ...(p.giveUp ? ['--give-up', String(p.giveUp)] : [])];
-    const process = await (defaults.run ?? runScript)('route.py', args, routeLimit(p.timeout));
+      ...(p.widths ? ['--widths'] : []), ...(p.widthMode ? ['--width-mode', p.widthMode] : []),
+      ...(p.fast ? ['--fast'] : []), ...(p.giveUp ? ['--give-up', String(p.giveUp)] : [])];
+    const limit = routeLimit(p.timeout);
+    if (mode.deadline !== undefined && performance.now() + limit * 1000 > mode.deadline) {
+      return { failed: true, budgetExpired: true, error: 'routing budget expired before launch' };
+    }
+    if (mode.deadline !== undefined) args.push('--finish-by', String(Date.now() / 1000 + limit - 1));
+    const process = await (defaults.run ?? runScript)('route.py', args, limit, mode.deadline === undefined ? undefined : 1);
     const line = process.stdout.split(/\r?\n/).reverse().find(l => l.startsWith('{'));
     let result: RoutingResult | undefined;
     try { if (line) result = JSON.parse(line); } catch { /* Malformed output is a routing failure. */ }
@@ -242,5 +265,7 @@ export function createRouting(out: string, source: string, flags: Flags, default
     }
     return result;
   }
-  return { apply, route, inputs: hashes.map(h => h.file), tools, scripts, constraints, parameters };
+  return { apply, route, hasWideNets, inputs: hashes.map(h => h.file), tools, scripts, constraints, parameters };
 }
+
+const readWidthPlan = (stdout: string): string[] => JSON.parse(stdout.trim().split(/\r?\n/).at(-1)!);

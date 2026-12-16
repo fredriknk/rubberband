@@ -8,6 +8,8 @@ import type { Board, Pose } from '../src/engine/types.ts';
 import { compareRoutes, isFaultFree } from './ranking.ts';
 import { atomicWrite, digest, hash, protectInput, readJson, safeError, writeJson } from './routing.ts';
 import type { RoutingResult } from './routing.ts';
+import type { Criterion } from './rough.ts';
+import type { RouteAttempt } from './adaptive.ts';
 
 export interface PlacementRecord {
   name: string;
@@ -21,6 +23,7 @@ export interface PlacementRecord {
   seconds: number;
   roughScore?: number | null;
   roughRank?: number | null;
+  roughOverlaps?: number;
 }
 export interface Job {
   name: string;
@@ -31,6 +34,8 @@ export interface Job {
   crossings?: number;
   roughScore?: number;
   roughRank?: number;
+  shortlist?: Criterion;
+  compared?: { rough?: Criterion; diverse?: Criterion; discarded?: true };
   fast?: RoutingResult;
   rejection?: RoutingResult;
   override?: 'fallback' | 'audit';
@@ -39,6 +44,7 @@ export interface Job {
   finishedSeconds?: number;
   fastCpuSeconds?: number;
   fullCpuSeconds?: number;
+  attempts?: RouteAttempt[];
 }
 
 type Stage = 'placement' | 'screening' | 'full';
@@ -99,8 +105,12 @@ export function metrics(board: Board, placements: PlacementRecord[], screened: J
   const routed = results.filter(j => j.result), scored = routed.flatMap(j => j.result && !j.result.failed ? [j.result] : []);
   const best = winner(routed), bestRoute = best?.result;
   const clean = routed.filter(j => isFaultFree(j.result!));
-  const cleanTimes = clean.flatMap(j => j.finishedSeconds === undefined ? [] : [j.finishedSeconds]);
+  const cleanTimes = clean.flatMap(j => j.attempts
+    ? j.attempts.flatMap(a => a.result && isFaultFree(a.result) && a.finishedSeconds !== undefined ? [a.finishedSeconds] : [])
+    : j.finishedSeconds === undefined ? [] : [j.finishedSeconds]);
   const quickWinner = screened.filter(j => j.fast && !j.fast.failed && j.override !== 'audit').sort(byFast)[0];
+  const comparisonWinner = (mode: 'rough' | 'diverse') =>
+    routed.filter(j => j.compared?.[mode] && !j.result?.failed).sort(byFull)[0]?.compared?.[mode] ?? null;
   const human = routed.find(j => j.name === 'human')?.result;
   const bestPoses = placements.find(p => p.name === best?.name)?.poses;
   const rejected = screened.filter(j => j.rejection);
@@ -125,6 +135,10 @@ export function metrics(board: Board, placements: PlacementRecord[], screened: J
     constraintViolations: hasConstraints && bestRoute && !bestRoute.failed ? bestRoute.constraints?.length ?? null : null,
     roughRankOfQuickWinner: quickWinner?.roughRank ?? null,
     roughRankOfFullWinner: best?.roughRank ?? null,
+    shortlistOfQuickWinner: quickWinner?.shortlist ?? null,
+    shortlistOfFullWinner: best?.shortlist ?? null,
+    roughComparisonWinnerCriterion: comparisonWinner('rough'),
+    diverseComparisonWinnerCriterion: comparisonWinner('diverse'),
     utilizationFront: utilization('F'),
     utilizationBack: utilization('B'),
     improvementPerCpuMinute: cpuSeconds > 0 && human && bestRoute && isFaultFree(human) && isFaultFree(bestRoute) &&
@@ -133,7 +147,8 @@ export function metrics(board: Board, placements: PlacementRecord[], screened: J
     estimatedRoutingSecondsSaved: screened.length ? (quickMedian === null ? null : rejected.length * quickMedian) : null,
     auditedRejects: audited.length || null,
     falseRejections: audited.length ? audited.filter(j => isFaultFree(j.fast!)).length : null,
-    cacheHits: screened.length || routed.length ? [...screened.map(j => j.fast), ...routed.map(j => j.result)].filter(r => r?.cached).length : null,
+    cacheHits: screened.length || routed.length ? [...screened.map(j => j.fast),
+      ...routed.flatMap(j => j.attempts ? j.attempts.map(a => a.result) : [j.result])].filter(r => r?.cached).length : null,
     allocatedCpuMinutes: cpuSeconds > 0 ? cpuSeconds / 60 : null,
   };
 }
@@ -142,14 +157,20 @@ const escape = (value: unknown) => String(value ?? '—').replace(/[&<>"']/g, c 
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 function reportHtml(manifest: Manifest, data: ReturnType<typeof metrics>, screened: Job[], results: Job[], svg?: string) {
-  const rows = [...results.map(j => [j, 'Full', j.result] as const),
+  const rows = [...results.flatMap(j => [
+      [j, 'Full', j.result] as const,
+      ...(j.attempts ?? []).map(a => [j, a.strategy, a.result, a] as const),
+    ]),
     ...screened.flatMap(j => [
       ...(j.rejection ? [[j, 'Preflight', j.rejection] as const] : []),
       ...(j.fast ? [[j, j.override ?? 'Quick', j.fast] as const] : []),
     ])];
-  const body = rows.map(([j, stage, r]) => {
+  const body = rows.map(([j, stage, r, attempt]) => {
     const reason = r?.failed ? r.error + (r.exit === undefined ? '' : ' (exit ' + r.exit + ')') + (r.preflight ? ' (' + r.preflight.faults + ' placement faults, ' + (r.preflight.constraints?.length ?? 0) + ' constraint violations)' : '') : r?.cached ? 'Cache hit' : '';
-    return '<tr>' + [j.name, stage, r?.failed ? null : r?.score, r?.hard, r?.unrouted, r?.violations, reason]
+    const selection = j.compared ? Object.entries(j.compared).map(([mode, criterion]) => criterion === true ? mode : mode + ' / ' + criterion).join(', ') : j.shortlist;
+    const settings = attempt && [attempt.settings.fanout, attempt.settings.passes + ' passes',
+      attempt.seconds === undefined ? 'running' : attempt.seconds.toFixed(1) + ' s'].join(', ');
+    return '<tr>' + [j.name, stage, selection, r?.failed ? null : r?.score, r?.hard, r?.unrouted, r?.violations, [reason, settings].filter(Boolean).join(' · ')]
       .map(value => '<td>' + escape(value) + '</td>').join('') + '</tr>';
   }).join('');
   return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Rubberband run</title>' +
@@ -157,9 +178,9 @@ function reportHtml(manifest: Manifest, data: ReturnType<typeof metrics>, screen
     '<h1>' + escape(manifest.board) + '</h1><p>' + escape(manifest.status) + ' · ' + escape(manifest.stage) + '</p>' +
     (manifest.error ? '<p>' + escape(manifest.error) + '</p>' : '') +
     '<dl>' + Object.entries(data).map(([key, value]) => '<div><dt>' + escape(key.replace(/[A-Z]/g, m => ' ' + m.toLowerCase())) +
-      '</dt><dd>' + escape(value === null ? null : /(?:Rate|utilization)/i.test(key) ? (value * 100).toFixed(1) + '%' : Number(value.toFixed(3))) + '</dd></div>').join('') + '</dl>' +
+      '</dt><dd>' + escape(typeof value !== 'number' ? value : /(?:Rate|utilization)/i.test(key) ? (value * 100).toFixed(1) + '%' : Number(value.toFixed(3))) + '</dd></div>').join('') + '</dl>' +
     (svg ? '<figure><img alt="Human and best PCB layouts" src="data:image/svg+xml;base64,' + svg + '"></figure>' : '') +
-    '<section><table><thead><tr>' + ['Layout', 'Stage', 'Score', 'Hard', 'Open', 'Violations', 'Details'].map(s => '<th><button type="button">' + s + '</button></th>').join('') +
+    '<section><table><thead><tr>' + ['Layout', 'Stage', 'Shortlist', 'Score', 'Hard', 'Open', 'Violations', 'Details'].map(s => '<th><button type="button">' + s + '</button></th>').join('') +
     '</tr></thead><tbody>' + body + '</tbody></table></section>' +
     '<script>document.querySelectorAll("th button").forEach((b,i)=>b.onclick=()=>{const t=document.querySelector("tbody"),d=b.dataset.dir==="1"?-1:1;document.querySelectorAll("th").forEach(h=>h.removeAttribute("aria-sort"));b.dataset.dir=d;b.parentNode.setAttribute("aria-sort",d===1?"ascending":"descending");[...t.rows].sort((a,c)=>{const x=a.cells[i].textContent,y=c.cells[i].textContent;return d*(x!==""&&y!==""&&Number.isFinite(+x)&&Number.isFinite(+y)?x-y:x.localeCompare(y,undefined,{numeric:true}))}).forEach(r=>t.append(r))})</script></html>';
 }
@@ -174,6 +195,8 @@ export function openRun(out: string, config: {
   const inputs = Object.fromEntries(Object.entries(config.inputFiles).map(([key, file]) => [key, { file: basename(file), sha256: hash(file) }]));
   const settingsHash = digest(config.settings);
   const existing = load<Manifest | null>('manifest.json', null);
+  const previousEnd = existing?.end;
+  const previousStatus = existing?.status;
   if (config.resume) {
     if (!existing) throw new Error('--resume requires an existing run manifest');
     const hashes = (files: Record<string, Input>) => digest(Object.entries(files).map(([key, { sha256 }]) => [key, sha256]));
@@ -228,7 +251,7 @@ export function openRun(out: string, config: {
   checkpoint();
   process.once('SIGINT', interrupt).once('SIGTERM', interrupt);
   return {
-    manifest, placements, screened, results, elapsed, path, protect,
+    manifest, placements, screened, results, elapsed, path, protect, previousEnd, previousStatus,
     save(file: 'placements' | 'screened' | 'results') { save(file); checkpoint(); },
     stage(stage: Stage) {
       const stages: Stage[] = ['placement', 'screening', 'full'];

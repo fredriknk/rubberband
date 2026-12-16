@@ -14,6 +14,7 @@ from pathlib import Path
 import pcbnew
 
 import route
+from router_rules import isolation_distance
 
 MM = 1_000_000
 PIECE = MM  # a track is split into pieces this long, so one tight spot does not narrow all of it
@@ -107,9 +108,11 @@ def join(board, pieces):
             last = piece
 
 
-def widen(board, wanted):
+def widen(board, wanted, isolation=()):
     """Returns per net: wanted width, track length and the length that got there, mm."""
     obstacles = Obstacles(board)
+    names = {net.GetNetCode(): net.GetNetname() for net in board.GetNetsByName().values()} if isolation else {}
+    reach = max((int(distance * MM) for _, _, distance in isolation), default=0)
     jobs = [t for t in board.GetTracks() if t.GetClass() != "PCB_VIA" and wanted.get(str(t.GetNetname()), 0) > t.GetWidth()]
     # The widest nets choose first.
     jobs.sort(key=lambda t: (-wanted[str(t.GetNetname())], str(t.GetNetname()), -t.GetLength()))
@@ -118,7 +121,10 @@ def widen(board, wanted):
         net, narrow = str(job.GetNetname()), job.GetWidth()
         goal, pieces = wanted[net], split(board, job)
         for piece in pieces:
-            near = obstacles.near(piece, goal + MM)
+            near = obstacles.near(piece, goal + max(MM, reach))
+            if isolation:
+                near = [(netcode, shape, max(clearance, int(isolation_distance(isolation, net, names[netcode]) * MM))
+                         if netcode in names else clearance) for netcode, shape, clearance in near]
             best = narrow
             if fits(piece, goal, near):
                 best = goal

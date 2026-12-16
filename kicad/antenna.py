@@ -169,9 +169,10 @@ def findings(board, reference, data):
         old_parts, old_tracks, old_pours = usage.get(key, ((), (), ()))
         parts, tracks, pours = occupants(board, owner, shape)
         ref = owner.GetReference()
+        unguarded = any((old_parts, old_tracks, old_pours))  # no rule area, so the router may use the strip
         for part in parts:
             yield dict(rule="antenna", parts=[ref, part], detail="part enters the antenna margin", soft=bool(old_parts))
         for kind in sorted(set(tracks)):
-            yield dict(rule="antenna", parts=[ref], detail=f"{kind} enters the antenna margin", soft=bool(old_tracks))
+            yield dict(rule="antenna", parts=[ref], detail=f"{kind} enters the antenna margin", soft=unguarded)
         for name in sorted(set(pours)):
-            yield dict(rule="antenna", parts=[ref], detail=f"pour {name!r} enters the antenna margin", soft=bool(old_pours))
+            yield dict(rule="antenna", parts=[ref], detail=f"pour {name!r} enters the antenna margin", soft=unguarded)

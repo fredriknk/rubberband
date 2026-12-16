@@ -7,7 +7,7 @@ import type { Accepted, Judgement, Reduction } from '../src/engine/shrink.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 import { scramble } from './scramble.ts';
 import { CORES, Pool, simSettings } from './pool.ts';
-import { findRoughRouter, rank, shortlist } from './rough.ts';
+import { distinctLayouts, findRoughRouter, rank, shortlist } from './rough.ts';
 import { compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
 import { boardInputs, createRouting, routingFlags, runScript, saveBest } from './routing.ts';
 import type { RouteScore } from './routing.ts';
@@ -129,9 +129,10 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
   const distinct = [...new Map(candidates.map(c => [JSON.stringify(c.poses), c])).values()];
   const threads = Math.min(jobs, distinct.length);
   const estimates = roughRouter ? await pool.run(() => rank(board, distinct.map(c => c.poses), threads, roughRouter), threads) : null;
-  const selected = estimates ? shortlist(distinct, estimates, SAMPLE).map(c => c.layout) : distinct;
+  const ranked = distinctLayouts(board, distinct, estimates);
+  const selected = shortlist(board, distinct, estimates, ranked, estimates ? SAMPLE : ranked.length, 'rough').map(c => c.layout);
   const picked = new Set(selected);
-  const ordered = [...selected, ...(estimates ?? []).map(e => distinct[e.index]).filter(c => !picked.has(c))];
+  const ordered = [...selected, ...ranked.map(i => distinct[i]).filter(c => !picked.has(c))];
 
   let source = pcb;
   if (dx || dy) {
