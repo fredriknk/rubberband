@@ -137,6 +137,12 @@ def owned_boxes(b):
     return boxes
 
 
+def rules(b):
+    """Default track width, clearance and via diameter, for judging how much room tracks need."""
+    c = b.GetDesignSettings().m_NetSettings.GetDefaultNetclass()
+    return {"track": r(c.GetTrackWidth()), "clearance": r(c.GetClearance()), "via": r(c.GetViaDiameter())}
+
+
 def main(name, out, src, *extra):
     b = pcbnew.LoadBoard(src)
     edge, holes = outline(b)
@@ -168,7 +174,7 @@ def main(name, out, src, *extra):
         starts[k] = [by[p["id"]] for p in parts]
     with open(out, "w", encoding="utf-8") as fh:
         json.dump({"name": name, "outline": edge, "holes": holes, "edgeClearance": clearance,
-                   "layers": b.GetCopperLayerCount(), "parts": parts, "starts": starts},
+                   "layers": b.GetCopperLayerCount(), "rules": rules(b), "parts": parts, "starts": starts},
                   fh, separators=(",", ":"), ensure_ascii=False)
     print(name, len(parts), "parts", len(edge), "outline points")
 

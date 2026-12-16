@@ -56,6 +56,8 @@ export interface Board {
   edgeClearance?: number;
   /** Copper layer count. Default 2. */
   layers?: number;
+  /** Default track width, clearance and via diameter, mm. */
+  rules?: { track: number; clearance: number; via: number };
   /** Explicit net weights for priority placement, in place of automatic detection. */
   weights?: Record<string, number>;
   parts: Part[];
