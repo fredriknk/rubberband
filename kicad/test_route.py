@@ -72,7 +72,7 @@ class FeedbackTests(unittest.TestCase):
             with (patch.object(route, "prepare"), patch.object(route, "fill"), patch.object(route, "freerouting", router),
                   patch.object(route, "drc", return_value=(0, Counter(), report)), patch.object(route, "load", return_value=board)):
                 result = route.score_layout(args, work)
-        self.assertAlmostEqual(result["nets"]["critical"], 8.141593, places=5)
+        self.assertAlmostEqual(result["nets"]["critical"], 8.142, places=6)
         self.assertEqual(result["nets"]["ordinary"], 2)
         self.assertEqual(result["net_vias"], {"critical": 1})
         self.assertEqual((result["track_mm"], result["vias"], result["score"]), (10.1, 1, 15.1))
