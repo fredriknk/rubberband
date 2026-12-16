@@ -51,14 +51,14 @@ node scripts/route-score.ts board.json my.kicad_pcb scores --pin H --start rando
   --variant even:gap=0.2 --variant halo:gap=0.15,halo=0.6
 ```
 
-The winner is `scores/best.kicad_pcb`. `results.json` holds every fully routed layout, and `screened.json` the quick routes.
+Open `scores/report.html` for the run status, metrics, route results and a preview. The winning placement is in `scores/best/board.kicad_pcb`, with its project, any custom rules, DRC and SVG. `placements.json` records every placement try, `screened.json` records quick routes and preflight rejects, and `results.json` records full routes. Leave out `scores` to create a new folder under `runs/<date>-<board>-NNN`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--tries N` | 8 | Placements per variant |
 | `--keep N` | 3 | Layouts per variant to route fully |
 | `--screen` | off | Quick-route a shortlist first and fully route only the best of it |
-| `--most N` | 12, or 40 without the rough router | Length of that shortlist, per variant |
+| `--most N` | 12, or 40 without the rough router | Maximum quick routing attempts per variant. Preflight rejects are skipped and backfilled |
 | `--variant NAME:key=value,...` | three gaps | A named set of [placement settings](#placement-settings). Repeat it to compare sets |
 | `--gaps 0,0.3,0.6` | `0,0.3,0.6` | The gaps to try when no variant is given |
 | `--start NAME` | `human` | Where the parts start. `random` gives every try its own start, which crowded boards need |
@@ -68,6 +68,16 @@ The winner is `scores/best.kicad_pcb`. `results.json` holds every fully routed l
 | `--widths` | off | Widen [power tracks](#power-tracks) afterwards |
 | `--critical`, `--weight` | off | Favour [critical nets](#critical-nets) |
 | `--jobs N` | all threads but two | How much of the computer to use |
+
+Use `--resume` with the same output folder, inputs and search options to continue an interrupted run. `--audit-rejects N` routes up to N preflight rejects as a check. If preflight rejects the entire shortlist and all its replacements, the candidates with the fewest faults get a route anyway.
+
+Compare completed or partial runs with `node scripts/compare-runs.ts scores-a scores-b`. The CPU-minute metric uses allocated cores and elapsed job time. Estimated routing time saved uses the rejection count and median quick-route time.
+
+### Shared routing options
+
+`route-score.ts`, `improve.ts`, `shrink.ts`, `blocks.ts` and `spring.ts` accept `--zones preserve|rebuild|standardized`, repeatable `--ground-net NAME`, `--constraints FILE`, `--reference FILE`, `--rules FILE` and `--widths`. `shrink.ts` defaults to `--zones rebuild` because it changes the outline. Use `--fanout on|off|both`, `--threads N`, `--passes N`, `--timeout SECONDS` and `--fast-timeout SECONDS` to override routing limits.
+
+`--cache DIR` reuses placed boards and successful routes across runs with matching inputs and settings. Each search uses a `best/board.kicad_pcb` output when it finds a winner.
 
 Start with your original position only if you want something close to it. Use `--start random` for a fresh layout.
 
@@ -222,7 +232,7 @@ Good starting points are `gap=0.2`, and `gap=0.15,halo=0.6` for boards with big 
 ## Draw a board
 
 ```powershell
-& $py kicad/render.py boards.svg Human=scores/human-routed.kicad_pcb Best=scores/best.kicad_pcb
+& $py kicad/render.py boards.svg Human=scores/human-routed.kicad_pcb Best=scores/best/board.kicad_pcb
 ```
 
 Front tracks are red, back tracks blue. Copper pours are drawn faintly underneath, so that the tracks stay visible.

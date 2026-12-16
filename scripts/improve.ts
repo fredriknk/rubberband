@@ -1,28 +1,17 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { RUN_TICKS, Sim } from '../src/engine/sim.ts';
 import { criticalWeights, withCriticalScore } from './critical.ts';
-import type { CriticalRoute } from './critical.ts';
 import { compareRoutes, isFaultFree } from './ranking.ts';
-import type { RouteFaults } from './ranking.ts';
-import { CORES, routeLimit, runKicad, simSettings } from './pool.ts';
+import { CORES, simSettings } from './pool.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose, Pt } from '../src/engine/types.ts';
 
-interface HotSpot extends Pt { kind: string; refs: string[] }
-export interface RouteScore extends CriticalRoute, RouteFaults {
-  failed?: false;
-  score: number;
-  unrouted: number;
-  violations: number;
-  vias: number;
-  track_mm: number;
-  hot: HotSpot[];
-  via_positions: Pt[];
-}
-type Routing = RouteScore | (RouteFaults & { failed: true; error: string; exit?: string | number; log?: string });
+import { createRouting, routingFlags, saveBest } from './routing.ts';
+import type { RouteScore, RoutingResult as Routing } from './routing.ts';
+export type { RouteScore } from './routing.ts';
+
 export interface Candidate {
   id: string;
   poses: Pose[];
@@ -31,7 +20,7 @@ export interface Candidate {
   seed?: number;
 }
 interface Ranked { candidate: Candidate; full: RouteScore }
-interface Trial { candidate: Candidate; fast?: Routing; full?: Routing }
+interface Trial { candidate: Candidate; fast?: Routing; rejection?: Routing; full?: Routing }
 interface Round {
   number: number;
   shake: boolean;
@@ -47,7 +36,7 @@ interface SearchOptions {
   expired?: () => boolean;
 }
 type Propose = (parent: Ranked, seed: number, child: number, shake: boolean) => Candidate | undefined;
-type Judge = (candidate: Candidate, mode: 'fast' | 'full') => Promise<Routing>;
+type Judge = (candidate: Candidate, mode: 'fast' | 'full', fallback?: boolean) => Promise<Routing>;
 
 const poseKey = (poses: Pose[]) => JSON.stringify(poses.map(({ x, y, rot }) =>
   [Math.round(x * 1e6), Math.round(y * 1e6), Math.round(((rot % 360 + 360) % 360) * 1e6) % 360_000_000]));
@@ -92,6 +81,17 @@ export async function improve(
     await parallel(trials, options.jobs, async trial => {
       if (!expired()) trial.fast = await judge(trial.candidate, 'fast');
     });
+    if (trials.length && trials.every(t => t.fast?.rejected) && !expired()) {
+      const count = (trial: Trial) => (trial.fast?.preflight?.faults ?? Infinity) + (trial.fast?.preflight?.constraints?.length ?? 0);
+      const fallback = [...trials].sort((a, b) => count(a) - count(b)).slice(0, Math.max(2, options.beam));
+      console.log('All candidates rejected by preflight; routing the ' + fallback.length + ' with the fewest faults');
+      await parallel(fallback, options.jobs, async trial => {
+        if (!expired()) {
+          trial.rejection = trial.fast;
+          trial.fast = await judge(trial.candidate, 'fast', true);
+        }
+      });
+    }
     const shortlist = trials.flatMap(trial => trial.fast && !trial.fast.failed ? [{ trial, fast: trial.fast }] : [])
       .sort((a, b) => compareRoutes(a.fast, b.fast))
       .slice(0, Math.max(2, options.beam)).map(({ trial }) => trial);
@@ -167,7 +167,7 @@ function placementProposer(board: Board, pinned: boolean[], params: Partial<SimP
 
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
-    from: { type: 'string' }, start: { type: 'string' }, widths: { type: 'boolean' }, reference: { type: 'string' },
+    from: { type: 'string' }, start: { type: 'string' }, ...routingFlags,
     rounds: { type: 'string', default: '6' }, children: { type: 'string', default: '10' },
     beam: { type: 'string', default: '2' }, jobs: { type: 'string', default: String(CORES) },
     pin: { type: 'string', default: '' }, set: { type: 'string', default: '' },
@@ -189,9 +189,6 @@ async function main() {
     rounds: positive('rounds'), children: positive('children'), beam: positive('beam'), jobs: positive('jobs'),
     expired: () => Date.now() >= deadline,
   };
-  const freerouting = process.env.FREEROUTING;
-  if (!freerouting) throw new Error('set FREEROUTING to the Freerouting CLI executable');
-  const python = process.env.KICAD_PYTHON ?? 'C:/Program Files/KiCad/10.0/bin/python.exe';
   const board: Board = JSON.parse(readFileSync(json, 'utf8'));
   const weights = criticalWeights(board, values.critical, values.weight);
   const reference = resolve(pcb), out = resolve(directory);
@@ -214,44 +211,27 @@ async function main() {
   const pinned = board.parts.map(part => part.locked || prefixes.some(prefix => part.ref.startsWith(prefix)));
   const poses = start.map((pose, i) => pinned[i] ? board.starts.human[i] : pose);
   const settings = { ...(weights ? { priority: 1 } : {}), ...simSettings(new Sim(board, poses).params, values.set) };
-  const kicad = (script: string) => fileURLToPath(new URL(`../kicad/${script}`, import.meta.url));
-  const run = (args: string[], seconds?: number) => runKicad(python, ['-B', ...args], seconds);
+  const routing = createRouting(out, reference, values);
   mkdirSync(out, { recursive: true });
-  const file = (id: string, name: string) => join(out, `${id}${name}`);
-  const writePoses = (path: string, values: Pose[]) => writeFileSync(path, JSON.stringify({
-    poses: Object.fromEntries(board.parts.flatMap((part, i) => pinned[i] ? [] : [[part.id, values[i]]])),
-  }));
-  const judge: Judge = async (candidate, mode) => {
-    const poseFile = file(candidate.id, '.json');
-    const placed = file(candidate.id, '-placed.kicad_pcb');
-    if (mode === 'fast' || candidate.id === 'start') {
-      writePoses(poseFile, candidate.poses);
-      const applied = await run([kicad('apply.py'), reference, poseFile, placed, '--clear-routing']);
-      if (!applied.ok) return { failed: true, error: [applied.stdout, applied.stderr].join('\n').trim() };
+  const file = (id: string, name: string) => join(out, id + name);
+  const judge: Judge = async (candidate, mode, fallback = false) => {
+    const fast = mode === 'fast', placed = file(candidate.id, '-placed.kicad_pcb');
+    if ((fast && !fallback) || candidate.id === 'start') {
+      try { await routing.apply(reference, file(candidate.id, '.json'), placed, board, candidate.poses, pinned); }
+      catch (error) { return { failed: true, error: String(error) }; }
     }
-    const timeout = Math.max(1, Math.min(mode === 'fast' ? 300 : 600, Math.floor((deadline - Date.now()) / 1000) - 5));
-    const result = await run([kicad('route.py'), placed, file(candidate.id, `-${mode}.kicad_pcb`),
-      '--tool', freerouting, '--reference', values.reference ?? reference, '--timeout', String(timeout), '--json', '--threads', mode === 'fast' ? '1' : '4',
-      ...(values.widths ? ['--widths'] : []),
-      ...(mode === 'fast' ? ['--fast'] : [])], routeLimit(timeout));
-    const line = result.stdout.split('\n').reverse().find(l => l.startsWith('{'));
-    if (line) {
-      const routing: Routing = JSON.parse(line);
-      if (result.ok || routing.failed) return routing.failed ? routing : withCriticalScore(routing, weights);
-    }
-    return { failed: true, error: [result.stdout, result.stderr].join('\n').trim() || 'missing routing result' };
+    const route = { fast, placed: true, threads: fast ? 1 : 4, timeout: fast ? 300 : 600,
+      preflight: fast && !fallback ? 'reject' as const : 'report' as const };
+    const timeout = Math.max(1, Math.min(routing.parameters(route).timeout, Math.floor((deadline - Date.now()) / 1000) - 5));
+    const result = await routing.route(placed, file(candidate.id, '-' + mode + '.kicad_pcb'), route, timeout);
+    return result.failed ? result : withCriticalScore(result, weights);
   };
   const history: Round[] = [];
   let saved: string | undefined;
   const results = await improve({ id: 'start', poses }, options, placementProposer(board, pinned, settings), judge, round => {
     const { full, candidate } = round.best;
     if (saved !== candidate.id) {
-      copyFileSync(file(candidate.id, '.json'), file('best', '.json'));
-      for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru']) {
-        const source = file(candidate.id, `-full${ext}`);
-        if (existsSync(source)) copyFileSync(source, file('best', ext));
-        else if (ext === '.kicad_pro') writeFileSync(file('best', ext), '{}\n');
-      }
+      saveBest(out, file(candidate.id, '-full.kicad_pcb'), file(candidate.id, '.json'), [json, reference, ...routing.inputs]);
       saved = candidate.id;
     }
     history.push(round);
