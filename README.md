@@ -56,6 +56,15 @@ node scripts/shrink.ts board.json my.kicad_pcb smaller --goal unrouted=0,violati
 
 Every attempt is placed, routed and checked from scratch, several at a time. A small board takes minutes, a dense one longer. The search is heuristic: a smaller board may exist.
 
+To forget the original outline, swap it for a plain rectangle first. Start larger than you expect to end up, and try a few shapes:
+
+```powershell
+& "C:\Program Files\KiCad\10.0\bin\python.exe" kicad/rectangle.py my.kicad_pcb board.json plain.kicad_pcb plain.json --size 45x30 --holes M3
+node scripts/shrink.ts plain.json plain.kicad_pcb smallest --reference my.kicad_pcb --start random --min-gap 0.1
+```
+
+`--holes` sets what happens to mounting holes. They always sit in the corners and follow them as the rectangle shrinks: `keep` uses the board's own holes (default), `none` leaves them out, and `M2`, `M2.5` or `M3` puts in four new ones. Cutouts are dropped, including any that are there for high-voltage spacing.
+
 ## How it works
 
 1. **Bands (0 to 60 %)**: constant tension between pads, measured as the length of a 45° trace. Pulling off-centre turns the part; notches hold it at 45° steps. Parts start as ghosts and grow solid.

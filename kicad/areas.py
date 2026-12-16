@@ -2,6 +2,7 @@
 
 import pcbnew
 
+OWNER = "rubberband-owner:"  # zone name prefix that ties an area to a part it does not lie under
 
 def restricts_parts(zone):
     return zone.GetIsRuleArea() and (zone.GetDoNotAllowTracks() or zone.GetDoNotAllowVias()
@@ -30,9 +31,13 @@ def part_area(footprint):
 def owned_areas(board):
     """Pairs of (footprint, rule area): an area belongs to the part that covers most of it."""
     pairs = []
+    named = {f.m_Uuid.AsString(): f for f in board.GetFootprints()}
     for zone in board.Zones():
         area = zone.Outline().Area()
         if not zone.GetIsRuleArea() or not area:
+            continue
+        if zone.GetZoneName().startswith(OWNER) and (owner := named.get(zone.GetZoneName()[len(OWNER):])):
+            pairs.append((owner, zone))
             continue
         shares = []
         for footprint in board.GetFootprints():

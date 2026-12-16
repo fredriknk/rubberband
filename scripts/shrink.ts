@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 import { boardArea, bounds, centreOf, isPinned, obviouslyTooSmall, overallSize, searchSizes, shrinkBoard, squeezePoint } from '../src/engine/shrink.ts';
 import type { Accepted, Judgement, Reduction } from '../src/engine/shrink.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
+import { scramble } from './scramble.ts';
 import { CORES, Pool, routeLimit, runKicad } from './pool.ts';
 
 interface Route { score: number; unrouted: number; violations: number; vias: number; track_mm: number; seconds: number }
@@ -17,7 +18,7 @@ interface Attempt extends Reduction {
 }
 
 const { values: v, positionals } = parseArgs({ allowPositionals: true, options: {
-  start: { type: 'string', default: 'human' }, pin: { type: 'string', multiple: true, default: [] },
+  start: { type: 'string', default: 'human' }, reference: { type: 'string' }, pin: { type: 'string', multiple: true, default: [] },
   goal: { type: 'string', default: 'unrouted=0,violations=0' }, 'min-gap': { type: 'string', default: '0.2' },
   'min-size': { type: 'string' }, axis: { type: 'string', default: 'both' },
   tries: { type: 'string', default: '8' }, keep: { type: 'string', default: '2' },
@@ -65,7 +66,8 @@ for (const item of v.goal.split(',')) {
 const limits = Object.entries(goals) as [keyof typeof goals, number][];
 const meetsGoals = (r: Route) => limits.every(([key, max]) => r[key] <= max);
 const original: Board = JSON.parse(readFileSync(json, 'utf8'));
-if (!Object.hasOwn(original.starts, v.start)) throw new Error(`unknown start: ${v.start}`);
+if (v.start !== 'random' && !Object.hasOwn(original.starts, v.start)) throw new Error(`unknown start: ${v.start}`);
+const reference = resolve(v.reference ?? pcb); // faults this board already has are excused
 const project = parse(pcb);
 if (!existsSync(join(project.dir, project.name + '.kicad_pro'))) throw new Error('input board needs its .kicad_pro');
 for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru']) {
@@ -106,7 +108,8 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
 
   const dir = join(work, String(++folders));
   mkdirSync(dir);
-  const fresh = board.starts[v.start].map((p, i) => pinned[i] ? board.starts.human[i] : p);
+  const fresh = (seed: number) => (v.start === 'random' ? scramble(board, seed) : board.starts[v.start])
+    .map((p, i) => pinned[i] ? board.starts.human[i] : p);
   const wx = dx - (warm?.reduction.dx ?? 0), wy = dy - (warm?.reduction.dy ?? 0);
   const parent = warm && wx >= 0 && wy >= 0 ? shrinkBoard(original, warm.reduction.dx, warm.reduction.dy, prefixes) : null;
   const squeeze = parent && warm ? warm.result.poses.map((p, i) => pinned[i] ? board.starts.human[i] :
@@ -114,7 +117,7 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
 
   const attemptGap = async (gap: number): Promise<Candidate[]> => (await Promise.all(
     Array.from({ length: tries + (squeeze ? 1 : 0) }, (_, k) => {
-      const i = squeeze ? k - 1 : k, start = i === -1 ? squeeze! : fresh, seed = retry * (tries + 1) + i + 2;
+      const i = squeeze ? k - 1 : k, seed = retry * (tries + 1) + i + 2, start = i === -1 ? squeeze! : fresh(seed);
       return pool.place({ board, start, seed, settings: { gap }, pinned }).then(p => ({ ...p, gap, seed }));
     }))).filter(p => p.legal);
   // Most sizes the search tries are simply too small. If the tightest spacing never fits, neither wider ones nor a retry will.
@@ -134,7 +137,7 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
     try {
       // Only the optimizer at the end of a full route uses several threads, so reserve fewer cores than that.
       const threads = fast ? 1 : Math.min(4, jobs), limit = fast ? 300 : 600;
-      const output = await run('route', [placed, path, '--tool', freerouting!, '--reference', pcb, '--threads', String(threads), '--json',
+      const output = await run('route', [placed, path, '--tool', freerouting!, '--reference', reference, '--threads', String(threads), '--json',
         '--timeout', String(limit), ...(fast ? ['--fast'] : goals.unrouted === 0 ? ['--give-up', '6'] : [])], fast ? 1 : 2, routeLimit(limit));
       const line = output.split(/\r?\n/).reverse().find(l => l.startsWith('{'));
       if (!line) throw new Error('router returned no score');
