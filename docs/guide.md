@@ -1,0 +1,208 @@
+# Guide
+
+- [Setup](#setup)
+- [Find the best layout](#find-the-best-layout)
+- [Polish a layout](#polish-a-layout)
+- [Make the board smaller](#make-the-board-smaller)
+- [Use the schematic](#use-the-schematic)
+- [Repeated sheets](#repeated-sheets)
+- [Power tracks](#power-tracks)
+- [Critical nets](#critical-nets)
+- [Connectors, holes and antennas](#connectors-holes-and-antennas)
+- [Placement settings](#placement-settings)
+- [Draw a board](#draw-a-board)
+
+## Setup
+
+| Tool | Needed for | How Rubberband finds it |
+| --- | --- | --- |
+| Node.js 24 | Everything | On your path |
+| KiCad 10 | Reading, writing and checking boards | `KICAD_PYTHON`, or `C:/Program Files/KiCad/10.0/bin/python.exe` |
+| [Freerouting](https://github.com/freerouting/freerouting/releases) (tested with 2.6) | Routing and scoring | `FREEROUTING`, the path to `freerouting-cli` |
+| Rust | Optional. Ranks placements quickly, so more can be tried | `RUBBERBAND_ROUTER`, or the build in `router/target/release` |
+
+```powershell
+npm install
+$env:FREEROUTING = 'C:\path\to\freerouting-cli.exe'
+cargo build --release --manifest-path router/Cargo.toml   # optional
+```
+
+Freerouting is a separate GPL-3.0 program. It normally sends usage statistics to its makers, including its command line with your file paths. Rubberband always switches that off. If you run Freerouting yourself, switch it off there too.
+
+The examples below use `$py` for KiCad's Python:
+
+```powershell
+$py = 'C:\Program Files\KiCad\10.0\bin\python.exe'
+```
+
+Everything starts with an export. The scripts take both the exported `board.json` and the original `.kicad_pcb`, and write their results to a folder you name.
+
+```powershell
+& $py kicad/export.py "My board" board.json my.kicad_pcb
+```
+
+## Find the best layout
+
+`route-score.ts` places many layouts, routes them from scratch and ranks them next to your original placement.
+
+```powershell
+node scripts/route-score.ts board.json my.kicad_pcb scores --pin H --start random --screen --tries 60 `
+  --variant even:gap=0.2 --variant halo:gap=0.15,halo=0.6
+```
+
+The winner is `scores/best.kicad_pcb`. `results.json` holds every fully routed layout, and `screened.json` the quick routes.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--tries N` | 8 | Placements per variant |
+| `--keep N` | 3 | Layouts per variant to route fully |
+| `--screen` | off | Quick-route a shortlist first and fully route only the best of it |
+| `--most N` | 12, or 40 without the rough router | Length of that shortlist, per variant |
+| `--variant NAME:key=value,...` | three gaps | A named set of [placement settings](#placement-settings). Repeat it to compare sets |
+| `--gaps 0,0.3,0.6` | `0,0.3,0.6` | The gaps to try when no variant is given |
+| `--start NAME` | `human` | Where the parts start. `random` gives every try its own start, which crowded boards need |
+| `--pin H,J` | none | Hold parts whose reference starts with these letters |
+| `--compare NAME=FILE` | none | Rank another layout alongside. Repeatable |
+| `--reference FILE` | the input board | Board whose existing faults are excused |
+| `--widths` | off | Widen [power tracks](#power-tracks) afterwards |
+| `--critical`, `--weight` | off | Favour [critical nets](#critical-nets) |
+| `--jobs N` | all threads but two | How much of the computer to use |
+
+Start with your original position only if you want something close to it. Use `--start random` for a fresh layout.
+
+### Reading the score
+
+The score is millimetres of track, plus 5 for each via, plus 200 for each missing connection or new rule violation. Lower is better. Faults that the original board also has do not count.
+
+Your original is listed as `human`. Its placement is kept, but its tracks are removed and it goes through the same autorouter, so the comparison is fair. This also means its score says nothing about the tracks you drew yourself.
+
+## Polish a layout
+
+`improve.ts` starts from one layout, nudges the parts around missing connections and crowded spots, and routes again. It keeps only changes that lower the score.
+
+```powershell
+node scripts/improve.ts board.json my.kicad_pcb improved --from scores/even-seed7.json --pin H
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--from FILE` | none | Placement to start from |
+| `--start NAME` | none | A start from `board.json` instead |
+| `--rounds N` | 6 | Rounds of nudging |
+| `--children N` | 10 | Changed layouts per round |
+| `--beam N` | 2 | Layouts kept from one round to the next |
+| `--set key=value,...` | none | [Placement settings](#placement-settings) |
+
+`--pin`, `--widths`, `--reference`, `--critical`, `--weight` and `--jobs` work as above. Set `RUBBERBAND_IMPROVE_MINUTES` to limit the time.
+
+## Make the board smaller
+
+`shrink.ts` looks for the smallest outline that still meets your goals. It removes strips from the middle of the board, so corners, cutouts and mounting holes keep their shape.
+
+```powershell
+node scripts/shrink.ts board.json my.kicad_pcb smaller --goal unrouted=0,violations=0,vias=30
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--goal` | `unrouted=0,violations=0` | Limits a layout must meet. `vias` and `track_mm` also work |
+| `--min-size WxH` | none | Never go below this size |
+| `--axis x`, `y` or `both` | `both` | Which way to shrink |
+| `--step MM` | 0.5 | Finest size change to try |
+| `--min-gap MM` | 0.2 | Smallest gap between parts to try |
+| `--tries N`, `--keep N` | 8, 2 | Placements, and full routes, per size |
+
+Every attempt is placed, routed and checked from scratch. A small board takes minutes and a dense one longer. The search can miss a smaller board.
+
+To forget the original outline, swap it for a plain rectangle first. Start larger than you expect to end up, and try a few shapes:
+
+```powershell
+& $py kicad/rectangle.py my.kicad_pcb board.json plain.kicad_pcb plain.json --size 45x30 --holes M3
+node scripts/shrink.ts plain.json plain.kicad_pcb smallest --reference my.kicad_pcb --start random --min-gap 0.1
+```
+
+`--holes` puts mounting holes in the corners, and they follow the corners as the board shrinks. `keep` uses the board's own holes, `none` leaves them out, and `M2`, `M2.5` or `M3` makes four new ones.
+
+**Cutouts are dropped, including slots that are there for high-voltage spacing.**
+
+## Use the schematic
+
+Give the exporter your root schematic to use the drawing as a placement hint:
+
+```powershell
+& $py kicad/export.py "My board" board.json my.kicad_pcb --schematic my.kicad_sch
+node scripts/route-score.ts board.json my.kicad_pcb scores --pin H --start random --screen --variant grouped:gap=0.15,grouping=0.5
+```
+
+`grouping` runs from 0 to 1 and is off (0) by default. It adds three pulls:
+
+- A supply capacitor is tied to the power pin of the chip it is wired to or drawn next to.
+- Parts drawn close together pull weakly on each other. The pull goes slack when they nearly touch.
+- If the design has several sheets, the parts of each sheet gather loosely.
+
+It puts capacitors much closer to their chips, but does not lower the routing score on average. On a very crowded board, compare with and without it. See [Results](results.md#schematic-grouping).
+
+## Repeated sheets
+
+When a schematic uses the same sheet several times, `blocks.ts` lays out one copy, repeats it in a grid and places everything else around it. The exporter finds repeated sheets by itself. Lock connectors and mounting holes first, because the grid is fitted around locked parts.
+
+```powershell
+node scripts/blocks.ts board.json my.kicad_pcb blocks --tries 40 --most 16 --keep 3
+```
+
+`--gap` and `--widest` set the smallest and largest space to try between copies, 0.5 and 3 mm by default. Only the sheet with the most parts is repeated this way. Every copy has the same placement, but the tracks are routed for the whole board and can differ between copies.
+
+## Power tracks
+
+Boards are routed with ordinary track widths. Add `--widths` to `route-score.ts`, `improve.ts`, `shrink.ts`, `blocks.ts` or `route.py` to widen the tracks afterwards. Every net grows towards its usual width on the reference board, and stays narrow only beside pins and other nets.
+
+To widen a board that is already routed, and list how much of each net reached its width:
+
+```powershell
+& $py kicad/widen.py routed.kicad_pcb wide.kicad_pcb --reference my.kicad_pcb
+```
+
+The result can still be too thin or too long for the current. Copper areas on the reference board are not copied. Check your power nets.
+
+## Critical nets
+
+Add `--critical` to `route-score.ts` or `improve.ts` to give USB data, crystal, switching, antenna and feedback nets more pull. Use `--weight 'GLOB=N'` to set weights yourself, from 0.1 to 20. Globs ignore case and support `*`, the last match wins, and a weight of 1 makes a net ordinary.
+
+The ranking uses the same weights for track length and vias. The output shows the plain score, the length of the weighted nets under `critical`, and the adjusted score under `ranked`. How much this helps has not been measured yet.
+
+## Connectors, holes and antennas
+
+**Connectors.** The exporter recognises USB, JST, card slots, terminal blocks and similar connectors, and keeps them on a board edge facing out. Rubberband chooses which edge. To decide that yourself, lock the connector in KiCad or use `--pin`. Use `--set rails=false`, or `rails=0` in a variant, to switch this off.
+
+**Mounting holes.** They move unless you lock them, use `--pin H`, or set them in the corners with `rectangle.py`.
+
+**Antennas.** A copper-free area moves with a part if at least 60% of it lies under that part, and other parts stay out of it. An area beside its module, or only partly under it, stays where it was drawn while the module moves away. To tie it to the module, name the area `rubberband-owner:` followed by the module's footprint UUID, or lock the module.
+
+Even then, ground copper can fill the space around the area. Compare it with the module's datasheet.
+
+## Placement settings
+
+Use these in `--variant NAME:key=value,...` or `--set key=value,...`.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `gap` | 0 | Extra space between parts, mm |
+| `halo` | 0 | Extra space around parts with many connected pads, mm |
+| `crossCost` | 1.5 | How many mm of band one crossing is worth |
+| `congestion` | 0 | Penalty for crowding the routing |
+| `grouping` | 0 | Strength of the schematic hints, 0 to 1 |
+| `priority` | 0 | Strength of critical nets, 0 to 1 |
+| `tension` | 1 | Pull of the bands, 0 to 3 |
+| `detent` | 1 | Strength of the 45° notches, 0 to 3 |
+| `shake` | 1 | Random shaking, 0 to 3 |
+| `rails` | true | Keep connectors on the board edge |
+
+Good starting points are `gap=0.2`, and `gap=0.15,halo=0.6` for boards with big chips. The tightest layout is rarely the best, because the tracks need room.
+
+## Draw a board
+
+```powershell
+& $py kicad/render.py boards.svg Human=scores/human-routed.kicad_pcb Best=scores/best.kicad_pcb
+```
+
+Front tracks are red, back tracks blue. Copper pours are drawn faintly underneath, so that the tracks stay visible.
