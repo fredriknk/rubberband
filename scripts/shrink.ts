@@ -6,8 +6,9 @@ import { parseArgs } from 'node:util';
 import { boardArea, bounds, centreOf, isPinned, obviouslyTooSmall, overallSize, searchSizes, shrinkBoard, squeezePoint } from '../src/engine/shrink.ts';
 import type { Accepted, Judgement, Reduction } from '../src/engine/shrink.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
+import { Sim } from '../src/engine/sim.ts';
 import { scramble } from './scramble.ts';
-import { CORES, Pool, routeLimit, runKicad } from './pool.ts';
+import { CORES, Pool, routeLimit, runKicad, simSettings } from './pool.ts';
 import { findRoughRouter, rank, shortlist } from './rough.ts';
 
 interface Route { score: number; unrouted: number; violations: number; vias: number; track_mm: number; seconds: number }
@@ -24,6 +25,7 @@ const { values: v, positionals } = parseArgs({ allowPositionals: true, options: 
   'min-size': { type: 'string' }, axis: { type: 'string', default: 'both' },
   tries: { type: 'string', default: '8' }, keep: { type: 'string', default: '2' },
   step: { type: 'string', default: '0.5' }, jobs: { type: 'string', default: String(CORES) },
+  set: { type: 'string', default: '' },
 } });
 if (positionals.length !== 3) throw new Error('usage: shrink.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]');
 const [json, pcb, out] = positionals.map(path => resolve(path));
@@ -43,7 +45,7 @@ function numeric(value: string, option: string, minimum: number): number {
   return n;
 }
 
-const step = numeric(v.step, '--step', Number.EPSILON), minGap = numeric(v['min-gap'], '--min-gap', 0);
+const step = numeric(v.step, '--step', Number.EPSILON);
 const tries = numeric(v.tries, '--tries', 1), keep = numeric(v.keep, '--keep', 1);
 const jobs = numeric(v.jobs, '--jobs', 1);
 if (![tries, keep, jobs].every(Number.isSafeInteger)) throw new Error('--tries, --keep and --jobs must be integers');
@@ -69,6 +71,8 @@ for (const item of v.goal.split(',')) {
 const limits = Object.entries(goals) as [keyof typeof goals, number][];
 const meetsGoals = (r: Route) => limits.every(([key, max]) => r[key] <= max);
 const original: Board = JSON.parse(readFileSync(json, 'utf8'));
+const settings = simSettings(new Sim(original, original.starts.human).params, v.set);
+const minGap = numeric(settings.gap === undefined ? v['min-gap'] : String(settings.gap), '--min-gap', 0);
 if (v.start !== 'random' && !Object.hasOwn(original.starts, v.start)) throw new Error(`unknown start: ${v.start}`);
 const reference = resolve(v.reference ?? pcb); // faults this board already has are excused
 const project = parse(pcb);
@@ -121,7 +125,7 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
   const attemptGap = async (gap: number): Promise<Candidate[]> => (await Promise.all(
     Array.from({ length: placementTries + (squeeze ? 1 : 0) }, (_, k) => {
       const i = squeeze ? k - 1 : k, seed = retry * (placementTries + 1) + i + 2, start = i === -1 ? squeeze! : fresh(seed);
-      return pool.place({ board, start, seed, settings: { gap }, pinned }).then(p => ({ ...p, gap, seed }));
+      return pool.place({ board, start, seed, settings: { ...settings, gap }, pinned }).then(p => ({ ...p, gap, seed }));
     }))).filter(p => p.legal);
   // Most sizes the search tries are simply too small. If the tightest spacing never fits, neither wider ones nor a retry will.
   const candidates = await attemptGap(minGap);

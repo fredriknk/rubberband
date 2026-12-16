@@ -2,6 +2,7 @@ import type { Band, Board, Box, Pose, Pt } from './types.ts';
 import { MAX_SIGNAL_PADS, OCT, boxCorners, edgeBox, inside, mst, netPads, octLength, quadInside, quadOverlap, segmentsCross, withinFrame } from './geometry.ts';
 import type { PadRef } from './geometry.ts';
 import { CongestionGrid } from './congestion.ts';
+import { SchematicGrouping } from './grouping.ts';
 import { netWeights } from './nets.ts';
 import { connectorRails, edgeRuns, nearestRail, railDistance, railPadInside, railPose } from './rails.ts';
 import type { Rail } from './rails.ts';
@@ -12,6 +13,8 @@ export interface SimParams {
   tension: number;
   /** Strength of critical-net weighting, 0..1, default 0. */
   priority: number;
+  /** Strength of schematic placement hints, 0..1, default 0. */
+  grouping: number;
   /** Strength of the 45-degree rotation notches, 0..3, default 1. */
   detent: number;
   /** Extra gap kept between parts, mm, default 0. Slightly below 0 lets courtyards overlap, as tight hand layouts do. */
@@ -72,7 +75,7 @@ export class Sim {
   readonly board: Board;
   /** Live poses, parallel to board.parts. Read-only for callers. */
   poses: Pose[];
-  params: SimParams = { tension: 1, priority: 0, detent: 1, gap: 0, shake: 1, crossCost: 1.5, halo: 0, congestion: 0, layers: 2, rails: true };
+  params: SimParams = { tension: 1, priority: 0, grouping: 0, detent: 1, gap: 0, shake: 1, crossCost: 1.5, halo: 0, congestion: 0, layers: 2, rails: true };
   /** Connector indices with no sufficiently long straight edge. */
   readonly unrailed: number[] = [];
   /** Parts that may not move. Callers may toggle entries at any time. */
@@ -102,6 +105,9 @@ export class Sim {
   private netLen: number[] = [];
   private weights?: Record<string, number>;
   private settlePriority = 0;
+  private settleGrouping = 0;
+  private schematicGrouping?: SchematicGrouping;
+  private owners = new Map<string, NonNullable<Board['schematic']>['owners'][number]>();
   private congestionGrid: CongestionGrid | null = null;
   private congestionWeight = 0;
   private refineRun: Required<Omit<RefineOptions, 'routingMargins'>> | null = null;
@@ -139,6 +145,12 @@ export class Sim {
         } : undefined,
       };
     });
+    if (board.schematic) {
+      if (board.schematic.near.length || board.schematic.sheets.length) {
+        this.schematicGrouping = new SchematicGrouping(board.schematic, this.b);
+      }
+      for (const hint of board.schematic.owners) this.owners.set(hint.part + ':' + hint.pin, hint);
+    }
     const xs = board.outline.map(p => p.x), ys = board.outline.map(p => p.y);
     this.diag = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
     this.partNets = board.parts.map(() => []);
@@ -402,6 +414,8 @@ export class Sim {
   private relinkPower() {
     this.decaps = [];
     const parts = this.board.parts, load = new Map<string, number>();
+    const grouping = this.owners.size ? this.groupingStrength() : 0;
+    const preference = this.diag * grouping / Math.max(0.000001, 1 - grouping);
     const big = [...netPads(parts)].filter(([net, p]) => p.length > MAX_SIGNAL_PADS && !isGround(net));
     for (const [net, pads] of big) {
       const pins = pads.filter(r => parts[r.part].pads.length >= 4);
@@ -410,14 +424,21 @@ export class Sim {
         const p = parts[r.part];
         if (p.pads.length >= 4 || !(/^C\d/.test(p.ref) || this.partNets[r.part].length === 0)) continue;
         const at = this.pad(r); let best = pins[0], bd = Infinity;
+        const hint = preference ? this.owners.get(r.part + ':' + r.pad) : undefined;
         for (const q of pins) {
-          const w = this.pad(q), d = octLength(w.x - at.x, w.y - at.y) + 4 * (load.get(q.part + ':' + q.pad) ?? 0);
+          const w = this.pad(q);
+          let d = octLength(w.x - at.x, w.y - at.y) + 4 * (load.get(q.part + ':' + q.pad) ?? 0);
+          if (hint && hint.owner === q.part && (hint.ownerPin === undefined || hint.ownerPin === q.pad)) d -= preference;
           if (d < bd) { bd = d; best = q; }
         }
         const key = best.part + ':' + best.pad; load.set(key, (load.get(key) ?? 0) + 1);
         this.decaps.push({ net, a: r, b: best, kind: 'decap' });
       }
     }
+  }
+
+  private groupingStrength(): number {
+    return clamp(this.params.grouping, 0, 1) || 0;
   }
 
   // --- phase 1: rubber bands ------------------------------------------------------------------
@@ -445,6 +466,8 @@ export class Sim {
         if (v) { v.x += weight * a.x; v.y += weight * a.y; v.weight += weight; }
       }
     }
+    const grouping = this.groupingStrength();
+    if (grouping) this.schematicGrouping?.addForces(fx, fy, grouping);
     const pull = this.params.tension * this.diag * 0.004 * (1 - 0.7 * p), shake = this.params.shake * this.diag * 0.004 * (1 - smooth(p / 0.8));
     for (let i = 0; i < n; i++) {
       if (this.pinned[i]) continue;
@@ -577,6 +600,7 @@ export class Sim {
     this.settling = true;
     this.shown = shown;
     this.relinkPower();
+    this.settleGrouping = this.groupingStrength();
     this.nets.forEach((_, i) => this.measure(i));
   }
   private snap(b: Body) {
@@ -791,6 +815,7 @@ export class Sim {
       const a = this.pad(l.a), b = this.pad(l.b); c += (DECAP_WEIGHT * this.weight(l.net)) * octLength(a.x - b.x, a.y - b.y);
     }
     for (const i of parts) if (this.b[i].rot % 90 && !this.availableRails(i)) c += 0.3 * this.params.detent; // 45s are fine, 90s are nicer
+    if (this.settleGrouping && this.schematicGrouping) c += this.settleGrouping * this.schematicGrouping.local(parts);
     if (this.routingMargins) c += this.routingSpace(parts, this.routingMargins);
     return c;
   }
@@ -831,6 +856,13 @@ export class Sim {
   private settle(p: number) {
     const free = this.b.map((_, i) => i).filter(i => !this.pinned[i]);
     if (!free.length) return;
+    const grouping = this.groupingStrength();
+    if (grouping !== this.settleGrouping) {
+      this.settleGrouping = grouping;
+      this.relinkPower();
+      this.best = null;
+    }
+    if (grouping) this.schematicGrouping?.recenter();
     if (this.settlePriority !== this.params.priority) {
       this.settlePriority = this.params.priority;
       this.best = null;
@@ -924,7 +956,10 @@ export class Sim {
       this.links = [];
       for (const n of this.nets) for (const [a, c] of mst(n.pads.map(r => this.pad(r)))) this.links.push({ net: n.net, a: n.pads[a], b: n.pads[c], kind: 'signal' });
     }
-    if (!this.jammed && ((this.tick % 10 === 0 && (p > 0.5 || refine)) || (refine && p >= 1))) this.rememberBest(grid);
+    if (!this.jammed && ((this.tick % 10 === 0 && (p > 0.5 || refine)) || (refine && p >= 1))) {
+      if (grouping) this.schematicGrouping?.recenter();
+      this.rememberBest(grid);
+    }
   }
   private finish() {
     if (this.best) this.b.forEach((b, i) => { if (!this.pinned[i]) Object.assign(b, this.best!.at[i]); });

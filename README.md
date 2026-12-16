@@ -66,6 +66,17 @@ Add `--critical` to either script to give USB data, crystal, switching, antenna/
 
 The routed ranking uses the same weights for track length and vias. The output shows the plain score, the total routed length of weighted nets under `critical`, and the adjusted score under `ranked`. Set `priority=0` in a variant or with `--set` to use ordinary placement pull while keeping the critical routed ranking.
 
+### Schematic grouping
+
+Pass the root schematic to the exporter to use its drawing as a placement hint.
+
+```sh
+python kicad/export.py "My board" board.json my.kicad_pcb --schematic my.kicad_sch
+node scripts/route-score.ts board.json my.kicad_pcb scores --start random --screen --variant grouped:gap=0.15,grouping=0.5
+```
+
+`grouping` runs from 0 to 1 and defaults to 0. A supply capacitor can prefer a chip's power pin when the placer already gives it a power band. Parts drawn close together get a weak pull that goes slack near contact. When several sheets contain parts, each sheet also gets a loose cluster sized to its parts. These hints leave the placement score formula unchanged. Use `--set grouping=0.5` with `improve.ts` or `shrink.ts`.
+
 ## Shrink a board
 
 `scripts/shrink.ts` looks for the smallest outline that still meets simple goals, by default no missing connections and no new rule violations. It removes strips from the middle of the board, so corners, cutouts and mounting holes keep their shape.

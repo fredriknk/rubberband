@@ -1,13 +1,16 @@
 """Export a .kicad_pcb to Rubberband's board JSON. Run with KiCad's own Python.
 
 usage: python export.py NAME OUT.json BOARD.kicad_pcb [start_name=OTHER.kicad_pcb ...]
+                       [--schematic ROOT.kicad_sch]
 Extra boards must hold the same footprints; only their positions are read.
 """
-import json, sys
+import argparse
+import json
 from math import cos, radians, sin
 import pcbnew
 from areas import owned_areas, restricts_parts
 from connectors import detect
+from schematic import hints
 
 MM = 1e6
 MARGIN = 0.15  # added around parts that have no courtyard
@@ -143,11 +146,11 @@ def rules(b):
     return {"track": r(c.GetTrackWidth()), "clearance": r(c.GetClearance()), "via": r(c.GetViaDiameter())}
 
 
-def main(name, out, src, *extra):
+def main(name, out, src, *extra, schematic=None):
     b = pcbnew.LoadBoard(src)
     edge, holes = outline(b)
     clearance = r(b.GetDesignSettings().m_CopperEdgeClearance)
-    parts, human, antennas = [], [], owned_boxes(b)
+    parts, human, paths, antennas = [], [], [], owned_boxes(b)
     for f in b.GetFootprints():
         ps = pose(f)
         pads, body, through, connector = local(f, clearance)
@@ -166,18 +169,29 @@ def main(name, out, src, *extra):
             if sticks_out := beyond(edge, body, ps):
                 part["beyond"] = sticks_out
         parts.append(part)
+        if schematic:
+            paths.append(f.GetPath().AsString())
     starts = {"human": human}
     for e in extra:
         k, path = e.split("=", 1)
         eb = pcbnew.LoadBoard(path)
         by = {f.m_Uuid.AsString(): pose(f) for f in eb.GetFootprints()}
         starts[k] = [by[p["id"]] for p in parts]
+    data = {"name": name, "outline": edge, "holes": holes, "edgeClearance": clearance,
+            "layers": b.GetCopperLayerCount(), "rules": rules(b), "parts": parts, "starts": starts}
+    if schematic:
+        data["schematic"] = hints(schematic, parts, paths)
     with open(out, "w", encoding="utf-8") as fh:
-        json.dump({"name": name, "outline": edge, "holes": holes, "edgeClearance": clearance,
-                   "layers": b.GetCopperLayerCount(), "rules": rules(b), "parts": parts, "starts": starts},
-                  fh, separators=(",", ":"), ensure_ascii=False)
+        json.dump(data, fh, separators=(",", ":"), ensure_ascii=False)
     print(name, len(parts), "parts", len(edge), "outline points")
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("name")
+    parser.add_argument("out")
+    parser.add_argument("src")
+    parser.add_argument("extra", nargs="*")
+    parser.add_argument("--schematic")
+    args = parser.parse_intermixed_args()
+    main(args.name, args.out, args.src, *args.extra, schematic=args.schematic)

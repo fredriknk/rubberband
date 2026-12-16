@@ -46,6 +46,16 @@ export interface Part {
   pads: Pad[];
 }
 
+/** Optional placement hints from the schematic. Part and pin indices are zero-based. */
+export interface SchematicHints {
+  /** A preferred chip pad for a small part's supply pad. Omit ownerPin to use the closest pad on that net. */
+  owners: { part: number; pin: number; owner: number; ownerPin?: number }[];
+  /** Nearby pairs on a sheet, with weights from 0 to 1. */
+  near: { a: number; b: number; weight: number }[];
+  /** Disjoint groups of parts sharing an innermost sheet. */
+  sheets: number[][];
+}
+
 export interface Board {
   name: string;
   /** Board edge polygon (outermost), not closed explicitly. */
@@ -61,6 +71,7 @@ export interface Board {
   /** Explicit net weights for priority placement, in place of automatic detection. */
   weights?: Record<string, number>;
   parts: Part[];
+  schematic?: SchematicHints;
   /** Named pose sets, each parallel to `parts`. Always has `human`; fixtures also have `scramble1`, `scramble2`. */
   starts: Record<string, Pose[]>;
 }
