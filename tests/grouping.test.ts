@@ -78,3 +78,19 @@ test('a schematic owner replaces the large-net capacitor band with a specified p
   sim.restart(start);
   assert.equal(decaps()[0].b.part, 2);
 });
+
+test('a schematic owner adds a band on a supply net small enough to pull as a signal', () => {
+  const board = boardWith({ owners: [{ part: 1, pin: 0, owner: 0 }], near: [], sheets: [] });
+  const pad = (num: number, net: string) => ({ num: String(num), net, x: num * 0.1, y: 0, w: 0.1, h: 0.1 });
+  for (const i of [0, 2]) board.parts[i].pads = [pad(1, 'VCC'), pad(2, 'GND')];
+  board.parts[1].pads = [pad(1, 'VCC'), pad(2, '')];
+  const sim = new Sim(board, board.starts.human);
+  const decaps = () => sim.bands().filter(band => band.kind === 'decap');
+  assert.equal(decaps().length, 0);
+  sim.params.grouping = 1;
+  sim.restart(board.starts.human);
+  assert.deepEqual(decaps().map(({ net, a, b }) => [net, a.part, b.part]), [['VCC', 1, 0]]);
+  sim.params.shake = 0;
+  sim.step(200);
+  assert.ok(sim.poses[1].x < 12, `still at ${sim.poses[1].x} mm, between its owner and the closer part`);
+});

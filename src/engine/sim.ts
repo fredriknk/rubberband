@@ -64,7 +64,7 @@ interface Body {
 }
 type Position = Pick<Body, 'cx' | 'cy' | 'rot'>;
 type Spot = Position & { cost: number; quad: Pt[]; pins?: Pt[][] };
-interface Link { net: string; a: PadRef; b: PadRef; kind: 'signal' | 'decap' }
+interface Link { net: string; a: PadRef; b: PadRef; kind: 'signal' | 'decap'; strength?: number }
 interface Seg { net: string; a: Pt; b: Pt }
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
@@ -435,6 +435,21 @@ export class Sim {
         this.decaps.push({ net, a: r, b: best, kind: 'decap' });
       }
     }
+    if (!grouping) return;
+    // Smaller supply nets already pull as signals, but to whatever pad is closest. The drawing knows which chip is meant.
+    const tied = new Set(big.map(([net]) => net));
+    for (const { part, pin, owner, ownerPin } of this.owners.values()) {
+      const net = parts[part]?.pads[pin]?.net;
+      if (!net || tied.has(net) || !parts[owner]) continue;
+      const at = this.pad({ part, pad: pin });
+      let best = -1, bd = Infinity;
+      parts[owner].pads.forEach((p, pad) => {
+        if (p.net !== net || (ownerPin !== undefined && ownerPin !== pad)) return;
+        const w = this.pad({ part: owner, pad }), d = octLength(w.x - at.x, w.y - at.y);
+        if (d < bd) { bd = d; best = pad; }
+      });
+      if (best >= 0) this.decaps.push({ net, a: { part, pad: pin }, b: { part: owner, pad: best }, kind: 'decap', strength: grouping });
+    }
   }
 
   private groupingStrength(): number {
@@ -452,7 +467,7 @@ export class Sim {
       if (l.a.part === l.b.part) continue;
       const a = this.pad(l.a), b = this.pad(l.b), dx = b.x - a.x, dy = b.y - a.y, ax = Math.abs(dx), ay = Math.abs(dy);
       // Constant tension along the steepest descent of the 45-degree length, softened close to contact and to the axes.
-      const base = l.kind === 'decap' ? DECAP_WEIGHT : 1;
+      const base = l.kind === 'decap' ? DECAP_WEIGHT * (l.strength ?? 1) : 1;
       const weight = base * this.weight(l.net);
       const soft = Math.min(1, (ax + ay) / 0.6), w = weight * soft;
       const major = (v: number) => Math.tanh(v / 0.2), minor = (v: number) => OCT * Math.tanh(v / 0.2);
@@ -812,7 +827,7 @@ export class Sim {
       }
     }
     for (const l of this.decaps) if (parts.includes(l.a.part) || parts.includes(l.b.part)) {
-      const a = this.pad(l.a), b = this.pad(l.b); c += (DECAP_WEIGHT * this.weight(l.net)) * octLength(a.x - b.x, a.y - b.y);
+      const a = this.pad(l.a), b = this.pad(l.b); c += (DECAP_WEIGHT * (l.strength ?? 1) * this.weight(l.net)) * octLength(a.x - b.x, a.y - b.y);
     }
     for (const i of parts) if (this.b[i].rot % 90 && !this.availableRails(i)) c += 0.3 * this.params.detent; // 45s are fine, 90s are nicer
     if (this.settleGrouping && this.schematicGrouping) c += this.settleGrouping * this.schematicGrouping.local(parts);

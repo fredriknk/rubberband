@@ -75,7 +75,7 @@ python kicad/export.py "My board" board.json my.kicad_pcb --schematic my.kicad_s
 node scripts/route-score.ts board.json my.kicad_pcb scores --start random --screen --variant grouped:gap=0.15,grouping=0.5
 ```
 
-`grouping` runs from 0 to 1 and defaults to 0. A supply capacitor can prefer a chip's power pin when the placer already gives it a power band. Parts drawn close together get a weak pull that goes slack near contact. When several sheets contain parts, each sheet also gets a loose cluster sized to its parts. These hints leave the placement score formula unchanged. Use `--set grouping=0.5` with `improve.ts` or `shrink.ts`.
+`grouping` runs from 0 to 1 and defaults to 0. A supply capacitor is tied to the power pin of the chip it is wired to or drawn next to. Parts drawn close together get a weak pull that goes slack near contact. When several sheets contain parts, each sheet also gets a loose cluster sized to its parts. These hints leave the placement score formula unchanged. Use `--set grouping=0.5` with `improve.ts` or `shrink.ts`.
 
 ## Shrink a board
 
