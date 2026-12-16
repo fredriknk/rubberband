@@ -107,7 +107,7 @@ SCHEMA = record(
     groups=array(record({"parts": REFS}, name=string, compact=boolean)), align=array(array(string, 2)),
     near=array(RELATION), apart=array(RELATION),
     symmetric=array(record({"pairs": array(PAIR, 1), "around": string})),
-    prefer=mapping(ANGLES), roles=mapping(string), preserveZones=boolean, groundNets=array(string),
+    prefer=mapping(ANGLES), roles=mapping(string), antennaMargin=distance, preserveZones=boolean, groundNets=array(string),
 )
 
 
@@ -330,6 +330,7 @@ def check(board, reference, constraints):
     """Check placement against a source board without moving either board's items."""
     from areas import area_name, bans_parts, bounds, classify_areas, corners, overlaps, polygon
     from export import board_keepouts, copper_keepouts, local
+    from antenna import findings
 
     data = constraints or {}
     validate_matches(data, reference)
@@ -466,6 +467,7 @@ def check(board, reference, constraints):
                 fail("oppositeEdges", [first, second], "must sit on opposite sides")
     for refs, detail in isolation_errors(board, data.get("isolation", [])):
         fail("isolation", refs, detail)
+    errors.extend(findings(board, reference, data))
     return errors
 
 
@@ -489,7 +491,7 @@ def main():
     else:
         for issue in broken:
             print(f"{issue['rule']} ({', '.join(issue['parts'])}): {issue['detail']}")
-    return int(bool(broken))
+    return int(any(not issue.get("soft") for issue in broken))
 
 
 if __name__ == "__main__":

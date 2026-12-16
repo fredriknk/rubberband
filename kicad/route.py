@@ -13,6 +13,7 @@ from pathlib import Path
 import pcbnew
 
 from constraints import check, find, load as load_constraints, nets, select, write_rules
+from antenna import findings as antenna_findings
 from ground import ground_nets
 from preflight import (cached_reference, drc, drc_file, fault_key, fault_points, placement_report,
                        reference_counts, sort_points)
@@ -328,7 +329,10 @@ def score_layout(a, work):
     needed, own, bare_report = drc(bare, work)
     bare_board = load(bare)
     grounds = ground_nets(bare_board, override)
-    broken = check(load(a.board), load(a.reference or a.board), a.limits) if a.limits else []
+    placement_board, reference_board = load(a.board), load(a.reference or a.board)
+    broken = (check(placement_board, reference_board, a.limits) if a.limits
+              else list(antenna_findings(placement_board, reference_board, {})))
+    hard_constraints = [item for item in broken if not item.get("soft")]
     own_counts = reference_counts(bare_board, bare_report)
     reference = own_counts if same_reference else (Counter(), Counter(), Counter())
     if a.reference and not same_reference:
@@ -345,7 +349,7 @@ def score_layout(a, work):
         preflight["constraints"] = broken
     if a.preflight_only:
         return preflight
-    if a.preflight == "reject" and (preflight["faults"] or broken):
+    if a.preflight == "reject" and (preflight["faults"] or hard_constraints):
         return {"failed": True, "rejected": True, "preflight": preflight, "hot": preflight["hot"],
                 "error": "KiCad preflight found new placement faults" if preflight["faults"] else "placement breaks hard constraints"}
     before = inventory(bare_board)
@@ -392,6 +396,9 @@ def score_layout(a, work):
             lengths[track.GetNetname()] += length_iu
             length += length_iu
     length /= 1e6
+    for item in antenna_findings(b, reference_board, a.limits):
+        if item not in broken:
+            broken.append(item)
     result = {"score": round(length + VIA_MM * len(vias) + FAULT_MM * (unrouted + sum(added.values())), 1), "connections": needed, "unrouted": unrouted, "violations": sum(added.values()), "from_placement": placement, "kinds": added, "vias": len(vias),
               "track_mm": round(length, 1),
               "nets": {net: round(size / 1e6, 3) for net, size in sorted(lengths.items())},
@@ -399,7 +406,8 @@ def score_layout(a, work):
               "hot": hot_spots(bare_report, routed_report, counted),
               "via_positions": sorted(({"x": v.GetPosition().x / 1e6, "y": v.GetPosition().y / 1e6}
                                        for v in vias), key=lambda p: (p["x"], p["y"])),
-              "pours": pours, "ground_nets": grounds, "zones": zones, "hard": hard + len(broken), "constraints": broken,
+              "pours": pours, "ground_nets": grounds, "zones": zones,
+              "hard": hard + sum(not item.get("soft") for item in broken), "constraints": broken,
               "seconds": round(seconds, 1), "exit": code}
     if preflight is not None:
         result["preflight"] = preflight
@@ -525,7 +533,8 @@ def main():
     else:
         shutil.rmtree(work)
     print(json.dumps(result) if a.json or a.preflight_only or result.get("rejected") else "\n".join(f"{k}: {v}" for k, v in result.items()))
-    if result.get("failed") or (a.preflight_only and (result.get("faults") or result.get("constraints"))):
+    if result.get("failed") or (a.preflight_only and (result.get("faults")
+                            or any(not item.get("soft") for item in result.get("constraints", [])))):
         raise SystemExit(1)
 
 

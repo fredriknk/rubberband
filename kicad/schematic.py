@@ -240,7 +240,10 @@ def hints(root, parts, footprint_paths):
             i = matched.get(symbol.path)
             if i is None and len(refs[symbol.ref]) == 1:
                 i = next(iter(refs[symbol.ref]))
-            if i is None or not eligible(parts[i]) or re.match(r"^(?:Connector|MountingHole)", symbol.library, re.I):
+            if i is None:
+                continue
+            parts[i].setdefault("symbol", symbol.library)
+            if not eligible(parts[i]) or re.match(r"^(?:Connector|MountingHole)", symbol.library, re.I):
                 continue
             primary.setdefault(i, sheet.path)
             boxes[i].append(pin_box(symbol))

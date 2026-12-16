@@ -46,10 +46,13 @@ A layout that breaks one of these is never accepted as finished.
 | `regions` | The part's body stays inside this box |
 | `keepouts` | No part body may enter this box on the given `side` (`F`, `B` or `both`, default `both`), apart from those in `except` |
 | `keepoutOwners` | A copper-free area, by zone name or UUID, moves with this part. `null` means it belongs to the board and stays |
+| `antennaMargin` | Lateral clearance on each side of an antenna keepout, up to the board edge. Defaults to 5 mm. Set to 0 to disable the extra clearance |
 | `isolation` | Copper of the listed `nets` keeps `distance` mm from copper of every other net, or only from the nets in `from`. Pads of one part are not compared with each other |
 | `lockedGroups` | The parts keep their arrangement from the original board and move as one |
 
 Run `python kicad/constraints.py PLACED.kicad_pcb --reference ORIGINAL.kicad_pcb --json` with KiCad's Python to check a placement. The checker reads the original board's constraints file by default and accepts `--constraints FILE`. It checks isolation between pads of different footprints on shared copper layers. The generated KiCad design rules check the remaining copper clearances, using the greatest matching isolation distance.
+
+The checker reports `antenna` findings for parts, tracks, vias or filled pours in either strip. A finding is soft when that kind of item already occupied the corresponding reference strip. Applying a placement creates a marked no-copper rule area only for strips with neither parts nor copper in the reference.
 
 ## Soft wishes
 
@@ -63,7 +66,7 @@ These pull on the placement. The result reports how well each one was met.
 | `apart` | Body edges at least `distance` mm apart, for example from a hot part |
 | `symmetric` | Place each pair as mirror images around a part |
 | `prefer` | Preferred rotations |
-| `roles` | Correct what Rubberband thinks a part is |
+| `roles` | Override a detected role with `decoupling`, `crystal`, `crystal-load`, `usb-connector`, `antenna-module`, `antenna`, `mounting-hole`, `led`, `button`, `power-stage`, `test-point` or `none`. Use `none` to switch off automatic role behavior, including mounting-hole pinning |
 
 `preserveZones: false` switches to one standard ground pour. `groundNets` names the ground nets when the names are unusual.
 

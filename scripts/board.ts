@@ -11,7 +11,8 @@ export function formatProblems(problems: Problem[]): string {
   return problems.map(p => [p.rule, p.refs.join(', '), p.detail].filter(Boolean).join('  ')).join('\n');
 }
 
-export const wishReport = (board: Board, compiled: CompiledConstraints, poses: Pose[]) => wishes(board, compiled, poses).map(w =>
+export const wishReport = (board: Board, compiled: CompiledConstraints, poses: Pose[]) => wishes(board, { ...compiled, soft: compiled.soft.filter(w => !w.strength) }, poses)
+  .filter(w => w.rule !== 'antenna' || !w.ok).map(w =>
   `${w.rule} ${w.name ?? w.parts.join(', ')}  ${w.measured.toFixed(2)} measured, ${w.wanted.toFixed(2)} wanted  ${w.ok ? 'met' : 'unmet'}`);
 
 function reassignKeepouts(board: Board, raw: RawConstraints): Board {
@@ -67,6 +68,6 @@ export function loadBoard(json: Board | string, constraintsFile?: string, pinPre
     ? { ...board, parts: board.parts.map((p, i) => ({ ...p, locked: pins[i] })) } : board;
   const { compiled, problems } = compileConstraints(forValidation, constraints);
   if (problems.length) throw new Error(formatProblems(problems));
-  const pinned = pins.map((pin, i) => pin || !!compiled.parts[i].fixed);
+  const pinned = pins.map((pin, i) => pin || !!compiled.parts[i].fixed || compiled.detected[i]?.role === 'mounting-hole');
   return { board, pinned, compiled };
 }

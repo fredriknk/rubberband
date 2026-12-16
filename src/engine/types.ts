@@ -38,6 +38,9 @@ export interface Part {
   id: string;
   ref: string;
   value: string;
+  footprint?: string;
+  symbol?: string;
+  antennaKeepout?: Box;
   side: 'F' | 'B';
   /** Locked in KiCad. */
   locked: boolean;

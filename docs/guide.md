@@ -145,13 +145,9 @@ Give the exporter your root schematic to use the drawing as a placement hint:
 node scripts/route-score.ts board.json my.kicad_pcb scores --pin H --start random --screen --variant grouped:gap=0.15,grouping=0.5
 ```
 
-`grouping` runs from 0 to 1 and is off (0) by default. It adds three pulls:
+`grouping` runs from 0 to 1. It defaults to 0.55 when there are role-based pulls, and 0 otherwise. Bypass capacitors pull toward individual supply pads, crystals and load capacitors toward oscillator pads, and switching stages stay compact. Without a schematic, bypass capacitors use nearby chip pins on the same net. The schematic helps choose the intended chip and pin.
 
-- A supply capacitor is tied to the power pin of the chip it is wired to or drawn next to.
-- Parts drawn close together pull weakly on each other. The pull goes slack when they nearly touch.
-- If the design has several sheets, the parts of each sheet gather loosely.
-
-It puts capacitors much closer to their chips, but does not lower the routing score on average. On a very crowded board, compare with and without it. See [Results](results.md#schematic-grouping).
+Schematic neighbours pull moderately and sheet groups pull weakly. Crowding weakens those pulls while preserving the electrical ones. Grouping reduces capacitor pad distance, and band lengths vary by board. See [Results](results.md#schematic-grouping).
 
 ## Repeated sheets
 
@@ -206,11 +202,9 @@ pours in KiCad if the net needs the copper.
 
 **Connectors.** The exporter recognises USB, JST, card slots, terminal blocks and similar connectors, and keeps them on a board edge facing out. Rubberband chooses which edge. To decide that yourself, lock the connector in KiCad or use `--pin`. Use `--set rails=false`, or `rails=0` in a variant, to switch this off.
 
-**Mounting holes.** They move unless you lock them, use `--pin H`, or set them in the corners with `rectangle.py`.
+**Mounting holes.** They keep their positions by default. Set a hole's role to `none` to let it move. `rectangle.py` can move recognized holes to the corners or replace them.
 
-**Antennas.** A copper-free area moves with a part if at least 60% of it lies under that part, and other parts stay out of it. An area beside its module, or only partly under it, stays where it was drawn while the module moves away. To tie it to the module, name the area `rubberband-owner:` followed by the module's footprint UUID, or lock the module.
-
-Even then, ground copper can fill the space around the area. Compare it with the module's datasheet.
+**Antennas.** Rubberband places a recognized module's antenna end at a board edge when it has a usable keepout. Use `keepoutOwners` to attach a board-level area to its module. Each side of the keepout gets up to 5 mm of clearance on both board faces. When applying a placement, Rubberband adds a rule area against tracks, vias, pads and pours on each clear reference strip. The constraints checker reports anything that enters the strips. Adjust `antennaMargin` to match the module's layout requirements.
 
 ## Placement settings
 
@@ -222,7 +216,7 @@ Use these in `--variant NAME:key=value,...` or `--set key=value,...`.
 | `halo` | 0 | Extra space around parts with many connected pads, mm |
 | `crossCost` | 1.5 | How many mm of band one crossing is worth |
 | `congestion` | 0 | Penalty for crowding the routing |
-| `grouping` | 0 | Strength of the schematic hints, 0 to 1 |
+| `grouping` | 0.55 with role-based pulls, otherwise 0 | Strength of component-role and schematic pulls, 0 to 1 |
 | `priority` | 0 | Strength of critical nets, 0 to 1 |
 | `tension` | 1 | Pull of the bands, 0 to 3 |
 | `detent` | 1 | Strength of the 45° notches, 0 to 3 |
