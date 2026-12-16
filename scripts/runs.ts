@@ -10,6 +10,8 @@ import { atomicWrite, digest, hash, protectInput, readJson, safeError, writeJson
 import type { RoutingResult } from './routing.ts';
 import type { Criterion } from './rough.ts';
 import type { RouteAttempt } from './adaptive.ts';
+import { tradeoffTable } from './profiles.ts';
+import type { LayoutRow } from './profiles.ts';
 
 export interface PlacementRecord {
   name: string;
@@ -101,9 +103,10 @@ export const byFast = (a: Job, b: Job) => compareRoutes((a.fast ?? a.rejection)!
 export const byFull = (a: Job, b: Job) => compareRoutes(a.result!, b.result!) || a.name.localeCompare(b.name);
 export const winner = (jobs: Job[]) => jobs.filter(j => j.variant !== undefined && j.result && !j.result.failed).sort(byFull)[0];
 
-export function metrics(board: Board, placements: PlacementRecord[], screened: Job[], results: Job[], hasConstraints = true) {
+export function metrics(board: Board, placements: PlacementRecord[], screened: Job[], results: Job[], hasConstraints = true,
+  bestLayout: Job | null = winner(results) ?? null) {
   const routed = results.filter(j => j.result), scored = routed.flatMap(j => j.result && !j.result.failed ? [j.result] : []);
-  const best = winner(routed), bestRoute = best?.result;
+  const best = bestLayout, bestRoute = best?.result;
   const clean = routed.filter(j => isFaultFree(j.result!));
   const cleanTimes = clean.flatMap(j => j.attempts
     ? j.attempts.flatMap(a => a.result && isFaultFree(a.result) && a.finishedSeconds !== undefined ? [a.finishedSeconds] : [])
@@ -156,7 +159,9 @@ export function metrics(board: Board, placements: PlacementRecord[], screened: J
 const escape = (value: unknown) => String(value ?? '—').replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
-function reportHtml(manifest: Manifest, data: ReturnType<typeof metrics>, screened: Job[], results: Job[], svg?: string) {
+interface LayoutReport { rows: LayoutRow[]; notes: string[] }
+
+function reportHtml(manifest: Manifest, data: ReturnType<typeof metrics>, screened: Job[], results: Job[], svg?: string, layouts?: LayoutReport) {
   const rows = [...results.flatMap(j => [
       [j, 'Full', j.result] as const,
       ...(j.attempts ?? []).map(a => [j, a.strategy, a.result, a] as const),
@@ -173,6 +178,11 @@ function reportHtml(manifest: Manifest, data: ReturnType<typeof metrics>, screen
     return '<tr>' + [j.name, stage, selection, r?.failed ? null : r?.score, r?.hard, r?.unrouted, r?.violations, [reason, settings].filter(Boolean).join(' · ')]
       .map(value => '<td>' + escape(value) + '</td>').join('') + '</tr>';
   }).join('');
+  const tradeoffs = layouts && tradeoffTable(layouts.rows);
+  const layoutSection = layouts && '<section><h2>Selected layouts</h2>' + layouts.notes.map(note => '<p>' + escape(note) + '</p>').join('') +
+    (tradeoffs?.headers.length ? '<table><thead><tr>' + tradeoffs.headers.map(header => '<th>' + escape(header) + '</th>').join('') +
+      '</tr></thead><tbody>' + tradeoffs.cells.map(([label, ...cells], i) => '<tr><td><a href="' + escape(layouts.rows[i].file) + '">' +
+        escape(label) + '</a></td>' + cells.map(cell => '<td>' + escape(cell) + '</td>').join('') + '</tr>').join('') + '</tbody></table>' : '') + '</section>';
   return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Rubberband run</title>' +
     '<style>:root{color-scheme:light dark}body{font:15px system-ui;max-width:76rem;margin:2rem auto;padding:0 1rem}dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:1rem}dd{margin:0;font-weight:600}figure{margin:1rem 0}img{width:100%;max-height:40rem;object-fit:contain}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:.45rem;border-bottom:1px solid GrayText}button{font:inherit;cursor:pointer}section{overflow:auto}</style>' +
     '<h1>' + escape(manifest.board) + '</h1><p>' + escape(manifest.status) + ' · ' + escape(manifest.stage) + '</p>' +
@@ -180,9 +190,12 @@ function reportHtml(manifest: Manifest, data: ReturnType<typeof metrics>, screen
     '<dl>' + Object.entries(data).map(([key, value]) => '<div><dt>' + escape(key.replace(/[A-Z]/g, m => ' ' + m.toLowerCase())) +
       '</dt><dd>' + escape(typeof value !== 'number' ? value : /(?:Rate|utilization)/i.test(key) ? (value * 100).toFixed(1) + '%' : Number(value.toFixed(3))) + '</dd></div>').join('') + '</dl>' +
     (svg ? '<figure><img alt="Human and best PCB layouts" src="data:image/svg+xml;base64,' + svg + '"></figure>' : '') +
+    (layoutSection ?? '') +
     '<section><table><thead><tr>' + ['Layout', 'Stage', 'Shortlist', 'Score', 'Hard', 'Open', 'Violations', 'Details'].map(s => '<th><button type="button">' + s + '</button></th>').join('') +
     '</tr></thead><tbody>' + body + '</tbody></table></section>' +
-    '<script>document.querySelectorAll("th button").forEach((b,i)=>b.onclick=()=>{const t=document.querySelector("tbody"),d=b.dataset.dir==="1"?-1:1;document.querySelectorAll("th").forEach(h=>h.removeAttribute("aria-sort"));b.dataset.dir=d;b.parentNode.setAttribute("aria-sort",d===1?"ascending":"descending");[...t.rows].sort((a,c)=>{const x=a.cells[i].textContent,y=c.cells[i].textContent;return d*(x!==""&&y!==""&&Number.isFinite(+x)&&Number.isFinite(+y)?x-y:x.localeCompare(y,undefined,{numeric:true}))}).forEach(r=>t.append(r))})</script></html>';
+    '<script>document.querySelectorAll("th button").forEach((b,i)=>b.onclick=()=>{const t=' +
+    (layouts ? 'b.closest("table").querySelector("tbody")' : 'document.querySelector("tbody")') +
+    ',d=b.dataset.dir==="1"?-1:1;document.querySelectorAll("th").forEach(h=>h.removeAttribute("aria-sort"));b.dataset.dir=d;b.parentNode.setAttribute("aria-sort",d===1?"ascending":"descending");[...t.rows].sort((a,c)=>{const x=a.cells[i].textContent,y=c.cells[i].textContent;return d*(x!==""&&y!==""&&Number.isFinite(+x)&&Number.isFinite(+y)?x-y:x.localeCompare(y,undefined,{numeric:true}))}).forEach(r=>t.append(r))})</script></html>';
 }
 
 export function openRun(out: string, config: {
@@ -220,6 +233,7 @@ export function openRun(out: string, config: {
   const results = load<Job[]>('results.json', []);
   const started = performance.now(), previous = manifest.elapsedSeconds;
   let svg = has('best/preview.svg') ? readFileSync(path('best/preview.svg')).toString('base64') : undefined;
+  let layouts: LayoutReport | undefined, bestLayout: Job | null | undefined;
   const elapsed = () => previous + (performance.now() - started) / 1000;
   const save = (file: 'placements' | 'screened' | 'results') => {
     const rows = { placements, screened, results }[file];
@@ -228,9 +242,9 @@ export function openRun(out: string, config: {
   const checkpoint = () => {
     manifest.elapsedSeconds = elapsed();
     writeJson(path('manifest.json'), manifest);
-    const data = metrics(config.board, placements, screened, results, !!config.constraints);
+    const data = metrics(config.board, placements, screened, results, !!config.constraints, bestLayout);
     writeJson(path('metrics.json'), data);
-    atomicWrite(path('report.html'), reportHtml(manifest, data, screened, results, svg));
+    atomicWrite(path('report.html'), reportHtml(manifest, data, screened, results, svg, layouts));
   };
   const finish = (status: Status, error?: unknown) => {
     manifest.status = status;
@@ -258,6 +272,12 @@ export function openRun(out: string, config: {
       if (stages.indexOf(stage) > stages.indexOf(manifest.stage)) { manifest.stage = stage; checkpoint(); }
     },
     setPreview() { svg = has('best/preview.svg') ? readFileSync(path('best/preview.svg')).toString('base64') : undefined; },
+    setLayouts(report: LayoutReport, best: Job | null) {
+      protect(path('alternatives.json'));
+      writeJson(path('alternatives.json'), report);
+      layouts = report;
+      bestLayout = best;
+    },
     finish(status: 'completed' | 'failed', error?: unknown) {
       process.removeListener('SIGINT', interrupt).removeListener('SIGTERM', interrupt);
       finish(status, error);
