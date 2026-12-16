@@ -107,6 +107,18 @@ def overhang(b, body, at):
     return round(high + 0.03, 2)
 
 
+def beyond(edge, body, at):
+    """How far the part's body, without courtyard air, sticks out of the board's overall rectangle, mm."""
+    a = radians(at["rot"])
+    xs, ys = [p["x"] for p in edge], [p["y"] for p in edge]
+    past = 0
+    for x in (body["x0"], body["x1"]):
+        for y in (body["y0"], body["y1"]):
+            u, v = at["x"] + x * cos(a) + y * sin(a), at["y"] - x * sin(a) + y * cos(a)
+            past = max(past, min(xs) - u, u - max(xs), min(ys) - v, v - max(ys))
+    return round(max(0, past - COURTYARD_AIR), 2)
+
+
 def owned_boxes(b):
     """Antenna areas drawn on the board, as boxes in the frame of the part they belong to."""
     boxes = {}
@@ -145,6 +157,8 @@ def main(name, out, src, *extra):
             part["connector"] = connector
         elif pads and (past := overhang(b, body, ps)):
             part["overhangs"] = past
+            if sticks_out := beyond(edge, body, ps):
+                part["beyond"] = sticks_out
         parts.append(part)
     starts = {"human": human}
     for e in extra:

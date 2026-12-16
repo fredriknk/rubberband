@@ -41,6 +41,8 @@ export interface Part {
   };
   /** How far the original layout hangs this part's body over a board edge or cutout, mm. It may go as far again. */
   overhangs?: number;
+  /** How far the original body sticks out of the board's overall rectangle, mm: hanging into a notch does not count. */
+  beyond?: number;
   pads: Pad[];
 }
 

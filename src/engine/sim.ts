@@ -1,5 +1,5 @@
 import type { Band, Board, Box, Pose, Pt } from './types.ts';
-import { MAX_SIGNAL_PADS, OCT, boxCorners, edgeBox, inside, mst, netPads, octLength, quadInside, quadOverlap, segmentsCross } from './geometry.ts';
+import { MAX_SIGNAL_PADS, OCT, boxCorners, edgeBox, inside, mst, netPads, octLength, quadInside, quadOverlap, segmentsCross, withinFrame } from './geometry.ts';
 import type { PadRef } from './geometry.ts';
 import { CongestionGrid } from './congestion.ts';
 import { connectorRails, edgeRuns, nearestRail, railDistance, railPadInside, railPose } from './rails.ts';
@@ -350,7 +350,8 @@ export class Sim {
         rail = nearest.rail;
       }
     }
-    const standard = quadInside(this.board.outline, this.edgeQuad(b), this.board.holes);
+    const standard = quadInside(this.board.outline, this.edgeQuad(b), this.board.holes) &&
+      withinFrame(this.board.outline, this.board.parts[i], this.toPose(b, b));
     if (standard || !rail) return standard;
     const part = this.board.parts[i], pose = this.toPose(b, b);
     const e = (this.board.edgeClearance ?? 0) + 0.01, overhang = part.connector!.overhang;

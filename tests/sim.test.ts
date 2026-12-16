@@ -181,10 +181,10 @@ test('part bodies stay on the board unless the part may overhang', () => {
   const module = { id: 'm', ref: 'U1', value: '', side: 'F' as const, locked: false, body: { x0: -2, y0: -6, x1: 2, y1: 1 }, pads };
   const anchor = { ...module, id: 'a', ref: 'J1', side: 'B' as const, locked: true, body: { x0: -0.75, y0: -0.75, x1: 0.75, y1: 0.75 } };
   const start = [{ x: 10, y: 12, rot: 0 }, { x: 10, y: 1, rot: 0 }];
-  const top = (overhangs: number) => {
+  const top = (overhangs: number, beyond = 0) => {
     const board: Board = {
       name: 'overhang', outline: [{ x: 0, y: 0 }, { x: 20, y: 0 }, { x: 20, y: 20 }, { x: 0, y: 20 }],
-      parts: [{ ...module, overhangs }, anchor], starts: { human: start },
+      parts: [{ ...module, overhangs, beyond }, anchor], starts: { human: start },
     };
     const sim = new Sim(board, start);
     sim.step(RUN_TICKS);
@@ -194,6 +194,8 @@ test('part bodies stay on the board unless the part may overhang', () => {
     return Math.min(...body.flatMap(p => [p.x, p.y, 20 - p.x, 20 - p.y]));
   };
   assert.ok(top(0) >= -COURTYARD_AIR - 1e-9);
-  const allowed = top(2);
-  assert.ok(allowed < -1 && allowed >= -2 - COURTYARD_AIR - 1e-9);
+  const allowed = top(2, 2);
+  assert.ok(allowed < -1 && allowed >= -2 - COURTYARD_AIR - 0.03);
+  // Hanging into a notch in the original is no licence to stick out of the whole board.
+  assert.ok(top(2) >= -COURTYARD_AIR - 0.03);
 });

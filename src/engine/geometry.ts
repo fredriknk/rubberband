@@ -122,6 +122,15 @@ export function edgeBox(part: Part, clearance = 0): Box {
   };
 }
 
+/** Whether a part that may hang over an edge still stays within the board's overall rectangle, as it did originally. */
+export function withinFrame(outline: Pt[], part: Part, pose: Pose): boolean {
+  if (part.connector || !part.overhangs) return true;
+  const free = COURTYARD_AIR + (part.beyond ?? 0) + 0.02; // 0.02 for rounding
+  const xs = outline.map(p => p.x), ys = outline.map(p => p.y);
+  const x0 = Math.min(...xs) - free, x1 = Math.max(...xs) + free, y0 = Math.min(...ys) - free, y1 = Math.max(...ys) + free;
+  return boxCorners(pose, part.body).every(c => c.x >= x0 && c.x <= x1 && c.y >= y0 && c.y <= y1);
+}
+
 /** Rectangle around all pads, turned with the part. */
 export function padQuad(part: Part, pose: Pose): Pt[] {
   return part.pads.length ? boxCorners(pose, edgeBox({ ...part, overhangs: Infinity })) : [];
@@ -142,7 +151,8 @@ export function score(board: Board, poses: Pose[]): Score {
   let padOverlaps = 0, bodyOverlaps = 0, outside = 0;
   for (let i = 0; i < pb.length; i++) {
     const a = pb[i];
-    if (a.length && !quadInside(board.outline, boxCorners(poses[i], edgeBox(board.parts[i])), board.holes)) outside++;
+    if (a.length && !(quadInside(board.outline, boxCorners(poses[i], edgeBox(board.parts[i])), board.holes) &&
+      withinFrame(board.outline, board.parts[i], poses[i]))) outside++;
     for (let j = i + 1; j < pb.length; j++) {
       if (board.parts[i].side !== board.parts[j].side) continue;
       const b = pb[j];
