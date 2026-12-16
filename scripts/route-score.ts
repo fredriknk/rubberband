@@ -6,12 +6,12 @@
 //      [--start random]  give every try its own random start, which crowded boards need
 //      [--pin USB,J] [--jobs CORES] [--compare name=OTHER.kicad_pcb ...]
 // Needs FREEROUTING=path to freerouting-cli, and KICAD_PYTHON if KiCad is not in the default place.
-import { aggregateDiagnostics, formatDiagnosis } from '../src/engine/diagnosis.ts';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, parse, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Sim } from '../src/engine/sim.ts';
+import { aggregateDiagnostics, formatDiagnosis } from '../src/engine/diagnosis.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import { score } from '../src/engine/geometry.ts';
 import { criticalWeights, withCriticalScore } from './critical.ts';

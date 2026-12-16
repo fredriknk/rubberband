@@ -1,9 +1,9 @@
-import type { Diagnosis } from '../src/engine/diagnosis.ts';
 // Shares the processor between placements (worker threads) and routers (child processes).
 import { execFile } from 'node:child_process';
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import type { SimParams } from '../src/engine/sim.ts';
+import type { Diagnosis } from '../src/engine/diagnosis.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 
 export interface PlaceJob { board: Board; start: Pose[]; seed: number; settings: Partial<SimParams>; pinned: boolean[] }

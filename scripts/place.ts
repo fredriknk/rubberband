@@ -1,9 +1,9 @@
 // node scripts/place.ts BOARD.json OUT.json [--start scramble1] [--tries 8] [--pin J,USB]
 // Runs several seeds, keeps the best legal layout and writes {poses: {uuid: pose}} for kicad/apply.py.
-import { aggregateDiagnostics, formatDiagnosis } from '../src/engine/diagnosis.ts';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { Sim } from '../src/engine/sim.ts';
+import { aggregateDiagnostics, formatDiagnosis } from '../src/engine/diagnosis.ts';
 import { score } from '../src/engine/geometry.ts';
 import type { Board, Pose, Score } from '../src/engine/types.ts';
 

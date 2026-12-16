@@ -1,8 +1,8 @@
-import { diagnosis, type Conflict, type Diagnosis } from './diagnosis.ts';
 import type { Band, Board, Box, Pose, Pt } from './types.ts';
 import { MAX_SIGNAL_PADS, OCT, boxCorners, edgeBox, inside, mst, netPads, octLength, quadInside, quadOverlap, segmentsCross, withinFrame } from './geometry.ts';
 import type { PadRef } from './geometry.ts';
 import { CongestionGrid } from './congestion.ts';
+import { diagnosis, type Conflict, type Diagnosis } from './diagnosis.ts';
 import { SchematicGrouping } from './grouping.ts';
 import { isGround, netWeights } from './nets.ts';
 import { repack } from './legalize.ts';
