@@ -1,9 +1,9 @@
-import { angleError } from '../src/engine/constraint-geometry.ts';
+import { angleError, bounds } from '../src/engine/constraint-geometry.ts';
 import type { CompiledConstraints } from '../src/engine/constraints.ts';
 import { boxCorners } from '../src/engine/geometry.ts';
 import { connectorRails, edgeRuns, railDistance, railPose } from '../src/engine/rails.ts';
 import type { SimParams } from '../src/engine/sim.ts';
-import type { Board, Pose, Pt } from '../src/engine/types.ts';
+import type { Board, Pose } from '../src/engine/types.ts';
 import { mechanicalShortfalls } from '../src/engine/wishes.ts';
 import { simSettings } from './pool.ts';
 import { compareFaults, compareRoutes, faults, isFaultFree } from './ranking.ts';
@@ -13,7 +13,6 @@ import type { RouteScore, RoutingResult } from './routing.ts';
 interface Profile {
   start: string;
   gaps?: string;
-  settings?: Partial<SimParams>;
   refine?: true;
   critical?: true;
   preference: 'score' | 'area' | 'vias' | 'wishes' | 'movement';
@@ -24,7 +23,7 @@ export const profiles = {
   compact: { start: 'human', gaps: '0,0.1,0.2', preference: 'area' },
   'low-cost': { start: 'human', preference: 'vias' },
   signal: { start: 'human', critical: true, preference: 'score' },
-  mechanical: { start: 'human', settings: { grouping: 0.5 }, preference: 'wishes' },
+  mechanical: { start: 'human', preference: 'wishes' },
   preserve: { start: 'human', gaps: '0', refine: true, preference: 'movement' },
 } satisfies Record<string, Profile>;
 
@@ -50,12 +49,11 @@ export function profilePlan(flags: Flags, count = flags.profile.length ? 3 : 1) 
   const variants = new Map<string, { variant: string; start: string; settings: Partial<SimParams>; refine?: true; profiles: ProfileName[] }>();
   const variantNames = new Set<string>();
   for (const name of names) {
-    const { start, gaps, refine, settings: defaults }: Profile = profiles[name];
+    const { start, gaps, refine }: Profile = profiles[name];
     const origin = flags.start ?? start;
     const choices = custom.length ? custom : (flags.gaps ?? gaps ?? '0,0.3,0.6').split(',')
       .map(g => ['gap' + g, simSettings('gap=' + g)] as const);
-    for (const [label, overrides] of choices) {
-      const settings = { ...defaults, ...overrides };
+    for (const [label, settings] of choices) {
       const effective = { ...(weighted(name) ? { priority: 1 } : {}), ...settings };
       const key = JSON.stringify([origin, refine, ...Object.entries(effective).sort(([a], [b]) => a.localeCompare(b))]);
       const shared = explicit && variants.get(key);
@@ -71,33 +69,6 @@ export function profilePlan(flags: Flags, count = flags.profile.length ? 3 : 1) 
     }
   }
   return { names, weighted, variants: [...variants.values()], count, enabled: explicit || count !== 1 };
-}
-
-function occupiedArea(points: Pt[]): number {
-  if (points.length < 3) return 0;
-  points.sort((a, b) => a.x - b.x || a.y - b.y);
-  const halfHull = (ordered: Pt[]) => {
-    const hull: Pt[] = [];
-    for (const p of ordered) {
-      while (hull.length >= 2) {
-        const a = hull.at(-2)!, b = hull.at(-1)!;
-        if ((b.x - a.x) * (p.y - a.y) > (b.y - a.y) * (p.x - a.x)) break;
-        hull.pop();
-      }
-      hull.push(p);
-    }
-    return hull.slice(0, -1);
-  };
-  const hull = [...halfHull(points), ...halfHull(points.reverse())];
-  // A minimum-area enclosing rectangle has a side parallel to a hull edge.
-  return Math.min(...hull.map((a, i) => {
-    const b = hull[(i + 1) % hull.length], dx = b.x - a.x, dy = b.y - a.y;
-    const lengthSquared = dx * dx + dy * dy;
-    if (!lengthSquared) return 0;
-    const u = hull.map(p => dx * (p.x - a.x) + dy * (p.y - a.y));
-    const v = hull.map(p => dx * (p.y - a.y) - dy * (p.x - a.x));
-    return (Math.max(...u) - Math.min(...u)) * (Math.max(...v) - Math.min(...v)) / lengthSquared;
-  }));
 }
 
 export interface LayoutMeasures {
@@ -128,7 +99,8 @@ export function layoutMeasures(board: Board, compiled: CompiledConstraints) {
       }));
       if (distance > 0.15) shortfalls.push(distance);
     }
-    return { area: occupiedArea(corners.flat()), meanMove: movement.reduce((a, b) => a + b, 0) / Math.max(1, movement.length),
+    const box = bounds(corners.flat());
+    return { area: (box.x1 - box.x0) * (box.y1 - box.y0), meanMove: movement.reduce((a, b) => a + b, 0) / Math.max(1, movement.length),
       maxMove: Math.max(0, ...movement), ...(rules.length || connectors.length ? {
         unmet: shortfalls.length, shortfall: shortfalls.reduce((a, b) => a + b, 0),
       } : {}) };

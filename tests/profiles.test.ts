@@ -93,9 +93,9 @@ test('alternatives give each profile a turn and exclude near duplicates and wors
   assert.equal(selectLayouts(board, rows.map(r => ({ ...r, result: { ...r.result, violations: 1 } })), plan).layouts.length, 1);
 });
 
-test('occupied area is invariant under rigid rotation and the table omits absent metrics', () => {
+test('occupied area follows a quarter turn and the table omits absent metrics', () => {
   const measure = layoutMeasures(board, compiled), original = measure(board.starts.human);
-  const frame = { x: 0, y: 0, rot: 27 };
+  const frame = { x: 0, y: 0, rot: 90 };
   const turned = measure(board.starts.human.map(p => ({ ...toWorld(frame, p.x, p.y), rot: p.rot + frame.rot })));
   assert.ok(Math.abs(turned.area - original.area) < 1e-8);
   assert.equal(original.meanMove, 0);

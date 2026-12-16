@@ -93,7 +93,7 @@ Pass `--profile compact --profile low-cost` to compare two objectives in one run
 | Profile | Preference among routes with equal faults |
 | --- | --- |
 | `balanced` | Lowest score, with weighted critical-net score first when enabled |
-| `compact` | Smallest rectangle enclosing every part body, including fixed parts. Tries tighter gaps. The board outline stays the same. Use `scripts/shrink.ts` to resize it |
+| `compact` | Smallest upright rectangle around all part bodies, including fixed parts. Tries tighter gaps. The board outline stays the same. Use `scripts/shrink.ts` to resize it |
 | `low-cost` | Fewer vias, then score, among routes within 10% of the shortest track length for those faults |
 | `signal` | Weighted critical-net score, then plain score |
 | `mechanical` | Fewer unmet connector, alignment and symmetry wishes, then smaller total shortfall in mm and lower score. Edge, opposite-edge and region rules remain hard constraints |
