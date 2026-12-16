@@ -9,11 +9,11 @@ REFERENCE = re.compile(r"^(?:J|P|CN|USB|CON|CARD|X)\d", re.I)
 FAMILY = re.compile(
     r"usb|jst|molex|phoenix|terminal|mstba|idc|pin.?header|right.angle|"
     r"fpc|ffc|\bm(?:8|12)\b|rj(?:11|12|45)|sma.*edge|edge.*sma|"
-    r"(?:micro|\b)sd\b|(?:sd|sim|tf|memory).?card|card.?(?:slot|socket)|barrel|jack|hdmi|displayport|receptacle", re.I,
+    r"(?:micro|\b)sd\b|(?:sd|tf|memory).?card|card.?(?:slot|socket)|barrel|jack|hdmi|displayport|receptacle", re.I,
 )
 EXCLUDED = re.compile(
     r"oscillator|crystal|xtal|test[ _-]?point|pogo|tag[ _-]?connect|"
-    r"vertical|soil.probe", re.I,
+    r"vertical|soil.probe|\bsim\b", re.I,  # SIM holders usually sit inside the board
 )
 SIDE_ENTRY = re.compile(r"horizontal|right.angle|side.entry|edge", re.I)
 MOUNTING = re.compile(r"^(?:mp|mh|mtg|mech|mount(?:ing)?|s|sh|shield|shell)\d*$", re.I)
