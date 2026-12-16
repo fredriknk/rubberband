@@ -182,7 +182,7 @@ function placementProposer(board: Board, pinned: boolean[], params: Partial<SimP
 
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
-    from: { type: 'string' }, start: { type: 'string' },
+    from: { type: 'string' }, start: { type: 'string' }, widths: { type: 'boolean' }, reference: { type: 'string' },
     rounds: { type: 'string', default: '6' }, children: { type: 'string', default: '10' },
     beam: { type: 'string', default: '2' }, jobs: { type: 'string', default: String(CORES) },
     pin: { type: 'string', default: '' }, set: { type: 'string', default: '' },
@@ -246,7 +246,8 @@ async function main() {
     }
     const timeout = Math.max(1, Math.min(mode === 'fast' ? 300 : 600, Math.floor((deadline - Date.now()) / 1000) - 5));
     const result = await run([kicad('route.py'), placed, file(candidate.id, `-${mode}.kicad_pcb`),
-      '--tool', freerouting, '--reference', reference, '--timeout', String(timeout), '--json', '--threads', mode === 'fast' ? '1' : '4',
+      '--tool', freerouting, '--reference', values.reference ?? reference, '--timeout', String(timeout), '--json', '--threads', mode === 'fast' ? '1' : '4',
+      ...(values.widths ? ['--widths'] : []),
       ...(mode === 'fast' ? ['--fast'] : [])], routeLimit(timeout));
     const line = result.stdout.split('\n').reverse().find(l => l.startsWith('{'));
     if (line) {
