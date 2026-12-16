@@ -1,8 +1,8 @@
-// Place, autoroute every candidate, and rank by the routed result.
+// Place candidates, route the shortlist, and rank by the routed result.
 // node scripts/route-score.ts BOARD.json BOARD.kicad_pcb OUTDIR [--start human] [--tries 8] [--keep 3] [--gaps 0,0.3,0.6]
 //      [--variant NAME:gap=0.3,crossCost=4,halo=0.5 ...]
-//      [--screen]   quickly route every legal layout and keep the best, instead of the shortest bands
-//      [--most 40]  with --screen, quickly route at most this many layouts per strategy, shortest bands first
+//      [--screen]   quickly route a shortlist of legal layouts and fully route the best
+//      [--most N]   quickly route at most N layouts per strategy (12 with the rough router, 40 without)
 //      [--start random]  give every try its own random start, which crowded boards need
 //      [--pin USB,J] [--jobs CORES] [--compare name=OTHER.kicad_pcb ...]
 // Needs FREEROUTING=path to freerouting-cli, and KICAD_PYTHON if KiCad is not in the default place.
@@ -18,9 +18,10 @@ import type { CriticalRoute } from './critical.ts';
 import { CORES, Pool, routeLimit, runKicad } from './pool.ts';
 import type { Placement } from './pool.ts';
 import { scramble } from './scramble.ts';
+import { findRoughRouter, rank as roughRank, shortlist } from './rough.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 
-interface Job { name: string; board: string; bands?: number; crossings?: number; variant?: string; fast?: Routed; result?: Routed }
+interface Job { name: string; board: string; bands?: number; crossings?: number; variant?: string; roughScore?: number; fast?: Routed; result?: Routed }
 type Routed =
   | (CriticalRoute & { failed?: false; score: number; unrouted: number; violations: number; vias: number; track_mm: number; seconds: number })
   | { failed: true; error: string; log?: string };
@@ -28,12 +29,13 @@ type Routed =
 const { values: v, positionals: [json, pcb, out] } = parseArgs({ allowPositionals: true, options: {
   start: { type: 'string', default: 'human' }, tries: { type: 'string', default: '8' }, keep: { type: 'string', default: '3' },
   gaps: { type: 'string', default: '0,0.3,0.6' }, variant: { type: 'string', multiple: true, default: [] }, pin: { type: 'string', default: '' }, jobs: { type: 'string', default: String(CORES) },
-  screen: { type: 'boolean', default: false }, most: { type: 'string', default: '40' }, compare: { type: 'string', multiple: true, default: [] },
+  screen: { type: 'boolean', default: false }, most: { type: 'string' }, compare: { type: 'string', multiple: true, default: [] },
   critical: { type: 'boolean' }, weight: { type: 'string', multiple: true, default: [] } } });
 if (!json || !pcb || !out) throw new Error('usage: route-score.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]');
 const workers = Number(v.jobs);
 if (!Number.isSafeInteger(workers) || workers < 1) throw new Error('--jobs must be a positive integer');
 const pool = new Pool(workers);
+const roughRouter = v.screen ? findRoughRouter() : null;
 const freerouting = process.env.FREEROUTING;
 if (!freerouting) throw new Error('set FREEROUTING to the freerouting-cli executable');
 const python = process.env.KICAD_PYTHON ?? 'C:/Program Files/KiCad/10.0/bin/python.exe';
@@ -97,9 +99,14 @@ const entries = await Promise.all(variants.map(async ([variant, settings]) => {
   const found = tries.filter(t => t.placement.legal).sort((a, b) => a.placement.cost - b.placement.cost || a.seed - b.seed);
   console.log(found.length ? `${variant}: ${found.length} of ${tries.length} layouts are legal` : `${variant}: no legal layout, board too full`);
   if (!v.screen) return Promise.all(found.slice(0, +v.keep).map(f => placed(f.seed, f.placement)));
-  // Band length hardly predicts how a dense board routes, so let a quick routing pass pick the finalists.
-  const quick = await Promise.all(found.slice(0, +v.most).map(async f => {
+  const threads = Math.min(workers, found.length);
+  const estimates = roughRouter && threads ? await pool.run(() => roughRank(board, found.map(f => f.placement.poses), threads, roughRouter), threads) : null;
+  const most = Number(v.most ?? (estimates ? 12 : 40));
+  const selected = estimates ? shortlist(found, estimates, most) : found.slice(0, most).map(layout => ({ layout, roughScore: undefined }));
+  if (estimates) console.log(`${variant}: quick routing ${selected.length} of ${found.length} legal layouts (rough ranking with placement-cost picks, --most ${most})`);
+  const quick = await Promise.all(selected.map(async ({ layout: f, roughScore }) => {
     const job = await placed(f.seed, f.placement);
+    job.roughScore = roughScore;
     job.fast = await route(job, true);
     return job;
   }));

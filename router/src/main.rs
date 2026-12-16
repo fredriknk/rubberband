@@ -1,10 +1,14 @@
 //! Reads {"board": ..., "layouts": [[pose, ...], ...], "settings": {...}} and prints one estimate per layout.
-use rough_router::{estimate, Board, Estimate, Grid, Pose, Scratch, Settings};
+use rough_router::{estimate, route_with_feedback, Board, Estimate, Grid, Pose, Routing, Scratch, Settings};
 use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(serde::Deserialize)]
-struct Input { board: Board, layouts: Vec<Vec<Pose>>, #[serde(default)] settings: Settings, #[serde(default)] threads: Option<usize> }
+struct Input { board: Board, layouts: Vec<Vec<Pose>>, #[serde(default)] settings: Settings, threads: Option<usize>, #[serde(default)] feedback: bool }
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Output { Estimate(Estimate), Routing(Routing) }
 
 fn main() {
     let mut text = String::new();
@@ -17,13 +21,18 @@ fn main() {
     let grid = Grid::new(&input.board, &input.settings);
     let next = AtomicUsize::new(0);
     let threads = input.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get())).clamp(1, input.layouts.len().max(1));
-    let mut out: Vec<(usize, Estimate)> = std::thread::scope(|scope| {
+    let mut out: Vec<(usize, Output)> = std::thread::scope(|scope| {
         let jobs: Vec<_> = (0..threads).map(|_| scope.spawn(|| {
             let (mut scratch, mut done) = (Scratch::default(), vec![]);
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(poses) = input.layouts.get(i) else { return done };
-                done.push((i, estimate(&input.board, &grid, poses, &input.settings, &mut scratch)));
+                let result = if input.feedback {
+                    Output::Routing(route_with_feedback(&input.board, &grid, poses, &input.settings, &mut scratch))
+                } else {
+                    Output::Estimate(estimate(&input.board, &grid, poses, &input.settings, &mut scratch))
+                };
+                done.push((i, result));
             }
         })).collect();
         jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()

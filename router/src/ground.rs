@@ -1,4 +1,4 @@
-use super::{Grid, Scratch, Terminal, FREE, GROUND};
+use super::{Grid, PadSite, Scratch, Terminal, FREE, GROUND};
 
 const NO_ISLAND: usize = usize::MAX;
 
@@ -52,7 +52,7 @@ pub(super) fn fanout(g: &Grid, k: &mut Scratch, pads: &mut Vec<Terminal>) -> (u3
                 let p = ((v + oy) * g.w as i32 + u + ox) as usize;
                 for layer in 0..g.layers { k.owner[layer * plane + p] = GROUND; }
             }
-            pads.push(Terminal { cell: site, layer: pad.layer, both: true });
+            pads.push(Terminal { cell: site, layer: pad.layer, both: true, source: None });
             length += (dx as f32).hypot(dy as f32) * g.pitch;
             break;
         }
@@ -62,7 +62,7 @@ pub(super) fn fanout(g: &Grid, k: &mut Scratch, pads: &mut Vec<Terminal>) -> (u3
 
 /// Label the copper left by the signal routes, then bridge islands through plated pads
 /// or through a free via site. Count only islands that have ground terminals.
-pub(super) fn connect(g: &Grid, k: &Scratch, pads: &[Terminal]) -> (u32, u32) {
+pub(super) fn connect(g: &Grid, k: &Scratch, pads: &[Terminal], feedback: Option<&mut Vec<Vec<PadSite>>>) -> (u32, u32) {
     if pads.is_empty() { return (0, 0); }
     let plane = g.w * g.h;
     let all = plane * g.layers;
@@ -160,6 +160,18 @@ pub(super) fn connect(g: &Grid, k: &Scratch, pads: &[Terminal]) -> (u32, u32) {
     let mut used = vec![false; parent.len()];
     for island in contacts { used[root(&mut parent, island)] = true; }
     let after = used.iter().filter(|&&u| u).count() as u32;
+    let missing = (open + after.saturating_sub(1)).min(pads.len() as u32 - 1);
+    if let Some(out) = feedback.filter(|_| missing > 0) {
+        let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for pad in pads {
+            let Some(site) = pad.site() else { continue };
+            let contact = pad.layers(g.layers).map(|l| islands[l * plane + pad.cell]).find(|&i| i != NO_ISLAND);
+            if let Some(i) = contact { groups.entry(root(&mut parent, i)).or_default().push(site); }
+            else { out.push(vec![site]); }
+        }
+        let main = groups.iter().max_by_key(|&(&i, pads)| (pads.len(), std::cmp::Reverse(i))).map(|(&i, _)| i);
+        out.extend(groups.into_iter().filter(|(i, _)| Some(*i) != main).map(|(_, pads)| pads));
+    }
 
     // Discard stubs into copper with no pads. Distinct sites count once even on a
     // multilayer board where one via can join more than two islands.
@@ -189,5 +201,5 @@ pub(super) fn connect(g: &Grid, k: &Scratch, pads: &[Terminal]) -> (u32, u32) {
             vias += 1;
         }
     }
-    ((open + after.saturating_sub(1)).min(pads.len() as u32 - 1), vias)
+    (missing, vias)
 }

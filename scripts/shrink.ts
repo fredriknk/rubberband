@@ -8,6 +8,7 @@ import type { Accepted, Judgement, Reduction } from '../src/engine/shrink.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 import { scramble } from './scramble.ts';
 import { CORES, Pool, routeLimit, runKicad } from './pool.ts';
+import { findRoughRouter, rank, shortlist } from './rough.ts';
 
 interface Route { score: number; unrouted: number; violations: number; vias: number; track_mm: number; seconds: number }
 interface Layout { overall: { width: number; height: number }; route: Route; placed: string; path: string; poses: Pose[]; area: number }
@@ -47,6 +48,8 @@ const tries = numeric(v.tries, '--tries', 1), keep = numeric(v.keep, '--keep', 1
 const jobs = numeric(v.jobs, '--jobs', 1);
 if (![tries, keep, jobs].every(Number.isSafeInteger)) throw new Error('--tries, --keep and --jobs must be integers');
 const pool = new Pool(jobs);
+const roughRouter = findRoughRouter();
+const placementTries = roughRouter ? 3 * tries : tries;
 const axis = v.axis;
 if (axis !== 'both' && axis !== 'x' && axis !== 'y') throw new Error('--axis must be both, x or y');
 const dimensions = v['min-size']?.split(/[x×]/i);
@@ -116,8 +119,8 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
     squeezePoint(p, centreOf(parent.outline), wx, wy)) : null;
 
   const attemptGap = async (gap: number): Promise<Candidate[]> => (await Promise.all(
-    Array.from({ length: tries + (squeeze ? 1 : 0) }, (_, k) => {
-      const i = squeeze ? k - 1 : k, seed = retry * (tries + 1) + i + 2, start = i === -1 ? squeeze! : fresh(seed);
+    Array.from({ length: placementTries + (squeeze ? 1 : 0) }, (_, k) => {
+      const i = squeeze ? k - 1 : k, seed = retry * (placementTries + 1) + i + 2, start = i === -1 ? squeeze! : fresh(seed);
       return pool.place({ board, start, seed, settings: { gap }, pinned }).then(p => ({ ...p, gap, seed }));
     }))).filter(p => p.legal);
   // Most sizes the search tries are simply too small. If the tightest spacing never fits, neither wider ones nor a retry will.
@@ -125,6 +128,10 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
   if (!candidates.length) return fail('no legal placement', false);
   candidates.push(...(await Promise.all([minGap + 0.1, minGap + 0.25].map(attemptGap))).flat());
   candidates.sort((a, b) => a.cost - b.cost || a.gap - b.gap || a.seed - b.seed);
+  const distinct = [...new Map(candidates.map(c => [JSON.stringify(c.poses), c])).values()];
+  const threads = Math.min(jobs, distinct.length);
+  const estimates = roughRouter ? await pool.run(() => rank(board, distinct.map(c => c.poses), threads, roughRouter), threads) : null;
+  const selected = estimates ? shortlist(distinct, estimates, SAMPLE).map(c => c.layout) : distinct;
 
   let source = pcb;
   if (dx || dy) {
@@ -132,13 +139,11 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
     await run('resize', [pcb, source, '--dx', String(dx), '--dy', String(dy),
       ...prefixes.flatMap(p => ['--pin', p])]);
   }
-  // Band length hardly predicts routing, so every distinct layout may get a quick route. Most answers come much
-  // sooner: one that meets the goals settles the size, and so does a first handful that is nowhere near.
+  // One real route meeting the goals settles the size. A sample of hopeless real routes can stop it early.
   const failed: string[] = [], screened: Layout[] = [];
   let settled: ((layout: Layout | null) => void) | undefined, done = false;
   const decided = new Promise<Layout | null>(resolve => { settled = layout => { done = true; resolve(layout); }; });
-  const distinct = [...new Map(candidates.map(c => [JSON.stringify(c.poses), c])).values()];
-  const quick = Promise.all(distinct.map(async (candidate, index) => {
+  const quick = Promise.all(selected.map(async (candidate, index) => {
     const base = join(dir, `candidate-${index + 1}`), placed = `${base}.kicad_pcb`, path = `${base}-fast.kicad_pcb`;
     writeFileSync(`${base}.json`, JSON.stringify({ poses: Object.fromEntries(board.parts.flatMap((p, i) => pinned[i] ? [] : [[p.id, candidate.poses[i]]])) }));
     const route = await pool.run(async () => {

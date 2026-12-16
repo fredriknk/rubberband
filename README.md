@@ -38,13 +38,27 @@ python kicad/render.py routed.svg Human=scores/human-routed.kicad_pcb Best=score
 
 The score is millimeters of track plus 5 per via and 200 per missing connection or scored rule violation. Lower is better. The original board supplies the reference faults. Band length alone is a poor predictor because the tightest layouts often do not route. `render.py` draws an SVG with faint copper pours under the tracks.
 
-Add `--screen` to give every legal layout a quick routing pass and fully route only the best ones, instead of trusting band length.
+Add `--screen` to quick-route a shortlist of legal layouts and fully route only the best ones. Build the optional rough router with `cargo build --release --manifest-path router/Cargo.toml`, or point `RUBBERBAND_ROUTER` to its executable. With it, `--screen` estimates every legal layout and quick-routes up to 12 per variant by default, reserving about one in six slots for low placement costs. The estimate is saved as `roughScore` in `screened.json` and `results.json`. Without the rough router, the default is 40, ordered by placement cost. Set `--most` to change either limit.
 
 `scripts/improve.ts` starts from one layout, routes it, nudges the parts around the missing connections and crowded spots, and routes again. It keeps only changes that lower the routed score.
 
 ```powershell
 node scripts/improve.ts board.json my.kicad_pcb improved --from scores/NAME.json --rounds 6
 ```
+
+### Let congested tracks push parts apart
+
+```powershell
+rustup target add wasm32-unknown-unknown
+npm run build:router
+node scripts/spring.ts board.json my.kicad_pcb spring --tries 12 --rounds 4 --keep 3 --jobs 4
+```
+
+This is an experiment. So far it does not beat trying more random placements: gains in the rough score rarely carry over to the real router.
+
+The spring search starts from random placements. The rough router asks for extra room near shared routing cells and isolated pads. The annealer treats that room as a preference, and the real courtyards still determine whether a placement fits. The rough score selects the finalists, and Freerouting and KiCad pick the winner. The output includes `best.json`, `best.kicad_pcb`, and `results.json`. Use `--rounds 0` for the same seed sequence without routing feedback, and `--fast` for quick judging. `--pin H,J` keeps those footprint prefixes fixed, and `--set gap=0.1` overrides a placement setting.
+
+The build writes `router/rough_router.wasm`. Node workers load it from disk. `Router` also accepts a `WebAssembly.Module` compiled in the browser. Each instance builds the board grid once and reuses it in synchronous calls to `route(poses)` or `estimate(poses)`. The native CLI still accepts the same JSON, with optional `feedback: true` for congestion and pad locations.
 
 ### Give critical nets more pull
 
@@ -61,6 +75,8 @@ node scripts/shrink.ts board.json my.kicad_pcb smaller --goal unrouted=0,violati
 ```
 
 Every attempt is placed, routed and checked from scratch, several at a time. A small board takes minutes, a dense one longer. The search is heuristic: a smaller board may exist.
+
+With the optional rough router, shrink tries three times as many placement seeds and quick-routes up to 12 distinct candidates per size attempt. Freerouting and KiCad still decide whether a board meets the goals.
 
 To forget the original outline, swap it for a plain rectangle first. Start larger than you expect to end up, and try a few shapes:
 
@@ -80,4 +96,4 @@ Nets with more than 12 pads (usually power and ground) do not pull. Capacitors a
 
 ## Not handled yet
 
-Antenna keep-outs, connectors that belong on the board edge (pin them), routing space, thermal and signal rules, and moving parts to the other side.
+Antenna keep-outs, connectors that belong on the board edge (pin them), thermal and signal rules, and moving parts to the other side.

@@ -6,6 +6,8 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 mod ground;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
 
 #[derive(Deserialize, Clone, Copy)]
 pub struct Pt { pub x: f32, pub y: f32 }
@@ -53,6 +55,29 @@ pub struct Estimate {
     pub score: f32, pub unrouted: u32, pub overlaps: u32, pub vias: u32, pub track_mm: f32,
     pub ground_open: u32, pub ground_vias: u32, pub crowding: f32, pub pin_pressure: f32,
 }
+
+#[derive(Serialize, Debug)]
+pub struct Jam {
+    pub x: f32, pub y: f32, pub layer: usize,
+    /// Extra cell uses summed over all negotiation rounds.
+    pub strength: u32,
+    /// Peak excess converted to millimetres at the grid pitch.
+    pub missing_mm: f32,
+}
+
+#[derive(Serialize, Debug)]
+pub struct PadSite { pub x: f32, pub y: f32, pub layer: usize, pub part: usize, pub pad: usize }
+
+#[derive(Serialize, Debug, Default)]
+pub struct Feedback {
+    pub pitch: f32,
+    pub jams: Vec<Jam>,
+    pub walled_pads: Vec<PadSite>,
+    pub ground_islands: Vec<Vec<PadSite>>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Routing { pub estimate: Estimate, pub feedback: Feedback }
 
 const FREE: i32 = -1;
 const BLOCKED: i32 = -2;
@@ -187,6 +212,11 @@ impl Grid {
         let j = ((y - self.y0) / self.pitch).round().clamp(0.0, self.h as f32 - 1.0) as usize;
         j * self.w + i
     }
+
+    fn position(&self, cell: usize) -> Pt {
+        Pt { x: self.x0 + (cell % self.w) as f32 * self.pitch,
+            y: self.y0 + (cell % (self.w * self.h) / self.w) as f32 * self.pitch }
+    }
 }
 
 /// A rectangle in the plane, turned like its part.
@@ -232,11 +262,15 @@ impl Ord for Item { fn cmp(&self, o: &Self) -> Ordering { o.f.total_cmp(&self.f)
 #[derive(Default, Clone)]
 struct Route { cells: Vec<u32>, vias: u32, mm: f32, failed: u32 }
 
-struct Terminal { cell: usize, both: bool, layer: usize }
+struct Terminal { cell: usize, both: bool, layer: usize, source: Option<(usize, usize, Pt)> }
 
 impl Terminal {
     fn layers(&self, layers: usize) -> std::ops::Range<usize> {
         if self.both { 0..layers } else { self.layer..self.layer + 1 }
+    }
+
+    fn site(&self) -> Option<PadSite> {
+        self.source.map(|(part, pad, Pt { x, y })| PadSite { x, y, part, pad, layer: self.layer })
     }
 }
 
@@ -245,6 +279,7 @@ impl Terminal {
 pub struct Scratch {
     owner: Vec<i32>, via_owner: Vec<i32>, usage: Vec<u16>, history: Vec<u32>, via_load: Vec<i32>,
     cost: Vec<f32>, from: Vec<u32>, seen: Vec<u32>, stamp: u32, heap: BinaryHeap<Item>, goal: Vec<u32>, tree: Vec<u32>,
+    peak: Vec<u16>,
 }
 
 /// Combine pad clearance over the via footprint once, before any net searches.
@@ -320,6 +355,16 @@ fn pin_pressure(g: &Grid, k: &Scratch, terminals: &[Vec<Terminal>]) -> f32 {
 }
 
 pub fn estimate(board: &Board, g: &Grid, poses: &[Pose], s: &Settings, k: &mut Scratch) -> Estimate {
+    calculate(board, g, poses, s, k, None)
+}
+
+pub fn route_with_feedback(board: &Board, g: &Grid, poses: &[Pose], s: &Settings, k: &mut Scratch) -> Routing {
+    let mut feedback = Feedback { pitch: g.pitch, ..Feedback::default() };
+    let estimate = calculate(board, g, poses, s, k, Some(&mut feedback));
+    Routing { estimate, feedback }
+}
+
+fn calculate(board: &Board, g: &Grid, poses: &[Pose], s: &Settings, k: &mut Scratch, mut feedback: Option<&mut Feedback>) -> Estimate {
     let (plane, all) = (g.w * g.h, g.w * g.h * g.layers);
     k.owner.clear();
     for _ in 0..g.layers { k.owner.extend(g.edge.iter().map(|&e| if e { BLOCKED } else { FREE })); }
@@ -330,6 +375,7 @@ pub fn estimate(board: &Board, g: &Grid, poses: &[Pose], s: &Settings, k: &mut S
     k.seen.clear(); k.seen.resize(all, 0); k.stamp = 0;
     k.goal.clear(); k.goal.resize(all, 0);
     k.tree.clear(); k.tree.resize(all, 0);
+    if feedback.is_some() { k.peak.clear(); k.peak.resize(all, 0); }
 
     let halo = g.rules.clearance + g.rules.track / 2.0;
     let mut terminals: Vec<Vec<Terminal>> = (0..g.net_count).map(|_| vec![]).collect();
@@ -362,7 +408,8 @@ pub fn estimate(board: &Board, g: &Grid, poses: &[Pose], s: &Settings, k: &mut S
                         hw: quad.hw * quad.c.abs() + quad.hh * quad.s.abs(),
                         hh: quad.hw * quad.s.abs() + quad.hh * quad.c.abs(),
                         part: i, layer: side });
-                    let terminal = Terminal { cell: g.nearest(quad.x, quad.y), both, layer: side };
+                    let terminal = Terminal { cell: g.nearest(quad.x, quad.y), both, layer: side,
+                        source: feedback.is_some().then_some((i, n, Pt { x: quad.x, y: quad.y })) };
                     if let Some(net) = net { terminals[net as usize].push(terminal); }
                     else if is_ground { ground.push(terminal); }
                 }
@@ -397,7 +444,7 @@ pub fn estimate(board: &Board, g: &Grid, poses: &[Pose], s: &Settings, k: &mut S
         for &n in &order {
             if round > 0 && !routes[n].cells.iter().any(|&c| k.usage[c as usize] > 1) { continue; }
             change_usage(g, k, &routes[n].cells, -1);
-            routes[n] = route(g, k, n as i32, &terminals[n], press, s);
+            routes[n] = route(g, k, n as i32, &terminals[n], press, s, feedback.as_deref_mut().map(|f| &mut f.walled_pads));
             change_usage(g, k, &routes[n].cells, 1);
             changed = true;
         }
@@ -406,6 +453,7 @@ pub fn estimate(board: &Board, g: &Grid, poses: &[Pose], s: &Settings, k: &mut S
             if k.usage[c] <= 1 { continue; }
             let excess = (k.usage[c] - 1) as u32;
             k.history[c] += excess;
+            if feedback.is_some() { k.peak[c] = k.peak[c].max(excess as u16); }
             update_via_load(g, &mut k.via_load, c, 2 * excess as i32 * k.usage[c] as i32);
         }
         press *= s.growth;
@@ -424,7 +472,15 @@ pub fn estimate(board: &Board, g: &Grid, poses: &[Pose], s: &Settings, k: &mut S
             _ => break,
         }
     }
-    let (ground_open, ground_vias) = crate::ground::connect(g, k, &ground);
+    if let Some(f) = feedback.as_deref_mut() {
+        for (cell, &strength) in k.history.iter().enumerate().filter(|&(_, &strength)| strength > 0) {
+            let Pt { x, y } = g.position(cell);
+            f.jams.push(Jam { x, y, layer: cell / plane, strength, missing_mm: g.pitch * k.peak[cell] as f32 });
+        }
+        f.walled_pads.sort_by_key(|p| (p.part, p.pad));
+        f.walled_pads.dedup_by_key(|p| (p.part, p.pad));
+    }
+    let (ground_open, ground_vias) = crate::ground::connect(g, k, &ground, feedback.map(|f| &mut f.ground_islands));
     let ground_vias = ground_vias + stitched;
     let vias: u32 = routes.iter().map(|r| r.vias).sum::<u32>() + ground_vias;
     let mm: f32 = routes.iter().map(|r| r.mm).sum::<f32>() + stubs;
@@ -438,7 +494,7 @@ pub fn estimate(board: &Board, g: &Grid, poses: &[Pose], s: &Settings, k: &mut S
 }
 
 /// Grow a tree from the first pad, always to the pad that is cheapest to reach.
-fn route(g: &Grid, k: &mut Scratch, net: i32, pads: &[Terminal], press: f32, s: &Settings) -> Route {
+fn route(g: &Grid, k: &mut Scratch, net: i32, pads: &[Terminal], press: f32, s: &Settings, mut walled: Option<&mut Vec<PadSite>>) -> Route {
     let plane = g.w * g.h;
     let mark = net as u32 + 1;
     let mut out = Route::default();
@@ -489,9 +545,11 @@ fn route(g: &Grid, k: &mut Scratch, net: i32, pads: &[Terminal], press: f32, s: 
             k.heap.push(Item { f: ahead((p % g.w) as i32, (p / g.w) as i32), g: 0.0, at: c as u32 });
         }
         let mut found = None;
+        let mut visited = 0;
         while let Some(Item { g: cost, at, .. }) = k.heap.pop() {
             let c = at as usize;
             if cost > k.cost[c] { continue; }
+            visited += 1;
             if k.goal[c] == goal_mark { found = Some(c); break; }
             let (layer, p) = (c / plane, c % plane);
             let (x, y) = ((p % g.w) as i32, (p / g.w) as i32);
@@ -515,6 +573,11 @@ fn route(g: &Grid, k: &mut Scratch, net: i32, pads: &[Terminal], press: f32, s: 
         let Some(mut c) = found else {
             // The search exhausted the tree's component, so none of these pads can join it.
             out.failed += waiting.iter().filter(|&&w| w).count().min(pads.len() - 1) as u32;
+            if let Some(sites) = walled.as_deref_mut() {
+                // A tiny reached component points to the source pad instead of the pads it cannot reach.
+                let small = visited <= 12 && !tree.is_empty();
+                sites.extend(pads.iter().zip(&waiting).filter(|&(_, &waiting)| waiting != small).filter_map(|(pad, _)| pad.site()));
+            }
             break;
         };
         join(k, &mut tree, &mut waiting, c);
@@ -580,8 +643,7 @@ mod tests {
     #[test]
     fn two_pads_connect() {
         let est = run(vec![part("signal", 2.0, 5.0, 0.5, 0.5), part("signal", 8.0, 5.0, 0.5, 0.5)], 2);
-        assert_eq!((est.unrouted, est.vias), (0, 0));
-        assert!((est.track_mm - 6.0).abs() < 0.01);
+        assert_eq!(est, Estimate { score: 6.000001, track_mm: 6.000001, ..Estimate::default() });
     }
 
     #[test]
@@ -595,8 +657,12 @@ mod tests {
 
     #[test]
     fn blocked_pad_is_missing() {
-        let est = run(vec![part("signal", 2.0, 5.0, 0.5, 0.5), part("signal", 0.0, 5.0, 0.3, 0.3)], 2);
-        assert_eq!(est.unrouted, 1);
+        let (board, poses) = layout(vec![part("signal", 2.0, 5.0, 0.5, 0.5), part("signal", 0.0, 5.0, 0.3, 0.3)], 2);
+        let s = Settings::default();
+        let result = route_with_feedback(&board, &Grid::new(&board, &s), &poses, &s, &mut Scratch::default());
+        assert_eq!(result.estimate.unrouted, 1);
+        assert_eq!(result.feedback.walled_pads.len(), 1);
+        assert_eq!(result.feedback.walled_pads[0].part, 1);
     }
 
     #[test]
@@ -609,6 +675,28 @@ mod tests {
         assert_eq!((one.ground_open, one.ground_vias), (1, 0));
         let two = run(split(), 2);
         assert_eq!((two.ground_open, two.ground_vias), (0, 2));
+        let (board, poses) = layout(split(), 1);
+        let s = Settings::default();
+        let result = route_with_feedback(&board, &Grid::new(&board, &s), &poses, &s, &mut Scratch::default());
+        assert_eq!(result.estimate, one);
+        assert_eq!(result.feedback.ground_islands.len(), 1);
+        assert_eq!(result.feedback.ground_islands[0][0].part, 1);
+    }
+
+    #[test]
+    fn negotiation_reports_accumulated_jams_without_changing_estimate() {
+        let (board, poses) = layout(vec![
+            part("a", 2.0, 5.0, 0.5, 0.5), part("a", 8.0, 5.0, 0.5, 0.5),
+            part("b", 5.0, 2.0, 0.5, 0.5), part("b", 5.0, 8.0, 0.5, 0.5),
+        ], 1);
+        let s = Settings::default();
+        let grid = Grid::new(&board, &s);
+        let mut scratch = Scratch::default();
+        let result = route_with_feedback(&board, &grid, &poses, &s, &mut scratch);
+        assert_eq!(result.estimate, estimate(&board, &grid, &poses, &s, &mut scratch));
+        let total: u32 = result.feedback.jams.iter().map(|j| j.strength).sum();
+        assert!(total > result.estimate.overlaps);
+        assert!(result.feedback.jams.iter().all(|j| j.layer == 0 && j.missing_mm >= grid.pitch));
     }
 
     #[test]

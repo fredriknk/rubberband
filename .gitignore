@@ -3,3 +3,4 @@ dist/
 __pycache__/
 *-bak
 router/target/
+router/rough_router.wasm

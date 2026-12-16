@@ -5,6 +5,7 @@ import { CongestionGrid } from './congestion.ts';
 import { netWeights } from './nets.ts';
 import { connectorRails, edgeRuns, nearestRail, railDistance, railPadInside, railPose } from './rails.ts';
 import type { Rail } from './rails.ts';
+import type { RoutingMargin } from './router.ts';
 
 export interface SimParams {
   /** Band pull multiplier, 0..3, default 1. */
@@ -35,6 +36,7 @@ export interface RefineOptions {
   heat?: number;
   hot?: Pt[];
   hotRadius?: number;
+  routingMargins?: readonly RoutingMargin[];
 }
 
 /** Ticks for a full run, split into a physics phase and a settle phase. */
@@ -45,6 +47,7 @@ const GRID = 0.1;               // mm, final placement grid
 const MOVES_PER_TICK = 300;     // local moves tried per settle tick
 const DECAP_WEIGHT = 0.6;
 const JAM_COST = 40;            // mm of band length worth giving up per mm of overlap removed
+const ROUTING_SPACE_COST = 18;   // mm of band length worth giving up per mm of routing space
 const D2R = Math.PI / 180;
 
 /** Centre-based copy of a part; everything inside the engine rotates about the body centre. */
@@ -101,7 +104,9 @@ export class Sim {
   private settlePriority = 0;
   private congestionGrid: CongestionGrid | null = null;
   private congestionWeight = 0;
-  private refineRun: Required<RefineOptions> | null = null;
+  private refineRun: Required<Omit<RefineOptions, 'routingMargins'>> | null = null;
+  private routingMargins?: readonly RoutingMargin[];
+  private routingRadii: number[] = [];
   private shown: { cx: number; cy: number; rot: number }[] = [];
   private best: { cost: number; at: { cx: number; cy: number; rot: number }[] } | null = null;
 
@@ -160,14 +165,23 @@ export class Sim {
     if (this.rails) this.railAngles = this.poses.map(p => p.rot);
     this.tick = 0; this.progress = 0; this.done = false; this.settling = false; this.legal = false; this.best = null;
     this.refineRun = null; this.congestionGrid = null; this.congestionWeight = 0;
+    this.routingMargins = undefined;
     this.relink();
   }
 
   /** Anneal from a legal grid placement without running the physics phase. */
-  refine(start: Pose[], { seed, ticks = 300, heat = 0.3, hot = [], hotRadius = 4 }: RefineOptions): void {
+  refine(start: Pose[], { seed, ticks = 300, heat = 0.3, hot = [], hotRadius = 4, routingMargins }: RefineOptions): void {
     this.held = -1;
     this.restart(start, seed);
     this.refineRun = { seed, ticks, heat, hot: hot.map(p => ({ ...p })), hotRadius };
+    if (routingMargins?.some(margin => margin.some(value => value > 0))) {
+      const margins: RoutingMargin[] = routingMargins.map(margin => [...margin]);
+      this.routingMargins = margins;
+      this.routingRadii = this.b.map(({ hw, hh }, i) => {
+        const [left, right, top, bottom] = margins[i] ?? [0, 0, 0, 0];
+        return Math.hypot(hw + Math.max(left, right), hh + Math.max(top, bottom));
+      });
+    }
     this.progress = PHYSICS;
     if (this.params.rails && this.rails?.some((_, i) => this.availableRails(i))) {
       this.snapRails();
@@ -240,6 +254,7 @@ export class Sim {
   private wake() {
     this.tick = Math.round(RUN_TICKS * PHYSICS * 0.85);
     this.done = false; this.settling = false; this.best = null; this.refineRun = null; this.congestionGrid = null; this.congestionWeight = 0;
+    this.routingMargins = undefined;
     this.relink();
   }
 
@@ -726,6 +741,30 @@ export class Sim {
     for (const [a, b] of mst(pts)) { len += octLength(pts[a].x - pts[b].x, pts[a].y - pts[b].y); seg.push({ net: n.net, a: pts[a], b: pts[b] }); }
     this.segs[i] = seg; this.netLen[i] = len;
   }
+
+  private routingSpace(parts: number[], margins: readonly RoutingMargin[]): number {
+    const moved = new Set(parts);
+    const quad = (i: number) => {
+      const { cx, cy, rot, hw, hh } = this.b[i];
+      const [left, right, top, bottom] = margins[i] ?? [0, 0, 0, 0];
+      return boxCorners({ x: cx, y: cy, rot }, { x0: -hw - left, x1: hw + right, y0: -hh - top, y1: hh + bottom });
+    };
+    let cost = 0;
+    for (const i of parts) {
+      const a = this.b[i];
+      let corners: Pt[] | undefined;
+      for (const [j, b] of this.b.entries()) {
+        if (i === j || (j < i && moved.has(j)) || a.side !== b.side) continue;
+        if (!margins[i]?.some(Boolean) && !margins[j]?.some(Boolean)) continue;
+        const reach = this.routingRadii[i] + this.routingRadii[j];
+        if ((a.cx - b.cx) ** 2 + (a.cy - b.cy) ** 2 >= reach ** 2) continue;
+        const { depth } = quadOverlap(corners ??= quad(i), quad(j));
+        // Smooth near contact, with a steady push when the requested space is far from available.
+        cost += depth * depth / (depth + 0.15);
+      }
+    }
+    return ROUTING_SPACE_COST * cost;
+  }
   /** Cost of everything attached to the given nets and parts. */
   private local(nets: number[], parts: number[]): number {
     let c = 0;
@@ -752,6 +791,7 @@ export class Sim {
       const a = this.pad(l.a), b = this.pad(l.b); c += (DECAP_WEIGHT * this.weight(l.net)) * octLength(a.x - b.x, a.y - b.y);
     }
     for (const i of parts) if (this.b[i].rot % 90 && !this.availableRails(i)) c += 0.3 * this.params.detent; // 45s are fine, 90s are nicer
+    if (this.routingMargins) c += this.routingSpace(parts, this.routingMargins);
     return c;
   }
 
@@ -778,7 +818,7 @@ export class Sim {
     if (!this.best || cost < this.best.cost) this.best = { cost, at: this.bodyPositions() };
   }
 
-  private nearHotSpot(i: number, { hot, hotRadius }: Required<RefineOptions>): boolean {
+  private nearHotSpot(i: number, { hot, hotRadius }: Required<Omit<RefineOptions, 'routingMargins'>>): boolean {
     const b = this.b[i], c = Math.cos(b.rot * D2R), s = Math.sin(b.rot * D2R);
     return hot.some(point => {
       const dx = point.x - b.cx, dy = point.y - b.cy;
