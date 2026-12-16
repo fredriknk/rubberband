@@ -4,6 +4,7 @@ import type { PadRef } from './geometry.ts';
 import { CongestionGrid } from './congestion.ts';
 import { SchematicGrouping } from './grouping.ts';
 import { netWeights } from './nets.ts';
+import { repack } from './legalize.ts';
 import { connectorRails, edgeRuns, nearestRail, railDistance, railPadInside, railPose } from './rails.ts';
 import type { Rail } from './rails.ts';
 import type { RoutingMargin } from './router.ts';
@@ -689,6 +690,20 @@ export class Sim {
       }
       placed[i] = true;
     }
+    this.repair(80);
+  }
+
+  private repair(rounds: number) {
+    if (this.b.every((_, i) => this.pinned[i] || this.fits(i))) return;
+    repack({
+      board: this.board, pinned: this.pinned, grid: GRID, rnd: this.rnd,
+      read: i => this.toPose(this.b[i], this.b[i]), put: (i, p) => this.load(i, p),
+      margin: i => this.margin(i), fits: (i, placed) => this.fits(i, placed), trouble: parts => this.trouble(parts),
+      rails: i => {
+        const spans = this.availableRails(i);
+        return spans && this.legalRailSpots(i, this.pinned, spans).map(p => this.toPose(this.b[i], p));
+      },
+    }, rounds);
   }
 
   private legalRailSpots(i: number, placed: boolean[], rails: Rail[], first = false): Spot[] {
@@ -978,6 +993,7 @@ export class Sim {
   }
   private finish() {
     if (this.best) this.b.forEach((b, i) => { if (!this.pinned[i]) Object.assign(b, this.best!.at[i]); });
+    this.repair(240);
     this.publish();
     this.poses = this.poses.map((p, i) => this.pinned[i] || this.availableRails(i) ? p :
       { x: +p.x.toFixed(4), y: +p.y.toFixed(4), rot: ((p.rot % 360) + 360) % 360 });
