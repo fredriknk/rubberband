@@ -408,6 +408,10 @@ def freerouting(a, src, dst, work):
     design = "+".join(str(x) for x in (dsn, src.with_suffix(".kicad_pro"), router_board) if x.exists())
     cmd = [a.tool, "-de", design, "-do", ses, f"--router.autorouter.max_passes={a.passes}",
            f"--router.max_threads={a.threads}"]
+    if getattr(a, "widths", False):
+        # Freerouting can retry an entire connection at its neck width.
+        cmd += ["--router.automatic_neckdown=false", "--profile.allow_telemetry=false",
+                "--usage_and_diagnostic_data.disable_analytics=true"]
     if getattr(a, "fast", False):
         cmd.append("--router.optimizer.enabled=false")
     if getattr(a, "fanout", "on") == "off":
