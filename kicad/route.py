@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import pcbnew
 
+from constraints import check, find, load as load_constraints, nets, select, write_rules
 from ground import ground_nets
 from preflight import (cached_reference, drc, drc_file, fault_key, fault_points, placement_report,
                        reference_counts, sort_points)
@@ -305,10 +306,15 @@ def krt(a, src, dst, work):
 def score_layout(a, work):
     bare, routed = work / "bare.kicad_pcb", work / "routed.kicad_pcb"
     rules = None
-    if a.rules:
-        snapshot = work / "rules.kicad_pcb"
-        copy_rules(a.rules, snapshot)
-        rules = snapshot.with_suffix(".kicad_pro")
+    isolation = a.limits.get("isolation")
+    if a.rules or isolation:
+        rules = work / "rules.kicad_pro"
+        if a.rules:
+            copy_rules(a.rules, rules)
+        else:
+            rules.write_text("{}")
+        if isolation:
+            write_rules(a.limits, load(a.board), rules.with_suffix(".kicad_dru"))
     mode, override = a.zones, a.ground_net
     same_reference = a.reference and a.reference.resolve() == a.board.resolve()
     template = None
@@ -322,6 +328,7 @@ def score_layout(a, work):
     needed, own, bare_report = drc(bare, work)
     bare_board = load(bare)
     grounds = ground_nets(bare_board, override)
+    broken = check(load(a.board), load(a.reference or a.board), a.limits) if a.limits else []
     own_counts = reference_counts(bare_board, bare_report)
     reference = own_counts if same_reference else (Counter(), Counter(), Counter())
     if a.reference and not same_reference:
@@ -335,11 +342,12 @@ def score_layout(a, work):
     preflight = None
     if a.preflight != "off" or a.preflight_only:
         preflight = placement_report(bare_board, bare_report, own_counts, reference, time.monotonic() - started)
+        preflight["constraints"] = broken
     if a.preflight_only:
         return preflight
-    if a.preflight == "reject" and preflight["faults"]:
+    if a.preflight == "reject" and (preflight["faults"] or broken):
         return {"failed": True, "rejected": True, "preflight": preflight, "hot": preflight["hot"],
-                "error": "KiCad preflight found new placement faults"}
+                "error": "KiCad preflight found new placement faults" if preflight["faults"] else "placement breaks hard constraints"}
     before = inventory(bare_board)
     t = time.monotonic()
     code = {"freerouting": freerouting, "krt": krt}[a.router](a, bare, routed, work)
@@ -391,7 +399,7 @@ def score_layout(a, work):
               "hot": hot_spots(bare_report, routed_report, counted),
               "via_positions": sorted(({"x": v.GetPosition().x / 1e6, "y": v.GetPosition().y / 1e6}
                                        for v in vias), key=lambda p: (p["x"], p["y"])),
-              "pours": pours, "ground_nets": grounds, "zones": zones, "hard": hard,
+              "pours": pours, "ground_nets": grounds, "zones": zones, "hard": hard + len(broken), "constraints": broken,
               "seconds": round(seconds, 1), "exit": code}
     if preflight is not None:
         result["preflight"] = preflight
@@ -414,7 +422,7 @@ def better_of_both(a, work):
                "--zones", a.zones, "--preflight", a.preflight]
         for name in a.ground_net:
             cmd += ["--ground-net", name]
-        for flag, value in (("--reference", a.reference), ("--rules", a.rules), ("--give-up", a.give_up),
+        for flag, value in (("--constraints", a.constraints), ("--reference", a.reference), ("--rules", a.rules), ("--give-up", a.give_up),
                             ("--reference-cache", a.reference_cache)):
             if value is not None:
                 cmd += [flag, str(value)]
@@ -454,7 +462,8 @@ def main():
                    help="fail once N passes in a row bring no fewer missing connections")
     p.add_argument("--threads", type=int, default=4); p.add_argument("--timeout", type=int, default=600)
     p.add_argument("--json", action="store_true"); p.add_argument("--keep-work", action="store_true")
-    p.add_argument("--zones", choices=["preserve", "rebuild", "standardized"], default="preserve",
+    p.add_argument("--constraints", type=Path, help="constraints file (default: BOARD.rubberband.json beside the reference)")
+    p.add_argument("--zones", choices=["preserve", "rebuild", "standardized"],
                    help="keep design pours, refit reference pours, or use one ground pour (default: preserve)")
     p.add_argument("--ground-net", action="append", default=[], metavar="NAME",
                    help="override ground detection with a net name (repeatable)")
@@ -478,7 +487,15 @@ def main():
         project = (a.reference or a.board).with_suffix(".kicad_pro")
         if project.exists():
             a.rules = project
-    inputs = [a.board, a.reference, a.rules]
+    try:
+        a.constraints = a.constraints or find(a.reference or a.board)
+        a.limits = load_constraints(a.constraints) if a.constraints else {}
+        if a.limits.get("groundNets") and not a.ground_net:
+            a.ground_net = select(a.limits["groundNets"], sorted(nets(load(a.board))))
+    except (OSError, ValueError) as error:
+        p.error(str(error))
+    a.zones = a.zones or ("preserve" if a.limits.get("preserveZones", True) else "standardized")
+    inputs = [a.board, a.reference, a.rules, a.constraints]
     for board in (a.board, a.reference):
         if board:
             inputs.extend(board.with_suffix(ext) for ext in (".kicad_pro", ".kicad_dru"))
@@ -508,7 +525,7 @@ def main():
     else:
         shutil.rmtree(work)
     print(json.dumps(result) if a.json or a.preflight_only or result.get("rejected") else "\n".join(f"{k}: {v}" for k, v in result.items()))
-    if result.get("failed") or (a.preflight_only and result["faults"]):
+    if result.get("failed") or (a.preflight_only and (result.get("faults") or result.get("constraints"))):
         raise SystemExit(1)
 
 

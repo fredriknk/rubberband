@@ -186,7 +186,8 @@ screen a placement without a router. It prints JSON and exits 1 on new placement
 `--reference-cache DIR` reuses reference checks when screening several placements with the same rules.
 
 Each routed board has a complete KiCad report beside it as `<output stem>.drc.json`. The route
-summary includes missing and unfilled pours. Pours the reference can fill contribute to `hard`
+summary includes missing and unfilled pours. A [constraints file](constraints.md) beside the reference board is
+read as well, and every broken hard rule counts toward `hard`. Pours the reference can fill contribute to `hard`
 when they are lost, independently of the routing score.
 
 ## Connectors, holes and antennas

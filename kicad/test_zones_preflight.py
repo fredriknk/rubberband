@@ -176,6 +176,21 @@ class ZonesTests(unittest.TestCase):
             self.assertGreater(result["excused"], 0)
         self.assertEqual(len(list(cache.iterdir())), 1)
 
+    def test_broken_constraints_are_hard_faults(self):
+        source, moved = self.work / "source.kicad_pcb", self.work / "moved.kicad_pcb"
+        route.save(board_with_pads(("HV", 4, 8, False), ("LOW", 12, 8, False)), source)
+        source.with_suffix(".rubberband.json").write_text(json.dumps({
+            "fixed": ["U1"], "isolation": [{"nets": ["HV"], "distance": 3}]}))
+        self.assertEqual(self.script(source, "--preflight-only").returncode, 0)
+        board = route.load(source)
+        board.FindFootprintByReference("U1").SetPosition(point(9, 8))
+        route.save(board, moved)
+        done = self.script(moved, self.work / "out.kicad_pcb", "--reference", source, "--tool", "unused", "--preflight", "reject", "--json")
+        result = json.loads(done.stdout.splitlines()[-1])
+        self.assertTrue(result["rejected"])
+        self.assertEqual({r["rule"] for r in result["preflight"]["constraints"]}, {"fixed", "isolation"})
+        self.assertEqual(result["preflight"]["kinds"], {"clearance": 1})
+
     @unittest.skipUnless(os.environ.get("FREEROUTING"), "set FREEROUTING")
     def test_freerouting_preserves_overlapping_ground_and_power_zones_and_routes_outside_local_pour(self):
         board = board_with_pads(("AGND", 5, 5, True), ("AGND", 23, 5, False),

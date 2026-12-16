@@ -130,7 +130,8 @@ def classify_areas(board, constraints=None):
         else:
             unowned.append(zone)
             if candidates:
-                ambiguous.append((zone, candidates))
+                # Large parts first: an area is more often a module's than a capacitor's.
+                ambiguous.append((zone, sorted(candidates, key=lambda f: -part_area(f).Area())))
     return pairs, unowned, ambiguous
 
 

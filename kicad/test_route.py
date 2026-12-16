@@ -163,7 +163,7 @@ class FeedbackTests(unittest.TestCase):
             work = Path(folder)
             args = SimpleNamespace(board=work / "board.kicad_pcb", out=work / "out.kicad_pcb",
                                    reference=None, rules=None, router="freerouting", zones="preserve",
-                                   ground_net=[], preflight="off", preflight_only=False)
+                                   ground_net=[], limits={}, preflight="off", preflight_only=False)
             report = {"unconnected_items": [], "violations": []}
             args.board.touch()
             route.drc_file(work / "routed.kicad_pcb").touch()
