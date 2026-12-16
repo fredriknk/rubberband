@@ -28,6 +28,84 @@ def pours(board):
     return [zone for zone in board.Zones() if not zone.GetIsRuleArea()]
 
 
+class WidthTests(unittest.TestCase):
+    def board(self, nets):
+        board = pcbnew.BOARD()
+        for number, (name, pin, size) in enumerate(nets, 1):
+            net = pcbnew.NETINFO_ITEM(board, name)
+            board.Add(net)
+            footprint = pcbnew.FOOTPRINT(board)
+            footprint.SetReference(f"U{pin}")
+            board.Add(footprint)
+            for n in ("1", "2"):
+                pad = pcbnew.PAD(footprint)
+                pad.SetNumber(n)
+                pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+                pad.SetLayerSet(pcbnew.PAD.SMDMask())
+                pad.SetSize(pcbnew.VECTOR2I(size, 1_500_000))
+                pad.SetPosition(pcbnew.VECTOR2I(number * 4_000_000, int(n) * 2_000_000))
+                pad.SetNet(net)
+                footprint.Add(pad)
+        return board
+
+    def track(self, board, name, length, width):
+        track = pcbnew.PCB_TRACK(board)
+        track.SetStart(pcbnew.VECTOR2I(0, 0))
+        track.SetEnd(pcbnew.VECTOR2I(length, 0))
+        track.SetWidth(width)
+        track.SetNet(board.FindNet(name))
+        board.Add(track)
+
+    def test_widths_use_length_renamed_pad_set_pours_and_pad_limits(self):
+        ref = self.board([("input", 1, 1_200_000), ("power", 2, 1_200_000),
+                          ("signal", 3, 300_000), ("qfn", 4, 230_000)])
+        for _ in range(4):
+            self.track(ref, "input", 100_000, 300_000)
+        self.track(ref, "input", 4_000_000, 800_000)
+        self.track(ref, "signal", 1_000_000, 150_000)
+        self.track(ref, "qfn", 1_000_000, 800_000)
+        zone = pcbnew.ZONE(ref)
+        zone.SetNet(ref.FindNet("power"))
+        zone.SetLayer(pcbnew.F_Cu)
+        zone.Outline().NewOutline()
+        for x, y in ((0, 0), (1_000_000, 0), (0, 1_000_000)):
+            zone.Outline().Append(x, y)
+        ref.Add(zone)
+        board = self.board([("renamed", 1, 1_200_000), ("power", 2, 1_200_000),
+                            ("signal", 3, 300_000), ("qfn", 4, 230_000), ("new", 5, 1_200_000)])
+        board.GetDesignSettings().m_TrackMinWidth = 150_000
+        default = board.GetDesignSettings().m_NetSettings.GetDefaultNetclass().GetTrackWidth()
+        self.assertEqual(route.reference_widths(board, ref), {
+            "renamed": 800_000, "power": next(w for w in route.WIDE_STEPS if w > default),
+            "signal": 150_000, "qfn": max(225_000, default),
+        })
+
+    def test_saved_width_is_exposed_in_the_dsn_and_checked_by_kicad(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            name = "supply*literal"
+            ref = self.board([(name, 1, 1_200_000)])
+            self.track(ref, name, 1_000_000, 800_000)
+            board = self.board([(name, 1, 1_200_000)])
+            self.track(board, name, 1_000_000, 250_000)
+            edge = pcbnew.PCB_SHAPE()
+            edge.SetShape(pcbnew.SHAPE_T_RECT)
+            edge.SetLayer(pcbnew.Edge_Cuts)
+            edge.SetStart(pcbnew.VECTOR2I(-2_000_000, -2_000_000))
+            edge.SetEnd(pcbnew.VECTOR2I(10_000_000, 10_000_000))
+            board.Add(edge)
+            reference, bare, output = (work / f"{stem}.kicad_pcb" for stem in ("ref", "bare", "out"))
+            route.save(ref, reference)
+            route.save(board, bare)
+            self.assertEqual(route.apply_reference_widths(bare, reference), {name: 800_000})
+            shutil.copyfile(bare, output)
+            route.copy_rules(bare.with_suffix(".kicad_pro"), output)
+            dsn = work / "out.dsn"
+            self.assertTrue(pcbnew.ExportSpecctraDSN(route.load(output), str(dsn)))
+            self.assertIn("(width 800)", dsn.read_text(encoding="utf-8"))
+            self.assertTrue(any(kind == "track_width" for kind, _ in route.drc(output, work)[1]))
+
+
 class FeedbackTests(unittest.TestCase):
     def test_score_layout_breaks_out_track_and_arc_length_and_vias_by_net(self):
         board = pcbnew.BOARD()

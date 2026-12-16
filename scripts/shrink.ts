@@ -25,7 +25,7 @@ const { values: v, positionals } = parseArgs({ allowPositionals: true, options: 
   'min-size': { type: 'string' }, axis: { type: 'string', default: 'both' },
   tries: { type: 'string', default: '8' }, keep: { type: 'string', default: '2' },
   step: { type: 'string', default: '0.5' }, jobs: { type: 'string', default: String(CORES) },
-  set: { type: 'string', default: '' },
+  set: { type: 'string', default: '' }, widths: { type: 'boolean' },
 } });
 if (positionals.length !== 3) throw new Error('usage: shrink.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]');
 const [json, pcb, out] = positionals.map(path => resolve(path));
@@ -184,7 +184,8 @@ const hopeless = (s: Layout) => s.route.unrouted > (goals.unrouted ?? 0) + NEAR;
 async function routeBoard(placed: string, path: string, fast: boolean): Promise<Route> {
   const threads = fast ? 1 : Math.min(4, jobs), limit = fast ? 300 : 600;
   const result = await runKicad(python, [kicad('route'), placed, path, '--tool', freerouting!, '--reference', reference, '--threads', String(threads), '--json',
-    '--timeout', String(limit), ...(fast ? ['--fast'] : goals.unrouted === 0 ? ['--give-up', '6'] : [])], routeLimit(limit));
+    '--timeout', String(limit), ...(v.widths ? ['--widths'] : []),
+    ...(fast ? ['--fast'] : goals.unrouted === 0 ? ['--give-up', '6'] : [])], routeLimit(limit));
   const line = result.stdout.split(/\r?\n/).reverse().find(l => l.startsWith('{'));
   if (!result.ok || !line) throw new Error(result.stderr.trim() || 'router returned no score');
   const route: Route = JSON.parse(line);

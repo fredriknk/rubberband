@@ -30,7 +30,8 @@ const { values: v, positionals: [json, pcb, out] } = parseArgs({ allowPositional
   start: { type: 'string', default: 'human' }, tries: { type: 'string', default: '8' }, keep: { type: 'string', default: '3' },
   gaps: { type: 'string', default: '0,0.3,0.6' }, variant: { type: 'string', multiple: true, default: [] }, pin: { type: 'string', default: '' }, jobs: { type: 'string', default: String(CORES) },
   screen: { type: 'boolean', default: false }, most: { type: 'string' }, compare: { type: 'string', multiple: true, default: [] },
-  critical: { type: 'boolean' }, weight: { type: 'string', multiple: true, default: [] } } });
+  critical: { type: 'boolean' }, weight: { type: 'string', multiple: true, default: [] },
+  widths: { type: 'boolean' }, reference: { type: 'string' } } });
 if (!json || !pcb || !out) throw new Error('usage: route-score.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]');
 const workers = Number(v.jobs);
 if (!Number.isSafeInteger(workers) || workers < 1) throw new Error('--jobs must be a positive integer');
@@ -44,7 +45,8 @@ const kicad = (f: string) => fileURLToPath(new URL(`../kicad/${f}`, import.meta.
 const route = async (j: Job, fast: boolean): Promise<Routed> => {
   const threads = fast ? 1 : Math.min(4, workers), limit = fast ? 300 : 600;
   const r = await pool.run(() => runKicad(python, [kicad('route.py'), j.board, resolve(out, `${j.name}-${fast ? 'fast' : 'routed'}.kicad_pcb`), '--tool', freerouting,
-    '--reference', pcb, '--json', '--threads', String(threads), '--timeout', String(limit), ...(fast ? ['--fast'] : [])], routeLimit(limit)), fast ? 1 : 2);
+    '--reference', v.reference ?? pcb, '--json', '--threads', String(threads), '--timeout', String(limit),
+    ...(v.widths ? ['--widths'] : []), ...(fast ? ['--fast'] : [])], routeLimit(limit)), fast ? 1 : 2);
   const line = r.stdout.split('\n').reverse().find(l => l.startsWith('{'));
   const result: Routed | undefined = line ? JSON.parse(line) : undefined;
   return result && (r.ok || result.failed) ? (result.failed ? result : withCriticalScore(result, weights))
