@@ -40,7 +40,7 @@ The score is millimeters of track plus 5 per via and 200 per missing connection 
 
 Add `--screen` to quick-route a shortlist of legal layouts and fully route only the best ones. Build the optional rough router with `cargo build --release --manifest-path router/Cargo.toml`, or point `RUBBERBAND_ROUTER` to its executable. With it, `--screen` estimates every legal layout and quick-routes up to 12 per variant by default, reserving about one in six slots for low placement costs. The estimate is saved as `roughScore` in `screened.json` and `results.json`. Without the rough router, the default is 40, ordered by placement cost. Set `--most` to change either limit.
 
-`scripts/improve.ts` starts from one layout, routes it, nudges the parts around the missing connections and crowded spots, and routes again. It keeps only changes that lower the routed score.
+`scripts/improve.ts` starts from one layout, routes it, nudges the parts around the missing connections and crowded spots, and routes again. It keeps only changes that lower the routed score. With the rough router built, it tries three versions of every nudge and routes only the one with the best estimate.
 
 ```powershell
 node scripts/improve.ts board.json my.kicad_pcb improved --from scores/NAME.json --rounds 6

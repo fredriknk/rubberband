@@ -59,3 +59,23 @@ test('uses the critical score to screen and keep an improvement over the startin
   assert.deepEqual(fullyRouted, ['start', 'child-2', 'child-3']);
   assert.equal(best.candidate.id, 'child-2');
 });
+
+test('with a rough estimate, routes only the most promising of several nudges per child', async () => {
+  const estimated: number[] = [], routed: string[] = [];
+  const search = (estimate: (layouts: Candidate['poses'][]) => Promise<{ index: number; score: number }[] | null>) =>
+    improve(candidate('start', 0), { ...options, rounds: 1, children: 2 },
+      (_, seed) => candidate(`child-${seed}`, seed),
+      async (entry, mode) => {
+        if (mode === 'fast') routed.push(entry.id);
+        return result(50);
+      }, undefined, estimate);
+  await search(async layouts => {
+    estimated.push(layouts.length);
+    return layouts.map((_, index) => ({ index, score: [3, 1, 2, 5, 6, 4][index] })).sort((a, b) => a.score - b.score);
+  });
+  assert.deepEqual(estimated, [6]);
+  assert.deepEqual(routed, ['child-2', 'child-6']);
+  routed.length = 0;
+  await search(async () => null);
+  assert.deepEqual(routed, ['child-1', 'child-4']);
+});
