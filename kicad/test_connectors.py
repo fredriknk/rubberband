@@ -39,12 +39,15 @@ def opening_at_edge(ring, placement, body, connector):
     fx, fy = connector["facing"]["x"], connector["facing"]["y"]
     wx, wy = fx * c + fy * s, -fx * s + fy * c
     x, y = (body["x0"] + body["x1"]) / 2, (body["y0"] + body["y1"]) / 2
-    _, nx, ny, center = nearest_edge(ring, placement["x"] + x * c + y * s,
-                                     placement["y"] - x * s + y * c)
-    dot = wx * nx + wy * ny
-    deviation = abs(math.degrees(math.atan2(wx * ny - wy * nx, dot)))
-    overhang = center + (connector["front"] - x * fx - y * fy) * dot
-    return deviation, overhang
+    reach = connector["front"] - x * fx - y * fy
+    results = []
+    # A deep slot in a corner may lie closer to another edge than its opening does, so measure from both.
+    for at, left in ((0, reach), (reach, 0)):
+        u, v = x + at * fx, y + at * fy
+        _, nx, ny, distance = nearest_edge(ring, placement["x"] + u * c + v * s, placement["y"] - u * s + v * c)
+        dot = wx * nx + wy * ny
+        results.append((abs(math.degrees(math.atan2(wx * ny - wy * nx, dot))), distance + left * dot))
+    return min(results)
 
 
 class ConnectorTests(unittest.TestCase):
@@ -74,7 +77,7 @@ class ConnectorTests(unittest.TestCase):
 
     def test_fixture_openings_face_out(self):
         root = Path(__file__).resolve().parents[1] / "boards"
-        for name, expected in (("esp32", {"USB1"}), ("aipin", {"USB1"}), ("espaper", {"USB1", "FPC1"})):
+        for name, expected in (("esp32", {"USB1"}), ("aipin", {"USB1", "Card1"}), ("espaper", {"USB1", "FPC1"})):
             with self.subTest(board=name):
                 board = json.loads((root / f"{name}.json").read_text(encoding="utf-8"))
                 marked = set()
