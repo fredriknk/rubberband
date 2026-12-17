@@ -24,7 +24,7 @@ def spatial_role(f, data):
     library = footprint_name(f)
     info = f"{f.GetValue()} {library}"
     pads = list(f.Pads())
-    drilled = any(p.HasDrilledHole() for p in pads)
+    drilled = any(p.HasHole() for p in pads)
     if (re.search(r"mounting[ _-]?hole", library, re.I)
             or drilled and re.search(r"mounting[ _-]?hole", f.GetValue(), re.I)
             or re.match(r"(?:H|MH)\d", f.GetReference(), re.I)

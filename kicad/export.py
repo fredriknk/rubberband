@@ -62,7 +62,7 @@ def local(f, clearance, layers=(), pad_ids=None):
         if layers:
             pads[-1]["copper"] = {str(layer): list(rings(pad_polygon(p, layer))) for layer in layers
                                   if p.GetAttribute() != pcbnew.PAD_ATTRIB_NPTH and p.IsOnLayer(layer)}
-        if p.HasDrilledHole():
+        if p.HasHole():
             through.append(through_box(p, b, c))
     for z in f.Zones():
         # An antenna keep-out that belongs to the part bans parts on both sides of the board.
