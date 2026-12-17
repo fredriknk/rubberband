@@ -25,6 +25,8 @@ const world = (board: Board, poses: Pose[], { part, pad }: End) => {
 export function intentView(board: Board, { circuit, intent }: IntentReview) {
   const indices = new Map(board.parts.map((p, i) => [p.id, i]));
   const parts = new Map(circuit.parts.map(p => [p.id, p]));
+  const refs = new Map<string, number>();
+  for (const p of circuit.parts) refs.set(p.ref, (refs.get(p.ref) ?? 0) + 1);
   const all = new Map(intent.claims.map(c => [c.id, c]));
   const nets = new Map<string, PadRef[]>();
   board.parts.forEach((p, part) => p.pads.forEach((d, pad) => {
@@ -53,7 +55,8 @@ export function intentView(board: Board, { circuit, intent }: IntentReview) {
         const terminal = d.net === c.net ? padTerminal(p, d) : undefined;
         const pad = terminal && endpoints(terminal)[0];
         return terminal && pad?.pad !== undefined ? [{ ref: { part: pad.part, pad: pad.pad },
-          terminal, label: [terminalLabel(parts, terminal), d.name, d.type === 'power_in' ? 'power input' : undefined].filter(Boolean).join(' · ') }] : [];
+          terminal, label: [terminalLabel(parts, terminal), refs.get(p.ref)! > 1 ? p.id : undefined,
+            d.name, d.type === 'power_in' ? 'power input' : undefined].filter(Boolean).join(' · ') }] : [];
       });
     }).sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
   }

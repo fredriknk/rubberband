@@ -23,11 +23,11 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
   return node;
 }
 
-function button(label: string, action: () => void, type: 'button' | 'submit' = 'button') {
+function button(label: string, action?: (event: MouseEvent) => void) {
   const b = element('button', label);
-  b.type = type;
+  b.type = action ? 'button' : 'submit';
   b.dataset.focus = label;
-  b.addEventListener('click', action);
+  if (action) b.addEventListener('click', action);
   return b;
 }
 
@@ -63,7 +63,9 @@ export function intentPanel(actions: { apply(review: IntentReview): void; draw()
   function stopPicking() {
     if (!picking) return false;
     picking = false;
-    control('intent-pick')?.setAttribute('aria-pressed', 'false');
+    const pick = control('intent-pick');
+    pick?.setAttribute('aria-pressed', 'false');
+    if (document.activeElement === control('view')) pick?.focus();
     notice();
     actions.draw();
     return true;
@@ -74,9 +76,9 @@ export function intentPanel(actions: { apply(review: IntentReview): void; draw()
     try {
       const next = setOwner(review!, claim, target);
       selected = 'decoupling:' + next.id;
-      picking = false;
       actions.apply(next.review);
-      (detail.querySelector<HTMLButtonElement>('#intent-pick') ?? detail.querySelector<HTMLElement>('h3'))?.focus();
+      stopPicking();
+      (detail.querySelector<HTMLButtonElement>('#intent-pick') ?? detail.querySelector<HTMLElement>('h3') ?? kind).focus();
       notice('Supply pin assigned.');
     } catch (error) {
       selected = before;
@@ -98,7 +100,7 @@ export function intentPanel(actions: { apply(review: IntentReview): void; draw()
     answer.value = q.answer ?? '';
     answer.required = true;
     answer.dataset.focus = 'answer';
-    const commit = button('Save answer', () => {}, 'submit');
+    const commit = button('Save answer');
     const defer = button('Defer question', () => edit((r, intent) => r.deferQuestion(intent.questions!.find(row => row.id === q.id)!),
       'Question deferred.'));
     const buttons = element('div');
@@ -114,7 +116,8 @@ export function intentPanel(actions: { apply(review: IntentReview): void; draw()
 
   function renderClaim(c: Claim) {
     detail.append(element('p', title(c.decision) + ' · ' + confidence(c)));
-    const reason = c.note ?? c.evidence.find(e => e.reason)?.reason;
+    const explanations = c.evidence.filter(e => e.reason);
+    const reason = c.note ?? explanations.filter(e => e.source !== 'designer').at(-1)?.reason ?? explanations.at(-1)?.reason;
     if (reason) detail.append(element('p', reason));
     readout = element('p');
     readout.className = 'intent-measure';
@@ -143,7 +146,7 @@ export function intentPanel(actions: { apply(review: IntentReview): void; draw()
       supply.append(new Option('Choose a compatible pin', '', true, true));
       choices.forEach((p, i) => supply.append(new Option(p.label, String(i), false,
         p.terminal.partId === c.target.partId && p.terminal.pad === c.target.pad && p.terminal.padId === c.target.padId)));
-      const assignButton = button('Assign and accept', () => {}, 'submit');
+      const assignButton = button('Assign and accept');
       assignButton.disabled = !supply.value;
       supply.addEventListener('change', () => { assignButton.disabled = !supply.value; });
       const pick = button('Pick on board', () => {
@@ -203,7 +206,7 @@ export function intentPanel(actions: { apply(review: IntentReview): void; draw()
       if (c.entry === 'side' && c.reach !== 'internal') numeric('Edge offset (mm)', c, 'offsetMm');
     }
     if (c.kind === 'power') numeric('Current (A)', c, 'currentA', 0);
-    form.append(button('Save and accept', () => {}, 'submit'));
+    form.append(button('Save and accept'));
     form.addEventListener('submit', event => {
       event.preventDefault();
       edit((r, intent) => {
@@ -234,7 +237,7 @@ export function intentPanel(actions: { apply(review: IntentReview): void; draw()
 
   function renderList() {
     const visible = items.filter(i => (!kind.value || i.kind === kind.value) && (!status.value || i.record.decision === status.value));
-    if (!visible.some(i => key(i) === selected)) selected = visible[0] ? key(visible[0]) : '';
+    if (!visible.some(i => key(i) === selected)) selected = '';
     const top = list.scrollTop;
     list.replaceChildren();
     for (const [k, name] of Object.entries(kindLabels)) {
@@ -249,13 +252,15 @@ export function intentPanel(actions: { apply(review: IntentReview): void; draw()
         ul.className = 'items';
         section.append(element('h4', title(decision) + ' (' + rows.length + ')'), ul);
         for (const i of rows) {
-          const li = element('li'), row = button(i.label, () => {
+          selected ||= key(i);
+          const li = element('li'), row = button(i.label, event => {
             stopPicking();
             selected = key(i);
             list.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false');
             row.setAttribute('aria-pressed', 'true');
             renderDetail();
             highlight();
+            if (event.detail === 0) detail.querySelector('h3')?.focus();
           });
           row.setAttribute('aria-pressed', String(key(i) === selected));
           row.setAttribute('aria-controls', 'intent-detail');

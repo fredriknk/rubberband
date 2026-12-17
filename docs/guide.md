@@ -225,6 +225,12 @@ Use `--owner C7=U2.14` to assign a capacitor to a specific supply pin. Reference
 
 Use the same reviewed output file on subsequent runs. Existing decisions carry forward by relationship, and an edited owner carries forward for that capacitor. A rejected assignment leaves a different supply pin available for review. When circuit facts change, review keeps decisions that still compile and defers invalid decisions with an explanation. Pass `--reviewed myboard.intent.json` to analysis to hide suggestions covered by saved decisions.
 
+In the browser editor, use **Open board** to select the board, circuit and intent JSON files together. You can also drop the files onto the editor, or use **Load design intent** under **Project files** for a board that is already open. The files stay local. To review new proposals after reanalysis, load them into the same board session or load your saved review first.
+
+Filter **Design intent** by kind or status. Select an item to see its evidence, affected pads and current placement measurement. For a capacitor, choose a compatible supply pin from the list or use **Pick on board**. **Edit claim** lets you set a target and priority, and **Batch acceptance** applies a confidence threshold to all proposed claims. **Enable intent grouping** corresponds to the CLI placement option `--intent-grouping`.
+
+Undo and redo include review decisions. Use **Export reviewed intent** to save an `.intent.json` for the terminal commands above. The editor prompts before discarding unsaved decisions.
+
 The model is optional. Use `--provider local --model NAME` for an OpenAI-compatible endpoint at `http://127.0.0.1:11434/v1` or set `--url`. Non-loopback endpoints require `--allow-upload`. Analysis prints the destination and counts of parts, nets and text before it sends circuit data. Put any API key in `RUBBERBAND_AI_KEY`. `--record FILE` saves responses for `--provider replay --replay FILE`. The replay file has a `responses` object keyed by neighbourhood ID and may include a shared `fallback`. On a model failure, analysis keeps the circuit-based suggestions and flags the affected neighbourhoods. Reviewed intent compiles offline.
 
 ```powershell

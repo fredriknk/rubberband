@@ -521,6 +521,10 @@ view.addEventListener('dblclick', event => {
 });
 
 view.addEventListener('keydown', event => {
+  if (reviewPanel.picking) {
+    if (event.key === 'Escape') { reviewPanel.stopPicking(); event.preventDefault(); }
+    return;
+  }
   if (state.run || state.gesture || event.ctrlKey || event.metaKey) return;
   const sequence = state.order;
   const last = [...state.selection].at(-1);
@@ -528,9 +532,7 @@ view.addEventListener('keydown', event => {
   switch (event.key.toLowerCase()) {
     case 'r': rotate(); break;
     case 'p': pin(); break;
-    case 'escape':
-      if (!reviewPanel.stopPicking()) { select(new Set()); setMode('select'); message(); }
-      break;
+    case 'escape': select(new Set()); setMode('select'); message(); break;
     case 'arrowup':
     case 'arrowleft':
     case 'arrowdown':
