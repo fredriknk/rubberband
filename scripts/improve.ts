@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { loadBoard, wishReport } from './board.ts';
+import { intentFiles, intentFlags, loadBoard, reviewedIntent, wishReport, writeIntentSnapshot } from './board.ts';
 import { criticalWeights, withCriticalScore } from './critical.ts';
 import { compareRoutes, isFaultFree } from './ranking.ts';
 import { CORES, simSettings } from './pool.ts';
@@ -9,8 +9,9 @@ import type { Pose } from '../src/engine/types.ts';
 import { clearedFault, faultHistory, repairProposer, strategyTable } from './repair.ts';
 import type { Attempt } from './repair.ts';
 import { DUPLICATE_DISTANCE, layoutDistance } from './rough.ts';
+import { printRoutedIntent, routedIntentReport } from './routed-intent.ts';
 
-import { constraintsFile, createRouting, routingFlags, saveBest } from './routing.ts';
+import { constraintsFile, createRouting, protectInput, routingFlags, saveBest, writeJson } from './routing.ts';
 import type { RouteScore, RoutingResult as Routing } from './routing.ts';
 export type { RouteScore } from './routing.ts';
 
@@ -149,7 +150,7 @@ export async function improve(
 
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
-    from: { type: 'string' }, start: { type: 'string' }, ...routingFlags,
+    from: { type: 'string' }, start: { type: 'string' }, ...routingFlags, ...intentFlags,
     rounds: { type: 'string', default: '6' }, children: { type: 'string', default: '10' },
     beam: { type: 'string', default: '2' }, jobs: { type: 'string', default: String(CORES) },
     pin: { type: 'string', default: '' }, set: { type: 'string', default: '' },
@@ -171,7 +172,8 @@ async function main() {
     rounds: positive('rounds'), children: positive('children'), beam: positive('beam'), jobs: positive('jobs'),
     expired: () => Date.now() >= deadline,
   };
-  const { board, pinned, compiled } = loadBoard(json, constraintsFile(pcb, values), values.pin.split(',').filter(Boolean));
+  const requested = intentFiles(values), intended = requested && reviewedIntent(requested);
+  const { board, pinned, compiled } = loadBoard(json, constraintsFile(pcb, values), values.pin.split(',').filter(Boolean), false, undefined, intended);
   const weights = criticalWeights(board, values.critical, values.weight);
   const reference = resolve(pcb), out = resolve(directory);
   if (dirname(reference).toLowerCase() === out.toLowerCase() &&
@@ -191,8 +193,9 @@ async function main() {
   }
   const poses = start.map((pose, i) => pinned[i] ? board.starts.human[i] : pose);
   const settings = { ...(weights ? { priority: 1 } : {}), ...simSettings(values.set) };
-  const routing = createRouting(out, reference, values);
   mkdirSync(out, { recursive: true });
+  const intent = intended && writeIntentSnapshot(out, intended, board.intent!, [json, reference, ...values.from ? [values.from] : []]);
+  const routing = createRouting(out, reference, values, { intent });
   const file = (id: string, name: string) => join(out, id + name);
   const judge: Judge = async (candidate, mode, fallback = false) => {
     const fast = mode === 'fast', placed = file(candidate.id, '-placed.kicad_pcb');
@@ -226,6 +229,14 @@ async function main() {
     console.log(`${label}  ${isFaultFree(full) ? 'best' : 'best incomplete'} ${candidate.id}  score ${full.score.toFixed(1)}${critical}  hard ${full.hard ?? 0}  unrouted ${full.unrouted}  violations ${full.violations}  vias ${full.vias}  track ${full.track_mm.toFixed(1)} mm`);
   });
   for (const line of wishReport(board, compiled, results.best.candidate.poses)) console.log(line);
+  if (intended) {
+    const best = results.best;
+    const report = routedIntentReport(board, best.candidate.poses, best.full);
+    const target = file('intent-report', '.json');
+    protectInput(target, [intended.intent, intended.circuit, json, ...routing.inputs]);
+    writeJson(target, report);
+    printRoutedIntent(report);
+  }
   const strategies = strategyTable(attempts);
   if (strategies.length) console.table(strategies);
   writeFileSync(file('results', '.json'), JSON.stringify({ ...results, attempts, strategies, faults: failures.summary() }, null, 2));

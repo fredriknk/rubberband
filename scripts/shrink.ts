@@ -8,13 +8,14 @@ import { EDGES } from '../src/engine/constraint-schema.ts';
 import type { Edge, RawConstraints } from '../src/engine/constraint-schema.ts';
 import { checkConstraints } from '../src/engine/constraints.ts';
 import { aggregateDiagnostics } from '../src/engine/diagnosis.ts';
-import type { Pose } from '../src/engine/types.ts';
-import { loadBoard } from './board.ts';
+import type { Board, Pose } from '../src/engine/types.ts';
+import { intentFiles, intentFlags, loadBoard, reviewedIntent, writeIntentSnapshot } from './board.ts';
 import { scramble } from './scramble.ts';
 import { CORES, Pool, simSettings } from './pool.ts';
 import { distinctLayouts, findRoughRouter, rank, shortlist } from './rough.ts';
 import { compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
-import { boardInputs, constraintsFile, createRouting, routingFlags, runScript, safeError, saveBest, sidecar, writeJson } from './routing.ts';
+import { passedChecks, printRoutedIntent, routedIntentReport } from './routed-intent.ts';
+import { boardInputs, checkRoutedIntent, constraintsFile, createRouting, protectInput, routingFlags, runScript, safeError, saveBest, sidecar, writeJson } from './routing.ts';
 import type { RouteScore } from './routing.ts';
 import { screen } from './runs.ts';
 import type { Job } from './runs.ts';
@@ -22,7 +23,7 @@ import type { Job } from './runs.ts';
 type Route = RouteScore;
 interface Layout {
   overall: { width: number; height: number }; route: Route; placed: string; path: string; poses: Pose[]; area: number;
-  source: string; constraints: string; routing: ReturnType<typeof createRouting>;
+  source: string; constraints: string; routing: ReturnType<typeof createRouting>; board: Board;
 }
 interface Candidate { poses: Pose[]; gap: number; seed: number; cost: number }
 interface Attempt extends Reduction {
@@ -38,7 +39,7 @@ const { values: v, positionals } = parseArgs({ allowPositionals: true, options: 
   'move-mounting-holes': { type: 'boolean' }, repeat: { type: 'string', default: '0' },
   tries: { type: 'string', default: '8' }, keep: { type: 'string', default: '2' },
   step: { type: 'string', default: '0.5' }, jobs: { type: 'string', default: String(CORES) },
-  set: { type: 'string', default: '' }, ...routingFlags,
+  set: { type: 'string', default: '' }, ...routingFlags, ...intentFlags,
 } });
 if (positionals.length !== 3) throw new Error('usage: shrink.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]');
 const [json, pcb, out] = positionals.map(path => resolve(path));
@@ -81,13 +82,15 @@ for (const item of v.goal.split(',')) {
   goals[key === 'track' ? 'track_mm' : key] = limit;
 }
 const limits = Object.entries(goals) as [keyof typeof goals, number][];
-const meetsGoals = (r: Route) => r.hard === 0 && r.unrouted === 0 && limits.every(([key, max]) => r[key] <= max);
+const meetsGoals = (r: Route, required: string[]) => r.hard === 0 && r.unrouted === 0 && limits.every(([key, max]) => r[key] <= max)
+  && required.every(id => passedChecks(r).includes(id));
 const settings = simSettings(v.set);
 const moveMountingHoles = v['move-mounting-holes'] || settings.moveMountingHoles || false;
 const minGap = numeric(settings.gap === undefined ? v['min-gap'] : String(settings.gap), '--min-gap', 0);
 const minConnectorGap = numeric(v['min-connector-gap'], '--min-connector-gap', 0);
 const prefixes = v.pin.flatMap(p => p.split(',')).map(p => p.trim()).filter(Boolean);
-const { board: original, pinned, compiled } = loadBoard(json, constraintsFile(pcb, v), prefixes, moveMountingHoles);
+const requested = intentFiles(v), intended = requested && reviewedIntent(requested);
+const { board: original, pinned, compiled } = loadBoard(json, constraintsFile(pcb, v), prefixes, moveMountingHoles, undefined, intended);
 for (const group of compiled.lockedGroups) if (group.some(i => pinned[i])) for (const i of group) pinned[i] = true;
 if (v.start !== 'random' && !Object.hasOwn(original.starts, v.start)) throw new Error(`unknown start: ${v.start}`);
 const originalRouting = createRouting(out, pcb, v, { zones: 'rebuild', rough: roughRouter });
@@ -105,6 +108,12 @@ if (v['min-size'] && (minWidth > width + 1e-7 || minHeight > height + 1e-7)) thr
 const originalArea = boardArea(original);
 mkdirSync(out, { recursive: true });
 const work = mkdtempSync(join(out, 'attempts-'));
+const originalIntent = intended && writeIntentSnapshot(out, intended, original.intent!, [json, pcb, ...originalRouting.inputs]);
+const baseline = originalIntent?.compiled.checks.some(c => c.priority === 'required')
+  ? await checkRoutedIntent(pcb, originalIntent.file) : undefined;
+if (baseline?.intentError) throw new Error('cannot check intent on the original board: ' + baseline.intentError);
+const originalPasses = passedChecks(baseline);
+const retain = (route?: Route) => [...new Set([...originalPasses, ...passedChecks(route)])];
 const originalConstraints = join(work, 'source.rubberband.json');
 const raw = original.constraints as RawConstraints | undefined;
 const fixedRefs = original.parts.flatMap((p, i) => pinned[i] ? [p.ref] : []);
@@ -121,10 +130,10 @@ function report(attempt: Attempt): void {
   console.log(`${width.toFixed(2)} × ${height.toFixed(2)} mm, ${areaPercent?.toFixed(1) ?? '—'}% area, ${pass ? 'PASS' : 'FAIL'}${label} — ${[score, problem].filter(Boolean).join('. ')}`);
 }
 
-async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout> | null, sample?: number): Promise<Judgement<Layout>> {
+async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout> | null, sample?: number, before = warm?.result.route): Promise<Judgement<Layout>> {
   const { dx, dy } = reduction;
   let rejected = '';
-  const board = shrinkBoard(original, dx, dy, prefixes, moveMountingHoles,
+  let board = shrinkBoard(original, dx, dy, prefixes, moveMountingHoles,
     { edges, pinned, groups: compiled.lockedGroups, reject: reason => { rejected = reason; } });
   const area = board ? boardArea(board) : null;
   const attempt: Attempt = { dx, dy, width: width - dx, height: height - dy,
@@ -134,7 +143,11 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
   };
   if (!board || area === null) return fail(rejected, false);
   let rules;
-  try { rules = loadBoard(board, undefined, prefixes, moveMountingHoles, pinned).compiled; }
+  try {
+    const prepared = loadBoard(board, undefined, prefixes, moveMountingHoles, pinned, intended);
+    board = prepared.board;
+    rules = prepared.compiled;
+  }
   catch (error) { return fail((error as Error).message, false); }
   if (obviouslyTooSmall(board, minGap)) return fail('parts and gaps exceed available area', false);
 
@@ -194,7 +207,9 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
       ...(moveMountingHoles ? ['--move-mounting-holes'] : [])]));
     if (!resized.ok) return fail(safeError(resized.stderr || resized.stdout), false);
   }
-  const routing = createRouting(out, pcb, { ...v, constraints }, { zones: 'rebuild', rough: roughRouter, placementReference: source });
+  const intent = intended && writeIntentSnapshot(dir, intended, board.intent!);
+  const routing = createRouting(out, pcb, { ...v, constraints }, { zones: 'rebuild', rough: roughRouter, placementReference: source, intent });
+  const required = retain(before);
   const failed: string[] = [];
   const rows: (Job & { candidate: Candidate; path: string })[] = ordered.map((candidate, index) => {
     const name = 'candidate-' + (index + 1);
@@ -209,25 +224,25 @@ async function judge(reduction: Reduction, retry: number, warm: Accepted<Layout>
       applied.add(j.name);
     }
     const route = await routing.route(j.board, j.path, { fast: true, placed: true, preflight, threads: 1, timeout: 300 });
-    if (!route.failed && meetsGoals(route)) passed = true;
+    if (!route.failed && meetsGoals(route, required)) passed = true;
     return route;
   }), j => { if (j.fast?.failed) failed.push(j.fast.error); },
   n => console.log('All candidates rejected by preflight; routing the ' + n + ' with the fewest faults'), jobs, () => passed);
   const screened = quick.routed.flatMap(j => !j.fast || j.fast.failed ? [] : [{
     overall: overallSize(board, j.candidate.poses), route: j.fast, placed: j.board, path: j.path,
-    poses: j.candidate.poses, area, source, constraints, routing,
+    poses: j.candidate.poses, area, source, constraints, routing, board: board!,
   }]);
-  let accepted: Layout | null = screened.find(s => meetsGoals(s.route)) ?? null;
+  let accepted: Layout | null = screened.find(s => meetsGoals(s.route, required)) ?? null;
   if (!accepted && !screened.every(hopeless)) {
     const finals = await Promise.all(screened.filter(s => !hopeless(s)).slice(0, keep).map(s => finish(s).catch(error => { failed.push(String(error)); return s; })));
     screened.push(...finals);
     screened.sort((a, b) => compareRoutes(a.route, b.route));
-    accepted = finals.filter(s => meetsGoals(s.route)).sort((a, b) => compareRoutes(a.route, b.route))[0] ?? null;
+    accepted = finals.filter(s => meetsGoals(s.route, required)).sort((a, b) => compareRoutes(a.route, b.route))[0] ?? null;
   }
   const closest = accepted ?? screened[0];
   const preflight = rows.find(j => j.rejection)?.rejection?.preflight;
   report({ ...attempt, pass: !!accepted, best: closest?.route,
-    problem: accepted ? undefined : closest ? routeProblem(closest.route) :
+    problem: accepted ? undefined : closest ? routeProblem(closest, required) :
       [failed[0] ?? 'No routing result', ...constraintProblems(preflight?.constraints).slice(0, 3)].join('. ') });
   return { result: accepted, retry: !!closest && !hopeless(closest) };
 }
@@ -243,12 +258,15 @@ function constraintProblems(findings: unknown[] = []): string[] {
   });
 }
 
-function routeProblem(route: Route): string {
+function routeProblem({ route, board, poses }: Layout, required: string[]): string {
   const faults = constraintProblems(route.constraints);
   const hot = [...new Set((route.hot ?? []).map(p =>
     `${p.kind.replaceAll('_', ' ')} near ${p.refs.length ? p.refs.join(', ') : `(${p.x.toFixed(2)}, ${p.y.toFixed(2)}) mm`}`))];
   const missed = limits.filter(([key, max]) => route[key] > max).map(([key, max]) => `${key} exceeds ${max}`);
-  return [describeFaults(route), ...faults.slice(0, 3), ...hot.slice(0, 3), ...missed].join('. ');
+  const regressed = required.length ? routedIntentReport(board, poses, route).rows
+    .filter(r => required.includes(r.claim) && r.status !== 'passed')
+    .map(r => r.claim + ' (' + (r.objects.join(', ') || r.what) + ') ' + r.status + '. ' + r.reason) : [];
+  return [describeFaults(route), ...faults.slice(0, 3), ...hot.slice(0, 3), ...missed, ...regressed].join('. ');
 }
 
 async function finish(layout: Layout): Promise<Layout> {
@@ -261,11 +279,12 @@ async function finish(layout: Layout): Promise<Layout> {
 }
 
 const search: SearchOptions = { width, height, minWidth, minHeight, axis, edges, step, probes: Math.max(1, Math.floor(jobs / 5)) };
-const best = await searchSizes(search, judge, entry => entry.result.area);
+const best = await searchSizes(search, judge, entry => entry.result.area,
+  intended ? warm => JSON.stringify(retain(warm?.result.route).sort()) : undefined);
 if (best && best.result.path.endsWith('-fast.kicad_pcb')) {
   // The search only asked whether it can be routed; tidy up the winner.
   const full = await finish(best.result).catch(() => null);
-  if (full && meetsGoals(full.route) && compareRoutes(full.route, best.result.route) < 0) best.result = full;
+  if (full && meetsGoals(full.route, retain(best.result.route)) && compareRoutes(full.route, best.result.route) < 0) best.result = full;
 }
 const searchAttempts = attempts.slice();
 const smaller = (a: Reduction, b: Reduction) => a.dx >= b.dx && a.dy >= b.dy && (a.dx > b.dx || a.dy > b.dy);
@@ -289,7 +308,7 @@ if (best && repeat) {
   }
   for (const size of sizes) {
     const first = attempts.length;
-    for (let i = 1; i <= repeat; i++) await judge(size, 0, null, i);
+    for (let i = 1; i <= repeat; i++) await judge(size, 0, null, i, smaller(size, best.reduction) ? best.result.route : undefined);
     const trials = attempts.slice(first);
     const passed = trials.flatMap(a => a.pass && a.best ? [a.best] : []);
     const spread = (key: 'score' | 'vias' | 'track_mm') => passed.length
@@ -317,6 +336,13 @@ writeFileSync(join(out, 'shrink.json'), JSON.stringify({
     reference: relative(out, best.result.source), constraints: relative(out, best.result.constraints),
     areaSavedPercent: 100 * (1 - best.result.area / originalArea), route: best.result.route },
 }, null, 2) + '\n');
+if (intended) {
+  const report = routedIntentReport(best?.result.board ?? original, best?.result.poses, best?.result.route);
+  const target = join(out, 'intent-report.json');
+  protectInput(target, [intended.intent, intended.circuit, json, ...originalRouting.inputs]);
+  writeJson(target, report);
+  printRoutedIntent(report);
+}
 if (best) {
   saveBest(out, best.result.path);
   const label = isFaultFree(best.result.route) ? 'Best' : `Best incomplete (${describeFaults(best.result.route)})`;

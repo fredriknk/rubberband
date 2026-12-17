@@ -3,12 +3,16 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { Circuit } from '../src/engine/circuit.ts';
+import type { Intent, PowerClaim } from '../src/engine/intent.ts';
 import { test } from 'node:test';
 import type { Board } from '../src/engine/types.ts';
 import { alternatives, attemptDone, bestAttempt, budgetSpent, competitive, ordinaryBudget, recoverAttempts } from '../scripts/adaptive.ts';
-import { createRouting, readJson, sidecar } from '../scripts/routing.ts';
+import { createRouting, readJson, sidecar, writeJson } from '../scripts/routing.ts';
 import type { RoutingResult } from '../scripts/routing.ts';
-import { metrics, openRun, screen } from '../scripts/runs.ts';
+import { metrics, openRun, screen, winner } from '../scripts/runs.ts';
+import type { routedIntentReport } from '../scripts/routed-intent.ts';
 import type { Job, Manifest, PlacementRecord } from '../scripts/runs.ts';
 
 const body = { x0: -1, y0: -1, x1: 1, y1: 1 };
@@ -35,6 +39,156 @@ const temporary = (t: { after(fn: () => void): void }) => {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 };
+
+test('route-score replays the reviewed snapshot, rechecks changed widths, and reports required intent independently', t => {
+  const dir = temporary(t), source = join(dir, 'input.kicad_pcb'), placement = join(dir, 'board.json');
+  const circuitFile = join(dir, 'circuit.json'), reviewed = join(dir, 'reviewed.json'), callsFile = join(dir, 'calls');
+  const circuit: Circuit = { format: 'rubberband-circuit', version: 1, name: board.name, sources: {}, digest: 'circuit-digest', facts: 'facts-digest',
+    parts: board.parts.map((p, i) => ({ ...p, pose: poses[i], path: '', match: 'missing', symbols: [] })),
+    nets: ['VCC', 'GND', 'IO'].map(name => ({ name, pads: 2 })), wires: [], sheets: [], repeats: [], unknown: [], diagnostics: [],
+    board: { outline: board.outline, holes: [], edgeClearance: 0, copperLayers: ['F.Cu', 'B.Cu'],
+      rules: { track: 0.2, clearance: 0.2, via: 0.6 }, keepouts: [] } };
+  const power: PowerClaim = { id: 'required-width', kind: 'power', decision: 'accepted', evidence: [{ source: 'designer' }],
+    priority: 'required', net: 'VCC', purpose: 'supply', width: { minimumMm: 0.25 } };
+  const intent: Intent = { format: 'rubberband-intent', version: 1, circuit: { name: board.name, digest: circuit.digest },
+    generator: { provider: 'replay', model: 'provider/model', prompt: 'prompt-v1' }, claims: [power] };
+  writeFileSync(source, 'human');
+  writeFileSync(callsFile, '');
+  writeJson(placement, board);
+  writeJson(circuitFile, circuit);
+  writeJson(reviewed, intent);
+
+  const mock = join(dir, 'mock.mjs'), preload = join(dir, 'preload.mjs');
+  writeFileSync(preload, `
+    import { registerHooks } from 'node:module';
+    registerHooks({ resolve(specifier, context, next) {
+      if (specifier === './pool.ts' && context.parentURL.endsWith('/scripts/routing.ts'))
+        return { url: ${JSON.stringify(pathToFileURL(mock).href)}, shortCircuit: true };
+      return next(specifier, context);
+    } });
+  `);
+  writeFileSync(mock, `
+    import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+    import { basename } from 'node:path';
+    export { routeLimit } from ${JSON.stringify(new URL('../scripts/pool.ts', import.meta.url).href)};
+    const json = f => JSON.parse(readFileSync(f, 'utf8'));
+    function check(file, measuredMm) {
+      if (basename(file) !== 'intent.compiled.json') throw new Error('expected the run snapshot');
+      return json(file).checks.map(c => ({
+        claim: c.id, kind: c.kind, priority: c.priority, basis: 'routed', what: c.net,
+        targetMm: c.width.minimumMm, measuredMm, status: measuredMm >= c.width.minimumMm ? 'passed' : 'failed',
+        reason: 'Measured fake copper', details: [{ layer: 'F.Cu', net: c.net }]
+      }));
+    }
+    export async function runKicad(_python, [_option, script, ...args]) {
+      const job = basename(script);
+      let stdout = '';
+      if (job === 'apply.py') writeFileSync(args[2],
+        (basename(args[2]).includes('seed1') || readFileSync(args[0], 'utf8') === 'resized' ? '0.2' : '0.4') + '\\n' + readFileSync(args[1], 'utf8'));
+      else if (job === 'resize.py') {
+        writeFileSync(args[1], 'resized');
+        writeFileSync(args[1].replace('.kicad_pcb', '.rubberband.json'), readFileSync(args[args.indexOf('--constraints') + 1]));
+      }
+      else if (job === 'render.py') writeFileSync(args[0], '<svg/>');
+      else if (job === 'route.py') {
+        const contents = readFileSync(args[0], 'utf8');
+        const measured = Number(contents.split('\\n')[0]) || 0.4;
+        const score = measured === 0.2 ? 10 : 20;
+        const flag = args.indexOf('--intent');
+        appendFileSync(${JSON.stringify(callsFile)}, job + '\\n');
+        writeFileSync(args[1], String(measured));
+        stdout = JSON.stringify({ score, hard: 0, violations: 0, unrouted: 0, vias: 0, track_mm: score, hot: [], via_positions: [],
+          ...(flag < 0 ? {} : { intent: check(args[flag + 1], measured) }) });
+      } else if (job === 'intent_check.py') {
+        appendFileSync(${JSON.stringify(callsFile)}, job + '\\n');
+        stdout = JSON.stringify({ rows: check(args[1], Number(readFileSync(args[0], 'utf8')) || 0.4) });
+      } else throw new Error('Unexpected script ' + script);
+      return { ok: true, stdout, stderr: '' };
+    }
+  `);
+  const invoke = (name: string, options = ['--intent', reviewed, '--circuit', circuitFile]) =>
+    spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, fileURLToPath(new URL('../scripts/route-score.ts', import.meta.url)),
+      placement, source, join(dir, name), '--jobs', '1', '--tries', '2', '--keep', '2', '--gaps', '0', '--cache', join(dir, 'cache'), ...options],
+    { encoding: 'utf8', env: { ...process.env, FREEROUTING: join(dir, 'fake-router') }, timeout: 25_000 });
+  const calls = () => readFileSync(callsFile, 'utf8').trim().split('\n');
+  const result = (name: string) => winner(readJson<Job[]>(join(dir, name, 'results.json')))!;
+  const report = (name: string) => readJson<{ best: string; verified: boolean; layouts: ({ name: string } & ReturnType<typeof routedIntentReport>)[] }>(
+    join(dir, name, 'intent-report.json'));
+  const initial = invoke('initial');
+  assert.equal(initial.status, 0, initial.stderr);
+  assert.equal(result('initial').name, 'gap0-seed2');
+  assert.equal(report('initial').verified, true);
+  assert.match(initial.stdout, /Intent verified \(1\/1/);
+  assert.match(readFileSync(join(dir, 'initial', 'report.html'), 'utf8'), /required-width.*VCC.*Routed|Routed measurement.*required-width.*VCC/);
+  assert.deepEqual(calls(), Array(3).fill('route.py'));
+  const snapshot = readFileSync(join(dir, 'initial', 'intent.compiled.json'), 'utf8');
+  const manifest = readJson<Manifest>(join(dir, 'initial', 'manifest.json'));
+  assert.deepEqual(manifest.intent?.generator, intent.generator);
+  assert.equal(manifest.intent?.facts, circuit.facts);
+  assert.equal(manifest.intent?.placementAttempts?.length, 2);
+
+  const replay = invoke('replay');
+  assert.equal(replay.status, 0, replay.stderr);
+  assert.deepEqual(report('replay'), report('initial'));
+  assert.equal(readFileSync(join(dir, 'replay', 'intent.compiled.json'), 'utf8'), snapshot);
+  const resumed = invoke('initial', ['--intent', reviewed, '--circuit', circuitFile, '--resume']);
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.equal(result('initial').name, result('replay').name);
+  assert.equal(readFileSync(join(dir, 'initial', 'intent.compiled.json'), 'utf8'), snapshot);
+  assert.deepEqual(calls(), Array(3).fill('route.py'));
+
+  power.note = 'A review note';
+  power.label = 'A display label';
+  writeJson(reviewed, intent);
+  const editedResume = invoke('initial', ['--intent', reviewed, '--circuit', circuitFile, '--resume']);
+  assert.notEqual(editedResume.status, 0);
+  assert.match(editedResume.stderr, /cannot resume.*intent changed/);
+  const noted = invoke('noted');
+  assert.equal(noted.status, 0, noted.stderr);
+  assert.deepEqual(report('noted'), report('replay'));
+  assert.deepEqual(calls(), Array(3).fill('route.py'));
+
+  power.width!.minimumMm = 0.45;
+  writeJson(reviewed, intent);
+  const wider = invoke('wider');
+  assert.equal(wider.status, 0, wider.stderr);
+  assert.deepEqual(calls(), [...Array(3).fill('route.py'), ...Array(3).fill('intent_check.py')]);
+  assert.equal(report('wider').verified, false);
+  assert.equal(report('wider').layouts[0].rows[0].routed?.targetMm, 0.45);
+
+  power.width!.minimumMm = 0.25;
+  intent.claims.push({ id: 'placement-only', kind: 'relationship', purpose: 'feedback', relation: 'near', targetMm: 12,
+    a: { partId: 'C1' }, b: { partId: 'U1' }, decision: 'accepted', priority: 'required', evidence: power.evidence });
+  writeJson(reviewed, intent);
+  const unchecked = invoke('unchecked');
+  assert.equal(unchecked.status, 0, unchecked.stderr);
+  const selected = report('unchecked').layouts.find(l => l.name === result('unchecked').name)!;
+  assert.equal(selected.verified, false);
+  assert.equal(selected.rows[1].placement?.status, 'passed');
+  assert.equal(selected.rows[1].status, 'unsupported');
+  assert.deepEqual(selected.rows[1].objects, ['C1', 'U1']);
+
+  const plain = invoke('plain', []);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.equal(result('plain').name, 'gap0-seed1');
+  assert.ok(!Object.keys(result('plain').result!).some(key => key.startsWith('intent')));
+  assert.ok(!existsSync(join(dir, 'plain', 'intent-report.json')));
+  assert.doesNotMatch(plain.stdout, /Intent/);
+
+  writeFileSync(sidecar(source, '.kicad_pro'), '{}');
+  intent.claims = [power];
+  writeJson(reviewed, intent);
+  const shrink = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, fileURLToPath(new URL('../scripts/shrink.ts', import.meta.url)),
+    placement, source, join(dir, 'shrink'), '--intent', reviewed, '--circuit', circuitFile,
+    '--axis', 'x', '--edges', 'right', '--min-size', '9x10', '--step', '1', '--tries', '1', '--keep', '1', '--jobs', '1'],
+  { encoding: 'utf8', env: { ...process.env, FREEROUTING: join(dir, 'fake-router') }, timeout: 25_000 });
+  assert.equal(shrink.status, 0, shrink.stderr);
+  const sizes = readJson<{ best: { width: number }; attempts: { width: number; pass: boolean; problem?: string }[] }>(join(dir, 'shrink', 'shrink.json'));
+  assert.equal(sizes.best.width, 10);
+  const reduced = sizes.attempts.filter(a => a.width < 10);
+  assert.ok(reduced.length);
+  assert.ok(reduced.every(a => !a.pass && a.problem?.includes('required-width (VCC) failed')));
+});
 
 test('interrupted run restores placement and route records and rejects changed configuration', async t => {
   const dir = temporary(t), source = join(dir, 'input.kicad_pcb'), out = join(dir, 'run');

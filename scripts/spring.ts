@@ -7,7 +7,7 @@ import type { Estimate, RoutingMargin } from '../src/engine/router.ts';
 import { Sim } from '../src/engine/sim.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
-import { loadBoard } from './board.ts';
+import { intentFlags, loadBoard } from './board.ts';
 import { CORES, Pool, simSettings } from './pool.ts';
 import { scramble } from './scramble.ts';
 import { compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
@@ -79,8 +79,9 @@ async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
     tries: { type: 'string', default: '8' }, rounds: { type: 'string', default: '4' }, keep: { type: 'string', default: '3' },
     pin: { type: 'string', default: '' }, jobs: { type: 'string', default: String(Math.min(8, CORES)) },
-    set: { type: 'string', multiple: true, default: [] }, fast: { type: 'boolean' }, ...routingFlags,
+    set: { type: 'string', multiple: true, default: [] }, fast: { type: 'boolean' }, ...routingFlags, ...intentFlags,
   } });
+  if (Object.keys(intentFlags).some(key => Object.hasOwn(values, key))) throw new Error('spring.ts does not support reviewed intent; use route-score.ts');
   if (positionals.length !== 3) throw new Error('usage: spring.ts BOARD.json BOARD.kicad_pcb OUTDIR [--tries N --rounds N --keep K --pin PREFIXES --jobs N --set key=value --fast]');
   const number = (key: 'tries' | 'rounds' | 'keep' | 'jobs', min = 1) => {
     const n = Number(values[key]);

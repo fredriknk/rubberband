@@ -312,13 +312,14 @@ export function sizeGrid({ width, height, minWidth, minHeight, step, axis, edges
 /** Search the diagonal by increasing area reduction, then probe both axes independently. */
 export async function searchSizes<T>(options: SearchOptions, judge: (
   size: Reduction, retry: number, warm: Accepted<T> | null,
-) => Promise<Judgement<T>>, remainingArea?: (entry: Accepted<T>) => number): Promise<Accepted<T> | null> {
+) => Promise<Judgement<T>>, remainingArea?: (entry: Accepted<T>) => number,
+  warmKey?: (entry: Accepted<T> | null) => string): Promise<Accepted<T> | null> {
   const { width, height, axis } = options;
   const { nx, ny, sx, sy } = sizeGrid(options);
   const probes = Math.max(1, options.probes ?? 1);
   const seen = new Map<string, Promise<Accepted<T> | null>>();
   const ask = (x: number, y: number, warm: Accepted<T> | null) => {
-    const key = `${x},${y}`;
+    const key = `${x},${y}${warmKey ? ':' + warmKey(warm) : ''}`;
     const known = seen.get(key);
     if (known) return known;
     const judged = (async () => {

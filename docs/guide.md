@@ -227,6 +227,21 @@ Use the same reviewed output file on subsequent runs. Existing decisions carry f
 
 The model is optional. Use `--provider local --model NAME` for an OpenAI-compatible endpoint at `http://127.0.0.1:11434/v1` or set `--url`. Non-loopback endpoints require `--allow-upload`. Analysis prints the destination and counts of parts, nets and text before it sends circuit data. Put any API key in `RUBBERBAND_AI_KEY`. `--record FILE` saves responses for `--provider replay --replay FILE`. The replay file has a `responses` object keyed by neighbourhood ID and may include a shared `fallback`. On a model failure, analysis keeps the circuit-based suggestions and flags the affected neighbourhoods. Reviewed intent compiles offline.
 
+```powershell
+$intent = @('--intent', 'myboard.intent.json', '--circuit', 'circuit.json')
+node scripts/place.ts board.json poses.json @intent --intent-grouping
+node scripts/route-score.ts board.json my.kicad_pcb runs/reviewed @intent --profile intent --cache runs/cache
+node scripts/improve.ts board.json my.kicad_pcb runs/improved @intent
+node scripts/shrink.ts board.json my.kicad_pcb runs/smaller @intent
+node scripts/blocks.ts board.json my.kicad_pcb runs/repeated @intent
+```
+
+`--intent-grouping` enables the reviewed grouping forces. Repeated-sheet placement supports routed checks and reviewed placement claims on parts outside the stamped sheets. Use `route-score.ts` for placement claims that touch a stamped part or when moving from the experimental `spring.ts` workflow.
+
+The route report shows placement estimates and measurements from the routed board for each claim. **Verified** means every required claim passed a routed check. Required claims with missing or unsupported checks keep the result unverified, even if the placement estimate passed. KiCad faults are reported separately and take precedence when ranking routes. Required checks break ties in KiCad faults in every profile. Optional checks affect ranking in the `intent` profile.
+
+Repeat the original `route-score.ts` command with `--resume` to use the saved reviewed snapshot. Changes to reviewed input require a new run directory. The route cache can reuse saved copper for a new check on a single-fanout route.
+
 ## Repeated sheets
 
 When a schematic uses the same sheet several times, `blocks.ts` lays out one copy, repeats it in a grid and places everything else around it. The exporter finds repeated sheets by itself. Lock connectors and mounting holes first, because the grid is fitted around locked parts.

@@ -6,12 +6,13 @@ import { parseArgs } from 'node:util';
 import { arrange, bandLength, blockBoard, grids, stamp, trimBlock } from '../src/engine/blocks.ts';
 import type { Block, Grid } from '../src/engine/blocks.ts';
 import type { Pose } from '../src/engine/types.ts';
-import { loadBoard } from './board.ts';
+import { intentFiles, intentFlags, loadBoard, reviewedIntent, writeIntentSnapshot } from './board.ts';
 import { CORES, Pool, simSettings } from './pool.ts';
 import { findRoughRouter, rank } from './rough.ts';
 import { scramble } from './scramble.ts';
 import { compareRoutes } from './ranking.ts';
-import { createRouting, routingFlags, saveBest } from './routing.ts';
+import { printRoutedIntent, routedIntentReport } from './routed-intent.ts';
+import { constraintsFile, createRouting, protectInput, routingFlags, saveBest, writeJson } from './routing.ts';
 import type { RoutingResult as Route } from './routing.ts';
 import { screen } from './runs.ts';
 import type { Job } from './runs.ts';
@@ -20,7 +21,7 @@ interface Layout { name: string; poses: Pose[]; block: Block; grid: Grid; cost: 
 const { values: v, positionals } = parseArgs({ allowPositionals: true, options: {
   tries: { type: 'string', default: '40' }, most: { type: 'string', default: '16' }, keep: { type: 'string', default: '3' },
   gap: { type: 'string', default: '0.5' }, widest: { type: 'string', default: '3' }, jobs: { type: 'string', default: String(CORES) },
-  set: { type: 'string', default: 'gap=0.15' }, ...routingFlags,
+  set: { type: 'string', default: 'gap=0.15' }, ...routingFlags, ...intentFlags,
 } });
 if (positionals.length !== 3) throw new Error('usage: blocks.ts BOARD.json BOARD.kicad_pcb OUTDIR [options]');
 const [json, pcb, out] = positionals.map(path => resolve(path));
@@ -30,16 +31,27 @@ const number = (name: 'tries' | 'most' | 'keep' | 'gap' | 'widest' | 'jobs') => 
   return n;
 };
 const tries = number('tries'), most = number('most'), keep = number('keep'), gap = number('gap'), widest = number('widest');
-const routing = createRouting(out, pcb, v);
 const pool = new Pool(number('jobs'));
-const { board, pinned: locked, compiled } = loadBoard(json, routing.constraints);
+const requested = intentFiles(v), intended = requested && reviewedIntent(requested);
+const { board, pinned: locked, compiled } = loadBoard(json, constraintsFile(pcb, v), [], false, undefined, intended);
 const copies = [...board.repeats ?? []].sort((a, b) => b.length * b[0].length - a.length * a[0].length)[0];
 if (!copies) throw new Error('no repeated sheet on this board; export it again if the JSON is old');
 const settings = simSettings(v.set);
-mkdirSync(out, { recursive: true });
-
 const human = board.starts.human, repeated = new Set(copies.flat());
 if (compiled.lockedGroups.some(group => group.some(i => repeated.has(i)))) throw new Error('a locked group shares parts with the repeated sheet; place this board with route-score.ts');
+if (intended) {
+  const { owners, rejectedOwners, groups, rejectedGroups, relations } = board.intent!;
+  const unsupported = [
+    ...[...owners, ...rejectedOwners].filter(o => repeated.has(o.part) || o.targets.some(t => repeated.has(t.part))),
+    ...[...groups, ...rejectedGroups].filter(g => g.parts.some(i => repeated.has(i))),
+    ...relations.filter(r => repeated.has(r.a.part) || repeated.has(r.b.part)),
+  ];
+  if (unsupported.length) throw new Error('blocks.ts cannot apply reviewed placement claims to stamped parts (' +
+    unsupported.map(c => c.claim).join(', ') + '); use route-score.ts');
+}
+mkdirSync(out, { recursive: true });
+const intent = intended && writeIntentSnapshot(out, intended, board.intent!, [json, pcb]);
+const routing = createRouting(out, pcb, v, { intent });
 const pinned = locked.map((pin, i) => pin || repeated.has(i));
 const loose = pinned.map(p => !p);
 console.log(`${copies.length} copies of ${copies[0].map(i => board.parts[i].ref).join(' ')}`);
@@ -127,6 +139,13 @@ const finalists = await Promise.all(best.map(row => pool.run(async () => {
 }, 2)));
 const winner = finalists.filter(l => !l.full?.failed).sort((a, b) => compareRoutes(a.full!, b.full!))[0];
 if (winner) saveBest(out, join(out, winner.name + '-full.kicad_pcb'), join(out, winner.name + '.json'), [pcb, ...routing.inputs]);
+if (intended) {
+  const report = routedIntentReport(board, winner?.poses, winner?.full);
+  const target = join(out, 'intent-report.json');
+  protectInput(target, [intended.intent, intended.circuit, json, ...routing.inputs]);
+  writeJson(target, report);
+  printRoutedIntent(report);
+}
 writeFileSync(join(out, 'results.json'), JSON.stringify(entries.filter(row => row.fast || row.rejection).map(row => {
   const { layout, ...screened } = row;
   return { ...layout, ...screened };
