@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { Circuit } from '../src/engine/circuit.ts';
 import { compileIntent, intentErrors } from '../src/engine/compile-intent.ts';
+import { compareIntent, evaluateIntent, summarizeIntent } from '../src/engine/evaluate-intent.ts';
 import { intentSchema, validateIntent } from '../src/engine/intent-schema.ts';
 import type { Claim, DecouplingClaim, Intent, IntentDiagnostic } from '../src/engine/intent.ts';
 import { partRoles, resolveCapacitorPins } from '../src/engine/roles.ts';
@@ -10,6 +11,8 @@ import { roleWishes } from '../src/engine/role-wishes.ts';
 import { Sim } from '../src/engine/sim.ts';
 import type { Board, Pad, Part, Pose } from '../src/engine/types.ts';
 import { place } from '../scripts/place-worker.ts';
+import { layoutMeasures, rankProfile } from '../scripts/profiles.ts';
+import { compileConstraints } from '../src/engine/constraints.ts';
 
 const at = (x: number, y: number, rot = 0): Pose => ({ x, y, rot });
 const pad = (num: string, net: string, x = 0): Pad => ({ num, net, x, y: 0, w: 0.3, h: 0.3 });
@@ -138,4 +141,24 @@ test('sheet forces only act when asked for, and a placement says so', () => {
   const spread = (poses: Pose[]) => [[0, 1, 2], [3, 4, 5]].reduce((sum, g) => sum + g.reduce((s, i) => s + Math.hypot(poses[i].x - poses[g[0]].x, poses[i].y - poses[g[0]].y), 0), 0);
   assert.ok(spread(on.poses) < spread(off.poses) - 1, spread(on.poses) + ' against ' + spread(off.poses));
   assert.deepEqual(place({ board: b, start: b.starts.human, seed: 3, settings: {}, pinned: b.parts.map(() => false) }).poses, off.poses);
+});
+
+test('the intent profile prefers the reviewed assignment at equal faults, and a hard fault still loses', () => {
+  const b = design(), near = { id: 'r', kind: 'relationship', purpose: 'protection', relation: 'near', a: { partId: 'c1' }, b: { partId: 'c4' }, decision: 'accepted', evidence } as Claim;
+  const power = { id: 'p', kind: 'power', net: 'VDD', purpose: 'supply', decision: 'accepted', priority: 'required', evidence, width: { minimumMm: 0.4 } } as Claim;
+  const own = { ...b, intent: compileIntent(b, circuitOf(b), intent(owns('c2', 'u2', '4', { targetMm: 5, priority: 'strong' }), near, power)) };
+  const human = b.starts.human, better = human.map((p, i) => i === 3 ? at(30, 11) : p);
+  const [before] = evaluateIntent(own, human), rows = evaluateIntent(own, better);
+  assert.deepEqual([before.what, before.status, rows[0].status], ['C2.1 to U2.4', 'failed', 'passed']);
+  assert.equal(rows[0].measuredMm, Math.hypot(1.5, 3));
+  assert.deepEqual(rows.slice(1).map(r => [r.status, r.measuredMm === undefined]), [['unknown', false], ['unsupported', true]]);
+  assert.deepEqual([summarizeIntent(rows).unverified, summarizeIntent(rows).unmeasured], [1, 1]);
+  assert.ok(compareIntent(summarizeIntent(rows), summarizeIntent(evaluateIntent(own, human))) < 0);
+  const measures = layoutMeasures(own, compileConstraints(own).compiled);
+  const route = (score: number, hard = 0) => ({ score, hard, violations: 0, unrouted: 0, track_mm: score, vias: 0, hot: [], via_positions: [] });
+  const layouts = [{ name: 'a', poses: human, measures: measures(human), result: route(99) }, { name: 'b', poses: better, measures: measures(better), result: route(100) }];
+  assert.deepEqual(rankProfile('intent', layouts, false).map(r => r.name), ['b', 'a']);
+  assert.deepEqual(rankProfile('balanced', layouts, false).map(r => r.name), ['a', 'b']);
+  layouts[1].result = route(90, 1);
+  assert.deepEqual(rankProfile('intent', layouts, false).map(r => r.name), ['a', 'b']);
 });

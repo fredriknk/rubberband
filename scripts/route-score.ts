@@ -6,7 +6,8 @@ import { aggregateDiagnostics, formatDiagnosis } from '../src/engine/diagnosis.t
 import { score } from '../src/engine/geometry.ts';
 import { alternatives, attemptDone, bestAttempt, budgetSpent, competitive, ordinaryBudget, recoverAttempts } from './adaptive.ts';
 import type { RouteAttempt } from './adaptive.ts';
-import { loadBoard, wishReport } from './board.ts';
+import { intentFiles, intentFlags, intentReport, loadBoard, readText, wishReport } from './board.ts';
+import { evaluateIntent } from '../src/engine/evaluate-intent.ts';
 import { criticalWeights, withCriticalScore } from './critical.ts';
 import { compareFaults, compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
 import { CORES, Pool, routeLimit } from './pool.ts';
@@ -28,7 +29,7 @@ const { values: v, positionals: [json, pcb, directory, extra] } = parseArgs({ al
   compare: { type: 'string', multiple: true, default: [] }, critical: { type: 'boolean' }, weight: { type: 'string', multiple: true, default: [] },
   resume: { type: 'boolean' }, 'audit-rejects': { type: 'string', default: '0' }, ...routingFlags,
   shortlist: { type: 'string', default: 'rough' }, 'compare-shortlists': { type: 'string' },
-  adaptive: { type: 'boolean' }, 'route-minutes': { type: 'string' },
+  ...intentFlags, adaptive: { type: 'boolean' }, 'route-minutes': { type: 'string' },
 } });
 if (!json || !pcb || extra || (v.resume && !directory)) {
   throw new Error('usage: route-score.ts BOARD.json BOARD.kicad_pcb [OUTDIR] [options]; --resume requires OUTDIR');
@@ -57,7 +58,9 @@ const rough = useShortlist ? findRoughRouter() : null;
 if (sample !== undefined && !rough) throw new Error('--compare-shortlists requires the rough router');
 const most = number('most', v.most ?? (rough ? '12' : '40'));
 const input = resolve(pcb), prefixes = v.pin.split(',').filter(Boolean);
-const { board, pinned: pin, compiled } = loadBoard(json, constraintsFile(input, v), prefixes);
+const intended = intentFiles(v);
+const { board, pinned: pin, compiled } = loadBoard(json, constraintsFile(input, v), prefixes, false, undefined, intended);
+if (!board.intent && plan.names.includes('intent')) throw new Error('--profile intent needs --intent and --circuit');
 const weights = criticalWeights(board, plan.names.some(plan.weighted), v.weight);
 for (const start of new Set(plan.variants.map(variant => variant.start))) {
   if (start === 'random' || Object.hasOwn(board.starts, start)) continue;
@@ -91,7 +94,7 @@ const routing = createRouting(out, input, v, { rough, record: true, run: async (
     ? { ...result, stderr: result.stderr + '\nTimeout (KiCad process)' } : result;
 } });
 const addBoard = (label: string, file: string) => boardInputs(file).map((f, n) => [label + (n ? ':' + f.slice(f.lastIndexOf('.')) : ''), f]);
-const inputFiles = { board: input, placement: resolve(json),
+const inputFiles = { board: input, placement: resolve(json), ...(intended ? { intent: resolve(intended.intent), circuit: resolve(intended.circuit) } : {}),
   ...Object.fromEntries([...sources].flatMap(([name, f]) => addBoard('baseline:' + name, f))),
   ...Object.fromEntries(routing.inputs.map((file, i) => ['routing:' + i, file])),
 };
@@ -104,9 +107,10 @@ const settings = {
     weightedProfiles: plan.names.filter(plan.weighted) } : {}),
   ...(useShortlist ? { shortlist: strategy, compareShortlists: sample } : {}),
   ...(v.adaptive ? { routeSeconds } : {}),
+  ...(board.intent ? { intent: { digest: board.intent.digest, circuit: board.intent.circuit, version: board.intent.version, grouping: board.intent.grouping } } : {}),
   fast: routing.parameters(fastMode), full: routing.parameters(fullMode),
 };
-const pathOptions = new Set(['reference', 'rules', 'constraints', 'cache']);
+const pathOptions = new Set(['reference', 'rules', 'constraints', 'cache', 'intent', 'circuit']);
 const args: string[] = [];
 let pathNext = '';
 for (const arg of process.argv.slice(2)) {
@@ -123,6 +127,10 @@ for (const arg of process.argv.slice(2)) {
 const run = openRun(out, { command: 'node scripts/route-score.ts', args, board, inputFiles, settings, resume: v.resume,
   tools: { ...routing.tools, routingScripts: routing.scripts }, constraints: routing.constraints });
 
+if (intended) for (const [file, data] of [['intent.json', readText(intended.intent)], ['intent.compiled.json', board.intent]] as const) {
+  run.protect(run.path(file));
+  writeJson(run.path(file), data);
+}
 const boardFile = (j: Job) => sources.get(j.name) ?? run.path(j.board);
 const targetFor = (j: Job, fast: boolean) => run.path(j.name + (fast ? '-fast' : '-routed') + '.kicad_pcb');
 const placementByName = new Map(run.placements.map(p => [p.name, p]));
@@ -248,7 +256,7 @@ try {
       const f = await pool.place({ board, start: startFor(start, seed), seed,
         settings: plan.weighted(profiles[0]) ? { priority: 1, ...settings } : settings, pinned: pin,
         refine });
-      const placement = { name, variant, seed, legal: f.legal, cost: f.cost, crossings: f.crossings, length: f.length, poses: f.poses,
+      const placement: PlacementRecord = { name, variant, ...(board.intent ? { grouping: f.grouping } : {}), seed, legal: f.legal, cost: f.cost, crossings: f.crossings, length: f.length, poses: f.poses,
         seconds: (performance.now() - t) / 1000 };
       run.placements.push(placement);
       placementByName.set(name, placement);
@@ -396,7 +404,8 @@ try {
       if (j.attempts || !existsSync(run.path('best/preview.svg'))) await preview(run.path('best/preview.svg'), ['Human', input], ['Best', dest]);
       run.setPreview();
       console.log((isFaultFree(j.result!) ? 'best: ' : 'best incomplete: ') + dest);
-      for (const line of wishReport(board, compiled, placementByName.get(j.name)!.poses)) console.log(line);
+      const { poses } = placementByName.get(j.name)!;
+      for (const line of [...wishReport(board, compiled, poses), ...intentReport(board, poses)]) console.log(line);
     }
   }
 
@@ -441,6 +450,8 @@ try {
       await exportLayout(best, 'best', attempt ? run.path(attempt.board) : targetFor(best, false));
     }
   }
+  if (board.intent) run.setIntent([{ name: 'human', poses: board.starts.human }, ...run.placements.filter(p => run.results.some(j => j.name === p.name))]
+    .map(({ name, poses }) => ({ name, rows: evaluateIntent(board, poses) })));
   console.log('Report: ' + run.path('report.html'));
   if (run.results.every(j => j.result!.failed)) throw new Error('all full routes failed');
   run.finish('completed');

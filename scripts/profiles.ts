@@ -1,6 +1,8 @@
 import { angleError, bounds } from '../src/engine/constraint-geometry.ts';
 import type { CompiledConstraints } from '../src/engine/constraints.ts';
 import { boxCorners, toWorld } from '../src/engine/geometry.ts';
+import { compareIntent, evaluateIntent, summarizeIntent } from '../src/engine/evaluate-intent.ts';
+import type { IntentSummary } from '../src/engine/evaluate-intent.ts';
 import { connectorRails, edgeRuns, railDistance, railPose } from '../src/engine/rails.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
@@ -16,7 +18,7 @@ interface Profile {
   gaps?: string;
   refine?: PlaceJob['refine'];
   critical?: true;
-  preference: 'score' | 'area' | 'vias' | 'wishes' | 'movement';
+  preference: 'score' | 'area' | 'vias' | 'wishes' | 'movement' | 'intent';
 }
 
 export const profiles = {
@@ -26,6 +28,7 @@ export const profiles = {
   signal: { start: 'human', critical: true, preference: 'score' },
   mechanical: { start: 'human', preference: 'wishes' },
   preserve: { start: 'human', gaps: '0,-0.2', refine: { stay: 1 }, preference: 'movement' },
+  intent: { start: 'human', preference: 'intent' },
 } satisfies Record<string, Profile>;
 
 export type ProfileName = keyof typeof profiles;
@@ -80,6 +83,7 @@ export interface LayoutMeasures {
   maxMove: number;
   meanDisplacement: number;
   maxDisplacement: number;
+  intent?: IntentSummary;
 }
 
 export function layoutMeasures(board: Board, compiled: CompiledConstraints) {
@@ -114,7 +118,8 @@ export function layoutMeasures(board: Board, compiled: CompiledConstraints) {
     const box = bounds(corners.flat());
     const mean = (values: number[]) => values.reduce((a, b) => a + b, 0) / Math.max(1, values.length);
     return { area: (box.x1 - box.x0) * (box.y1 - box.y0), meanMove: mean(movement), maxMove: Math.max(0, ...movement),
-      meanDisplacement: mean(displacement), maxDisplacement: Math.max(0, ...displacement), ...(rules.length || connectors.length ? {
+      meanDisplacement: mean(displacement), maxDisplacement: Math.max(0, ...displacement),
+      ...(board.intent ? { intent: summarizeIntent(evaluateIntent(board, poses)) } : {}), ...(rules.length || connectors.length ? {
         unmet: shortfalls.length, shortfall: shortfalls.reduce((a, b) => a + b, 0),
       } : {}) };
   };
@@ -123,10 +128,11 @@ export function layoutMeasures(board: Board, compiled: CompiledConstraints) {
 interface Layout { name: string; poses: Pose[]; measures: LayoutMeasures; result: RoutingResult }
 const byArea = (a: LayoutMeasures, b: LayoutMeasures) => a.area - b.area;
 const byWishes = (a: LayoutMeasures, b: LayoutMeasures) => (a.unmet ?? 0) - (b.unmet ?? 0) || (a.shortfall ?? 0) - (b.shortfall ?? 0);
+const byIntent = (a: LayoutMeasures, b: LayoutMeasures) => a.intent && b.intent ? compareIntent(a.intent, b.intent) : 0;
 const byMovement = (a: LayoutMeasures, b: LayoutMeasures) => a.meanMove - b.meanMove || a.maxMove - b.maxMove;
 const byDisplacement = (a: LayoutMeasures, b: LayoutMeasures) =>
   a.meanDisplacement - b.meanDisplacement || a.maxDisplacement - b.maxDisplacement;
-export const placementPreference = (name: ProfileName) => ({ area: byArea, wishes: byWishes, movement: byMovement,
+export const placementPreference = (name: ProfileName) => ({ area: byArea, wishes: byWishes, movement: byMovement, intent: byIntent,
   score: undefined, vias: undefined })[profiles[name].preference];
 
 export function rankProfile<T extends Layout>(name: ProfileName, rows: T[], weighted: boolean, order = placementPreference(name)) {
@@ -194,6 +200,7 @@ export function tradeoffTable(rows: LayoutRow[]) {
   const columns: [string, (row: LayoutRow) => string | number | undefined][] = [
     ['Profile / layout', r => r.label], ['Track (mm)', r => r.track.toFixed(2)], ['Vias', r => r.vias],
     ['Critical (mm)', r => r.critical?.toFixed(2)], ['Area (mm²)', r => r.area.toFixed(2)], ['Unmet wishes', r => r.unmet],
+    ['Intent missed', r => r.intent?.missed], ['Worst intent deviation', r => r.intent?.worst.toFixed(2)], ['Intent unverified', r => r.intent?.unverified],
     ['Mean translation (mm)', r => r.meanMove.toFixed(2)], ['Max translation (mm)', r => r.maxMove.toFixed(2)],
     ['Mean displacement (mm)', r => r.meanDisplacement.toFixed(2)], ['Max displacement (mm)', r => r.maxDisplacement.toFixed(2)],
   ];
