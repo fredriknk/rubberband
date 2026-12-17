@@ -23,7 +23,9 @@ const route = (extra: Partial<RouteScore> = {}): RouteScore => ({
 });
 const movement = (mm: number) => board.starts.human.map((p, i) => i === 0 ? { ...p, x: p.x + mm } : p);
 const row = (name: string, mm: number, result = route(), area = 100) => ({
-  name, poses: movement(mm), result, measures: { area, meanMove: mm / board.parts.length, maxMove: mm },
+  name, poses: movement(mm), result, measures: {
+    area, meanMove: mm / board.parts.length, maxMove: mm, meanDisplacement: mm / board.parts.length, maxDisplacement: mm,
+  },
 });
 
 test('implicit balanced keeps the original search defaults and rank order', () => {
@@ -92,6 +94,20 @@ test('preserve accepts better fault rank regardless of routing score', () => {
   assert.deepEqual(selectLayouts(board, [open], preserve, route({ score: 100 })).unavailable, ['preserve']);
 });
 
+test('preserve final selection counts the body center and corner travel from rotation', () => {
+  const body = { x0: -1, y0: -1, x1: 3, y1: 1 };
+  const offset = { ...board, parts: [{ ...board.parts[0], body }, ...board.parts.slice(1)] };
+  const measure = layoutMeasures(offset, compiled);
+  const rows = [row('translated', 1), row('rotated', 0)];
+  rows[1].poses = rows[1].poses.map((p, i) => i === 0 ? { ...p, rot: p.rot + 270 } : p);
+  for (const r of rows) r.measures = { ...r.measures, ...measure(r.poses) };
+  assert.equal(rows[1].measures.maxMove, 0);
+  assert.ok(Math.abs(rows[1].measures.maxDisplacement - (Math.SQRT2 + Math.PI / 2 * Math.sqrt(5))) < 1e-9);
+  const preserve = profilePlan({ ...flags, profile: ['preserve'] });
+  assert.equal(rankProfile('preserve', rows, false)[0].name, 'rotated');
+  assert.equal(selectLayouts(offset, rows, preserve, route({ score: 120 })).layouts[0].row.name, 'translated');
+});
+
 test('alternatives give each profile a turn and exclude near duplicates and worse faults', () => {
   const rows = [row('lead', 0, route({ score: 100 }), 100), row('near', 0.001, route({ score: 101 }), 101),
     row('balanced', 4, route({ score: 103 }), 200), row('compact', 8, route({ score: 105 }), 102),
@@ -113,6 +129,8 @@ test('occupied area follows a quarter turn and the table omits absent metrics', 
   const { headers } = tradeoffTable([{ label: 'balanced', file: 'best/board.kicad_pcb', ...original, unmet: undefined, track: 100, vias: 3 }]);
   assert.ok(!headers.includes('Critical (mm)'));
   assert.ok(!headers.includes('Unmet wishes'));
+  assert.ok(headers.includes('Mean translation (mm)'));
+  assert.ok(headers.includes('Mean displacement (mm)'));
 });
 
 test('profile results appear in the run report and profile changes prevent resume', t => {
