@@ -142,6 +142,8 @@ def power(index, claim, conflicts):
     details.extend({**d, "type": "below-minimum"} for d in errors)
     if conflicts:
         return row(claim, net, "failed", "Distinct ground domains share or touch copper.", details, **measured)
+    if errors:
+        return row(claim, net, "failed", "Track or arc width falls below the minimum outside an applicable exception.", details, **measured)
     if missing_terminal:
         return row(claim, net, "unknown", "A reviewed terminal is missing or has changed net.", details, **measured)
     if not connected:
@@ -151,8 +153,6 @@ def power(index, claim, conflicts):
     if minimum is not None or preferred is not None:
         if not tracks:
             return row(claim, net, "unknown", "There are no tracks or arcs to measure. Filled pours are listed separately.", details, **measured)
-        if errors:
-            return row(claim, net, "failed", "Track or arc width falls below the minimum outside an applicable exception.", details, **measured)
         if minimum is not None:
             return row(claim, net, "passed", "Track and arc widths meet the minimum, including scoped exceptions.", details, **measured)
         return row(claim, net, "unknown", "Preferred width coverage is reported as a fraction. A minimum width was not specified.", details)

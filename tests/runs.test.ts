@@ -40,7 +40,7 @@ const temporary = (t: { after(fn: () => void): void }) => {
   return dir;
 };
 
-test('route-score replays the reviewed snapshot, rechecks changed widths, and reports required intent independently', t => {
+test('route-score replays the reviewed snapshot, routes effective widths, and rechecks independent intent', t => {
   const dir = temporary(t), source = join(dir, 'input.kicad_pcb'), placement = join(dir, 'board.json');
   const circuitFile = join(dir, 'circuit.json'), reviewed = join(dir, 'reviewed.json'), callsFile = join(dir, 'calls');
   const circuit: Circuit = { format: 'rubberband-circuit', version: 1, name: board.name, sources: {}, digest: 'circuit-digest', facts: 'facts-digest',
@@ -81,6 +81,12 @@ test('route-score replays the reviewed snapshot, rechecks changed widths, and re
         reason: 'Measured fake copper', details: [{ layer: 'F.Cu', net: c.net }]
       }));
     }
+    function widthPlan(file) {
+      return Object.fromEntries(json(file).checks.filter(c => c.kind === 'power' && c.width).map(c => {
+        const w = (c.width.preferredMm ?? c.width.minimumMm) * 1000000;
+        return [c.net, [200000, 200000, w, w]];
+      }));
+    }
     export async function runKicad(_python, [_option, script, ...args]) {
       const job = basename(script);
       let stdout = '';
@@ -96,10 +102,15 @@ test('route-score replays the reviewed snapshot, rechecks changed widths, and re
         const measured = Number(contents.split('\\n')[0]) || 0.4;
         const score = measured === 0.2 ? 10 : 20;
         const flag = args.indexOf('--intent');
+        const widths = flag < 0 ? {} : widthPlan(args[flag + 1]);
+        if (args.includes('--intent-width-plan')) return { ok: true, stdout: JSON.stringify(widths), stderr: '' };
         appendFileSync(${JSON.stringify(callsFile)}, job + '\\n');
         writeFileSync(args[1], String(measured));
         stdout = JSON.stringify({ score, hard: 0, violations: 0, unrouted: 0, vias: 0, track_mm: score, hot: [], via_positions: [],
-          ...(flag < 0 ? {} : { intent: check(args[flag + 1], measured) }) });
+          ...(flag < 0 ? {} : { intent: check(args[flag + 1], measured) }),
+          ...(Object.keys(widths).length ? { widthRouting: { selected: 'reviewed', reason: 'Fake width route',
+            nets: Object.fromEntries(Object.entries(widths).map(([net, [, ordinary, router, widen]]) =>
+              [net, { ordinaryMm: ordinary / 1e6, routerMm: router / 1e6, widenMm: widen / 1e6 }])) } } : {}) });
       } else if (job === 'intent_check.py') {
         appendFileSync(${JSON.stringify(callsFile)}, job + '\\n');
         stdout = JSON.stringify({ rows: check(args[1], Number(readFileSync(args[0], 'utf8')) || 0.4) });
@@ -127,6 +138,9 @@ test('route-score replays the reviewed snapshot, rechecks changed widths, and re
   assert.deepEqual(manifest.intent?.generator, intent.generator);
   assert.equal(manifest.intent?.facts, circuit.facts);
   assert.equal(manifest.intent?.placementAttempts?.length, 2);
+  assert.deepEqual(manifest.intent?.powerWidths, [{ claim: 'required-width', net: 'VCC', minimumMm: 0.25 }]);
+  assert.equal(manifest.intent?.widthRouting?.find(row => row.name === result('initial').name)?.width.nets.VCC.routerMm, 0.25);
+  assert.match(readFileSync(join(dir, 'initial', 'report.html'), 'utf8'), /VCC requested 0.25 mm/);
 
   const replay = invoke('replay');
   assert.equal(replay.status, 0, replay.stderr);
@@ -153,10 +167,19 @@ test('route-score replays the reviewed snapshot, rechecks changed widths, and re
   writeJson(reviewed, intent);
   const wider = invoke('wider');
   assert.equal(wider.status, 0, wider.stderr);
-  assert.deepEqual(calls(), [...Array(3).fill('route.py'), ...Array(3).fill('intent_check.py')]);
+  assert.deepEqual(calls(), Array(6).fill('route.py'));
   assert.equal(report('wider').verified, false);
   assert.equal(report('wider').layouts[0].rows[0].routed?.targetMm, 0.45);
 
+  power.width!.preferredMm = 0.45;
+  power.width!.minimumMm = 0.3;
+  writeJson(reviewed, intent);
+  const sameRouterWidth = invoke('same-router-width');
+  assert.equal(sameRouterWidth.status, 0, sameRouterWidth.stderr);
+  assert.deepEqual(calls(), [...Array(6).fill('route.py'), ...Array(3).fill('intent_check.py')]);
+  assert.equal(report('same-router-width').layouts[0].rows[0].routed?.targetMm, 0.3);
+
+  delete power.width!.preferredMm;
   power.width!.minimumMm = 0.25;
   intent.claims.push({ id: 'placement-only', kind: 'relationship', purpose: 'feedback', relation: 'near', targetMm: 12,
     a: { partId: 'C1' }, b: { partId: 'U1' }, decision: 'accepted', priority: 'required', evidence: power.evidence });
@@ -175,6 +198,16 @@ test('route-score replays the reviewed snapshot, rechecks changed widths, and re
   assert.ok(!Object.keys(result('plain').result!).some(key => key.startsWith('intent')));
   assert.ok(!existsSync(join(dir, 'plain', 'intent-report.json')));
   assert.doesNotMatch(plain.stdout, /Intent/);
+
+  intent.claims = [intent.claims[1]];
+  writeJson(reviewed, intent);
+  const routesBefore = calls().filter(c => c === 'route.py').length;
+  const unrelated = invoke('unrelated');
+  assert.equal(unrelated.status, 0, unrelated.stderr);
+  assert.equal(calls().filter(c => c === 'route.py').length, routesBefore);
+  assert.equal(result('unrelated').name, result('plain').name);
+  assert.equal(readFileSync(join(dir, 'unrelated', 'best', 'board.kicad_pcb'), 'utf8'),
+    readFileSync(join(dir, 'plain', 'best', 'board.kicad_pcb'), 'utf8'));
 
   writeFileSync(sidecar(source, '.kicad_pro'), '{}');
   intent.claims = [power];

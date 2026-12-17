@@ -184,6 +184,7 @@ test('the intent profile prefers the reviewed assignment at equal faults, and a 
   const b = design(), near = { id: 'r', kind: 'relationship', purpose: 'protection', relation: 'near', a: { partId: 'c1' }, b: { partId: 'c4' }, decision: 'accepted', evidence } as Claim;
   const power = { id: 'p', kind: 'power', net: 'VDD', purpose: 'supply', decision: 'accepted', priority: 'required', evidence, width: { minimumMm: 0.4 } } as Claim;
   const own = { ...b, intent: compileIntent(b, circuitOf(b), intent(owns('c2', 'u2', '4', { targetMm: 5, priority: 'strong' }), near, power)) };
+  assert.equal(own.intent.coverage.find(c => c.claim === power.id)?.routing, 'guided');
   const human = b.starts.human, better = human.map((p, i) => i === 3 ? at(30, 11) : p);
   const [before] = evaluateIntent(own, human), rows = evaluateIntent(own, better);
   assert.deepEqual([before.what, before.status, rows[0].status], ['C2.1 to U2.4', 'failed', 'passed']);

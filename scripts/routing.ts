@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { Board, Pose, Pt } from '../src/engine/types.ts';
 import type { CompiledIntent } from '../src/engine/intent.ts';
 import type { CriticalRoute } from './critical.ts';
-import { effectiveChecks, scoreRoutedIntent } from './routed-intent.ts';
+import { effectiveChecks, reviewedPowerWidths, scoreRoutedIntent } from './routed-intent.ts';
 import type { RouteIntent, RoutedMeasure } from './routed-intent.ts';
 import type { RouteFaults } from './ranking.ts';
 import { routeLimit, runKicad } from './pool.ts';
@@ -220,6 +220,7 @@ export function createRouting(out: string, source: string, flags: Flags, default
   const referenceCache = join(resolve(out), '.reference-cache', digest({ hashes: hashes.map(h => h.sha256), tools, scripts }));
   const cache = flags.cache && resolve(flags.cache);
   const intent = defaults.intent;
+  const hasPowerWidths = !!intent && reviewedPowerWidths(intent.compiled).length > 0;
   const run = defaults.run ?? runScript;
   const checked = intent && canonicalDigest({ version: intent.compiled.version, checks: effectiveChecks(intent.compiled) });
   const parameters = (mode: RouteMode) => ({
@@ -266,8 +267,16 @@ export function createRouting(out: string, source: string, flags: Flags, default
     const keyInputs = cache ? [...supplied.map(f => ({ role: f === board ? 'placed' : f.slice(f.lastIndexOf('.')),
       sha256: f === board && mode.placed ? placedHash(f, [...supplied.slice(1), ...inputs]) : hash(f) })),
       ...hashes.map(({ role, sha256 }) => ({ role, sha256 }))] : [];
+    let widthPlan: Record<string, number[]> | undefined;
+    if (cache && intent && hasPowerWidths) {
+      const planned = await run('route.py', [board, '--reference', reference, '--intent', intent.file, '--intent-width-plan',
+        ...(rules ? ['--rules', rules] : []), ...(p.widthMode ? ['--width-mode', p.widthMode] : [])]);
+      widthPlan = planned.ok ? routeJson(planned.stdout) : undefined;
+      if (!widthPlan) return { failed: true, error: safeError(planned.stderr || 'could not plan reviewed power widths') };
+    }
     const keyParameters = {
       ...p, sameReference: resolve(board) === reference, ...(placementReference && { placementReference: true }),
+      ...(widthPlan && Object.keys(widthPlan).length && { powerWidths: widthPlan }),
     };
     // With both fanouts, the checks can change which board Python selects.
     const raw = cache && (!intent || p.fanout !== 'both') ? join(cache, cacheKey(keyInputs, keyParameters, tools, scripts)) : undefined;

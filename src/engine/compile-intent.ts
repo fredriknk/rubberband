@@ -20,7 +20,7 @@ const capabilities: Record<ClaimKind, Pick<Coverage, 'placement' | 'routing' | '
   decoupling: { placement: 'guided', routing: 'not-applicable', check: 'supported' },
   group: { placement: 'guided', routing: 'not-applicable', check: 'unsupported', reason: 'Group spread is reported, not judged.' },
   relationship: { placement: 'guided', routing: 'not-applicable', check: 'supported' },
-  power: { placement: 'unsupported', routing: 'unsupported', check: 'supported', reason: 'The routed board is checked for track width and ground connectivity.' },
+  power: { placement: 'unsupported', routing: 'guided', check: 'supported', reason: 'Reviewed track widths guide Freerouting and widening, then are measured on the saved board.' },
   interface: { placement: 'unsupported', routing: 'unsupported', check: 'supported', reason: 'The routed board is checked for path length, matching and approved track geometry.' },
   access: { placement: 'guided', routing: 'not-applicable', check: 'supported' },
   isolation: { placement: 'unsupported', routing: 'unsupported', check: 'supported', reason: 'Copper separation is measured on the routed board with saved fills.' },
@@ -229,6 +229,10 @@ export function compileIntent(board: Board, circuit: Circuit, intent: Intent, { 
       const active = compile(claim, priority);
       if (rejected) return;
       const coverage: Coverage = { claim: claim.id, kind: claim.kind, priority, ...capabilities[claim.kind], ...(active ? {} : { placement: 'unsupported', reason: 'Overridden by the constraints file.' }) };
+      if (claim.kind === 'power' && claim.width?.minimumMm === undefined && claim.width?.preferredMm === undefined) {
+        coverage.routing = 'unsupported';
+        coverage.reason = 'The routed board is checked for track width and ground connectivity.';
+      }
       if (claim.kind === 'access') {
         const access = result.access!.at(-1)!;
         if (access.unresolved) coverage.placement = 'unsupported';

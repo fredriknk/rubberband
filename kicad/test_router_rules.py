@@ -5,12 +5,14 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import pcbnew
 
 import route
-from router_rules import edit_design
+from router_rules import edit_design, power_widths
 
 
 def bridge_board():
@@ -48,6 +50,58 @@ def bridge_board():
 
 
 class RouterRulesTests(unittest.TestCase):
+    def test_reviewed_width_uses_preference_when_pads_fit_and_preserves_clearance(self):
+        fixture = Path(__file__).parent / "fixtures" / "two-chips" / "two-chips.kicad_pcb"
+        board = route.load(fixture)
+        args = SimpleNamespace(board=fixture, reference=fixture, rules=fixture.with_suffix(".kicad_pro"),
+                               router="freerouting", width_mode=None, compiled_intent={"checks": [
+                                   {"id": "rail", "kind": "power", "net": "+3V3",
+                                    "width": {"minimumMm": 0.55, "preferredMm": 0.6}}]})
+        with TemporaryDirectory() as directory:
+            dsn = Path(directory) / "board.dsn"
+            self.assertTrue(pcbnew.ExportSpecctraDSN(board, str(dsn)))
+            original = dsn.read_bytes()
+            plan = route.reviewed_widths(args, board)
+            self.assertEqual(plan["+3V3"], (400_000, 400_000, 600_000, 600_000))
+            overridden = power_widths(board, route.net_pads(board), args.compiled_intent["checks"], args.rules, {"+3V3": 800_000})
+            self.assertEqual(overridden["+3V3"], (800_000, 800_000, 600_000, 600_000))
+            edit_design(dsn, [], {}, reviewed={"+3V3": plan["+3V3"][2]})
+            changed = dsn.read_text(encoding="utf-8")
+            self.assertRegex(changed, r'\(class Supply,Default \+3V3[\s\S]*?\(width 600\)\s*\(clearance 230\)')
+            self.assertEqual(changed.count("(width 250)"), original.count(b"(width 250)"))
+            claim, = args.compiled_intent["checks"]
+            claim["width"]["preferredMm"] = 0.8
+            self.assertEqual(route.reviewed_widths(args, board)["+3V3"], (400_000, 400_000, 550_000, 800_000))
+            claim["decision"] = "proposed"
+            dsn.write_bytes(original)
+            edit_design(dsn, [], {}, reviewed=route.reviewed_widths(args, board))
+            self.assertEqual(dsn.read_bytes(), original)
+
+    def test_reviewed_width_reports_project_and_custom_rule_conflicts(self):
+        board = bridge_board()
+        board.GetDesignSettings().m_TrackMinWidth = 300_000
+        pads = route.net_pads(board)
+        claim = {"id": "reviewed-rail", "kind": "power", "net": "HV", "width": {"minimumMm": 0.25}}
+        with TemporaryDirectory() as directory:
+            project = Path(directory) / "project.kicad_pro"
+            with self.assertRaisesRegex(ValueError, r'reviewed-rail.*HV.*0.25 mm.*0.3 mm.*project.kicad_pro'):
+                power_widths(board, pads, [claim], project, {})
+            claim["width"] = {"minimumMm": 0.6, "exceptions": [
+                {"partId": "J1", "radiusMm": 1.5, "minimumMm": 0.25}]}
+            with self.assertRaisesRegex(ValueError, r'reviewed-rail.*HV.*exception at J1.*0.3 mm'):
+                power_widths(board, pads, [claim], project, {})
+            project.with_suffix(".kicad_dru").write_text("""
+(version 1)
+(rule "HV width"
+  (condition "A.NetName == 'HV'")
+  (constraint track_width (min 0.35mm) (max 20mil)))
+""", encoding="utf-8")
+            claim["width"] = {"minimumMm": 0.6}
+            with self.assertRaisesRegex(ValueError, r'reviewed-rail.*HV.*0.508 mm maximum.*HV width.*0.6 mm minimum'):
+                power_widths(board, pads, [claim], project, {})
+            claim["width"] = {"preferredMm": 0.6}
+            self.assertEqual(power_widths(board, pads, [claim], project, {})["HV"][2:], (508_000, 508_000))
+
     def test_split_classes_keep_widths_and_emit_the_greatest_pair_clearance(self):
         dsn = """(pcb test
   (network

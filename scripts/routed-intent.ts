@@ -4,11 +4,23 @@ import type { CompiledIntent } from '../src/engine/intent.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 
 export type RoutedMeasure = IntentMeasure & { basis: 'routed'; details?: unknown[] };
+export interface WidthRouting {
+  nets: Record<string, { routerMm: number; ordinaryMm: number; widenMm: number }>;
+  selected: 'reviewed' | 'ordinary';
+  reason: string;
+  attempts?: Record<string, { unrouted: number; hard: number; violations: number } | null>;
+  widening?: string;
+}
 export interface RouteIntent {
   intent?: RoutedMeasure[];
   intentRequired?: { unverified: number; failed: number };
   intentError?: string;
+  widthRouting?: WidthRouting;
 }
+
+export const reviewedPowerWidths = (intent: CompiledIntent) => intent.checks.flatMap(c =>
+  c.kind === 'power' && (c.width?.minimumMm !== undefined || c.width?.preferredMm !== undefined)
+    ? [{ net: c.net, claim: c.id, minimumMm: c.width.minimumMm, preferredMm: c.width.preferredMm }] : []);
 
 export const requiredChecks = (intent: CompiledIntent) => intent.coverage.filter(c => c.priority === 'required').map(c => c.claim);
 export const passedChecks = (route?: RouteIntent) => (route?.intent ?? [])
@@ -111,15 +123,25 @@ export function routedIntentReport(board: Board, poses: Pose[] | undefined, rout
         c.check === 'unsupported' ? c.reason ?? 'No routed check is available.' : 'Only a placement estimate is available.') };
   });
   const required = rows.filter(r => r.priority === 'required');
-  return { rows, verified: !!route && !route.failed && !route.rejected && required.every(r => r.status === 'passed'),
+  return { rows, ...(route?.widthRouting && { widthRouting: route.widthRouting }),
+    verified: !!route && !route.failed && !route.rejected && required.every(r => r.status === 'passed'),
     required: required.length, passed: required.filter(r => r.status === 'passed').length };
 }
 
 export const verificationLine = (report: ReturnType<typeof routedIntentReport>) =>
   'Intent ' + (report.verified ? 'verified' : 'unverified') + ' (' + report.passed + '/' + report.required + ' required claims passed on the routed board)';
 
+export function widthRoutingLine(width: WidthRouting) {
+  const nets = Object.entries(width.nets).map(([net, w]) => {
+    const chosen = width.selected === 'ordinary' ? w.ordinaryMm : w.routerMm;
+    return `${net} requested ${w.routerMm} mm, selected router rule ${chosen} mm, widening target ${w.widenMm} mm`;
+  });
+  return [...nets, width.reason, width.widening].filter(Boolean).join(' · ');
+}
+
 export function printRoutedIntent(report: ReturnType<typeof routedIntentReport>) {
   console.log(verificationLine(report));
+  if (report.widthRouting) console.log(widthRoutingLine(report.widthRouting));
   for (const row of report.rows) console.log([row.claim, row.what, row.objects.join(', '),
     'placement ' + (row.placement ? formatMeasure(row.placement) : 'unavailable'),
     'routed ' + (row.routed ? formatMeasure(row.routed) : row.status + '  ' + row.reason)].filter(Boolean).join('  |  '));
