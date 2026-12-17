@@ -1,6 +1,6 @@
 import type { Circuit, CircuitPad, CircuitPart } from './circuit.ts';
 import { INTENT_FORMAT, INTENT_VERSION } from './intent.ts';
-import type { Claim, Evidence, GroupClaim, Intent, InterfaceClaim, Question, Terminal } from './intent.ts';
+import type { Claim, DecouplingClaim, Evidence, GroupClaim, Intent, InterfaceClaim, Question, Terminal } from './intent.ts';
 import { isGround, isSupply } from './nets.ts';
 
 export const byId = <T extends { id: string }>(a: T, b: T) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
@@ -8,6 +8,7 @@ const key = (...fields: unknown[]) => JSON.stringify(fields);
 const terminalKey = (t: Terminal) => key(t.partId, t.pad, t.padId ?? null, !!t.equivalent);
 const ends = (a: string, b: string) => [a, b].sort();
 const endpoint = (t: { partId: string; pad?: string; padId?: string }) => key(t.partId, t.pad ?? null, t.padId ?? null);
+const ownership = (cap: Terminal, target: Terminal, net: string) => key('decoupling', terminalKey(cap), terminalKey(target), net);
 
 export function subject(c: Claim): string {
   switch (c.kind) {
@@ -27,7 +28,7 @@ export function subject(c: Claim): string {
 export function relationship(c: Claim): string {
   const s = subject(c);
   switch (c.kind) {
-    case 'decoupling': return key(s, terminalKey(c.capacitor), terminalKey(c.target), c.net);
+    case 'decoupling': return ownership(c.capacitor, c.target, c.net);
     case 'group': return key(c.kind, [...c.members].sort());
     case 'relationship': return key(s, c.relation, ends(endpoint(c.a), endpoint(c.b)));
     case 'power': return key(s, c.purpose);
@@ -113,7 +114,7 @@ export function refreshLabel(c: Claim, parts: ReadonlyMap<string, CircuitPart>):
 function pinEvidence({ part, pad }: Pin): Evidence {
   const instance = symbolFor(part, pad)?.sheet ?? part.sheet;
   return { source: pad.wire || instance ? 'schematic' : 'board', partId: part.id, net: pad.net,
-    ...(instance ? { instance } : {}), ...(pad.wire ? { wire: pad.wire } : {}), ...(pad.type ? { reason: 'Pin type: ' + pad.type } : {}) };
+    ...(instance ? { instance } : {}), ...(pad.wire ? { wire: pad.wire } : {}), ...(pad.type ? { reason: 'Pin type ' + pad.type } : {}) };
 }
 
 function symbolFor(p: CircuitPart, pad: CircuitPad) {
@@ -137,7 +138,7 @@ const sameSheet = (a: Pin, b: Pin) => {
 type Add = <T extends Claim>(claim: Omit<T, 'id' | 'decision'>) => T;
 type Ask = (id: string, q: Omit<Question, 'id' | 'decision'>) => void;
 
-function owners(g: Graph, add: Add, ask: Ask, byPart: ReadonlyMap<string, CircuitPart>) {
+function owners(g: Graph, add: Add, ask: Ask, byPart: ReadonlyMap<string, CircuitPart>, rejected: ReadonlySet<string>) {
   for (const part of g.parts.filter(capacitor)) {
     const pad = part.pads.find(p => g.rail.get(p.net) === 'supply');
     if (!pad || !part.pads.some(p => ground(g, p))) continue;
@@ -146,22 +147,25 @@ function owners(g: Graph, add: Add, ask: Ask, byPart: ReadonlyMap<string, Circui
       ...t, target: padTerminal(t.part, t.pad),
       rank: t.pad.type === 'power_in' && sharedWire(g, pad, t.pad) ? 2 : sameSheet(cap, t) ? 1 : 0,
       distance: schematicDistance(cap, t),
-    })).sort((a, b) => b.rank - a.rank || a.distance - b.distance);
+    })).filter(t => !terminal || !t.target || !rejected.has(ownership(terminal, t.target, pad.net)))
+      .sort((a, b) => b.rank - a.rank || a.distance - b.distance);
     const best = ranked.find(t => t.target);
     const equal = best ? ranked.filter(t => t.rank > best.rank ||
       t.rank === best.rank && (t.distance === best.distance || Math.abs(t.distance - best.distance) < 0.01)) : ranked;
     const reason = best?.rank === 2 ? 'Shared schematic wire with a power input' : best?.rank === 1
       ? Number.isFinite(best.distance) ? 'Same sheet and schematic symbol distance' : 'Same schematic sheet' : 'Same supply net';
-    const claim = terminal && best?.target ? add<Extract<Claim, { kind: 'decoupling' }>>({
-      kind: 'decoupling', capacitor: terminal, target: best.target, net: pad.net,
-      confidence: equal.length > 1 ? 0.35 : best.rank === 2 ? ranked.filter(t => t.rank === 2).length === 1 ? 0.96 : 0.82
-        : best.rank === 1 ? Number.isFinite(best.distance) ? 0.75 : 0.63 : 0.55,
+    let confidence = 0.55;
+    if (best?.rank === 1) confidence = Number.isFinite(best.distance) ? 0.75 : 0.63;
+    if (best?.rank === 2) confidence = ranked.filter(t => t.rank === 2).length === 1 ? 0.96 : 0.82;
+    if (equal.length > 1) confidence = 0.35;
+    const claim = terminal && best?.target ? add<DecouplingClaim>({
+      kind: 'decoupling', capacitor: terminal, target: best.target, net: pad.net, confidence,
       evidence: [pinEvidence(cap), pinEvidence(best), { source: 'heuristic', net: pad.net, reason }],
     }) : undefined;
     if (!claim || equal.length > 1) ask(stableId('owner', part.id), {
       text: 'Which supply pin does ' + part.ref + '.' + pad.num + ' serve on ' + pad.net + '?',
       affects: claim ? [claim.id] : [pad.net],
-      suggestion: equal.length ? 'Candidates: ' + equal.map(t => (t.target ? terminalLabel(byPart, t.target) : t.part.ref + '.' + t.pad.num + ' (needs pad UUID)')
+      suggestion: equal.length ? 'Review these candidates. ' + equal.map(t => (t.target ? terminalLabel(byPart, t.target) : t.part.ref + '.' + t.pad.num + ' (needs pad UUID)')
         + (g.parts.some(p => p !== t.part && p.ref === t.part.ref) ? ' [' + t.part.id + ']' : '')).join(', ') : 'Check the schematic and the chip supply pins.',
       consequence: 'The capacitor has no confirmed placement target until a supply pin is reviewed.',
     });
@@ -287,7 +291,7 @@ function interfaces(g: Graph, add: Add) {
   }
 }
 
-export function proposeIntent(circuit: Circuit): Intent {
+export function proposeIntent(circuit: Circuit, decisions: readonly Claim[] = []): Intent {
   const proposal = emptyIntent(circuit), questions: Question[] = [];
   const g = indexCircuit(circuit), byPart = new Map(g.parts.map(p => [p.id, p]));
   const generated = new Map<string, Claim>();
@@ -302,7 +306,8 @@ export function proposeIntent(circuit: Circuit): Intent {
     return claim;
   };
   const ask: Ask = (id, q) => { questions.push({ ...q, id, decision: 'open' }); };
-  owners(g, add, ask, byPart);
+  const rejectedOwners = new Set(decisions.filter(c => c.kind === 'decoupling' && c.decision === 'rejected').map(relationship));
+  owners(g, add, ask, byPart, rejectedOwners);
   stages(g, add, ask);
   interfaces(g, add);
   for (const sheet of [...new Set(circuit.repeats.flat())].sort()) {
