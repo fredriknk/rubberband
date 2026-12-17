@@ -147,7 +147,7 @@ test('incremental group costs and rollback agree with rebuilding every net, shee
   b.parts[4].pads[0].net = 'VCC';
   b.parts[3].pads[0].net = 'B';
   const sim = new Sim(b, b.starts.human);
-  Object.assign(sim.params, { groupMoves: 1, grouping: 0.6, congestion: 2, priority: 0.5, layers: 1 });
+  Object.assign(sim.params, { groupMoves: 0.7, grouping: 0.6, congestion: 2, priority: 0.5, layers: 1 });
   const hot = [{ x: 4, y: 5 }];
   sim.refine(b.starts.human, { seed: 42, ticks: 3, heat: 0.5, stay: 0.1, hot, hotRadius: 3 });
   const parts = b.parts.map((_, i) => i), nets = sim['nets'].map((_, i) => i);
@@ -168,7 +168,9 @@ test('incremental group costs and rollback agree with rebuilding every net, shee
   const propose = sim['proposeGroup'].bind(sim), attempt = sim['tryMove'].bind(sim);
   let delta = 0, accepted = 0, rejected = 0;
   sim['tryMove'] = (...args) => {
-    const kind = args[5]!, count = sim.groupMoves[kind].accepted;
+    const kind = args[5];
+    if (!kind) return attempt(...args);
+    const count = sim.groupMoves[kind].accepted;
     delta = attempt(...args);
     if (sim.groupMoves[kind].accepted === count) rejected++;
     else accepted++;
@@ -176,12 +178,14 @@ test('incremental group costs and rollback agree with rebuilding every net, shee
   };
   sim['proposeGroup'] = (...args) => {
     const before = rebuild(), positions = sim['bodyPositions'](), oldHot = args[4].slice(), count = accepted;
+    const sweep = sim['schematicGrouping']!.local(parts);
     delta = 0;
     propose(...args);
     assert.ok(Math.abs(rebuild() - before - delta) < 1e-8);
     if (count === accepted) {
       assert.deepEqual(sim['bodyPositions'](), positions);
       assert.deepEqual(args[4], oldHot);
+      assert.equal(sim['schematicGrouping']!.local(parts), sweep);
     }
     assert.deepEqual([...args[4]].sort(), parts.filter(i => sim['nearHotSpot'](i, sim['refineRun']!)));
   };
