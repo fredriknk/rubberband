@@ -10,6 +10,7 @@ import type { CompiledConstraints } from '../src/engine/constraints.ts';
 
 export interface PlaceJob { board: Board; start: Pose[]; seed: number; settings: Partial<SimParams>; pinned: boolean[]; compiled?: CompiledConstraints; refine?: Omit<RefineOptions, 'seed' | 'routingMargins'> }
 export interface Placement {
+  groupMoves?: Sim['groupMoves'];
   /** What the grouping strength acted on, and every attempt in order. The last one counts; strength 0 after a higher one is a fallback. */
   grouping?: { forces: Sim['groupingForces']; attempts: { strength: number; antennaMargins: boolean; legal: boolean }[] };
   diagnosis?: Diagnosis; poses: Pose[]; legal: boolean; length: number; crossings: number; cost: number }
@@ -19,7 +20,8 @@ export function simSettings(list: string): Partial<SimParams> {
     const [key, raw, extra] = setting.split('=');
     const value = raw === 'true' ? true : raw === 'false' ? false : Number(raw);
     if (!Object.hasOwn(DEFAULT_PARAMS, key) || !raw?.trim() || extra !== undefined ||
-        typeof value !== typeof DEFAULT_PARAMS[key as keyof SimParams] || (typeof value === 'number' && !Number.isFinite(value))) {
+        typeof value !== typeof DEFAULT_PARAMS[key as keyof SimParams] ||
+        typeof value === 'number' && (!Number.isFinite(value) || key === 'groupMoves' && (value < 0 || value > 1))) {
       throw new Error(`invalid simulation setting "${setting}"`);
     }
     return [key, value];
