@@ -8,6 +8,8 @@ import shutil
 from tempfile import TemporaryDirectory
 import unittest
 
+import pcbnew
+
 from export import main
 from schematic import Pin, Symbol, load, match_instances, parse, wire_groups
 
@@ -49,7 +51,7 @@ class CircuitTests(unittest.TestCase):
         first = self.export(base)
         self.assertEqual(first, self.export(base))
         c = json.loads(first[1])
-        self.assertEqual(set(c), set("format version name sources digest parts nets wires sheets repeats board unknown diagnostics".split()))
+        self.assertEqual(set(c), set("format version name sources digest facts parts nets wires sheets repeats board unknown diagnostics".split()))
         self.assertEqual((c["format"], c["version"]), ("rubberband-circuit", 1))
         self.assertEqual(set(c["board"]), set("outline holes edgeClearance copperLayers stackup rules keepouts".split()))
         self.assertEqual(c["board"]["copperLayers"], ["F.Cu", "B.Cu"])
@@ -69,6 +71,21 @@ class CircuitTests(unittest.TestCase):
         self.assertEqual(set(connector), set("id ref value footprint side locked pose body path match symbols sheet connector pads".split()))
         self.assertEqual(set(connector["pads"][0]), set("id num net x y w h name type unit wire".split()))
         self.assertEqual([(p["name"], p["type"]) for p in connector["pads"]], [("VIN", "power_out"), ("GND", "power_out")])
+
+    def test_facts_ignore_moved_parts_but_not_changed_nets(self):
+        base = self.fixture("two-chips")
+        board = base.with_suffix(".kicad_pcb")
+        first = json.loads(self.export(base)[1])
+        b = pcbnew.LoadBoard(str(board))
+        f = next(f for f in b.GetFootprints() if f.GetReference() == "C1")
+        f.SetPosition(f.GetPosition() + pcbnew.VECTOR2I(1000000, 0))
+        b.Save(str(board))
+        moved = json.loads(self.export(base)[1])
+        self.assertNotEqual(first["digest"], moved["digest"])
+        self.assertEqual(first["facts"], moved["facts"])
+        next(p for p in f.Pads() if p.GetNetname() == "+3V3").SetNet(b.FindNet("GND"))
+        b.Save(str(board))
+        self.assertNotEqual(first["facts"], json.loads(self.export(base)[1])["facts"])
 
     def test_legacy_export_bytes(self):
         base = self.fixture("two-chips")

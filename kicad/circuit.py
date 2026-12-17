@@ -83,6 +83,17 @@ def rule_keepouts(board):
                            x0=min(xs), y0=min(ys), x1=max(xs), y1=max(ys))
 
 
+def facts(parts, nets, repeats, outline):
+    """Hash what a review depends on. Positions, wires and file formatting are left out on purpose."""
+    return sha256(canonical(dict(
+        parts=[dict({k: p.get(k) for k in ("id", "ref", "value", "footprint", "match", "fields")},
+                    symbols=[dict(path=s["path"], unit=s["unit"], library=s["library"]) for s in p["symbols"]],
+                    pads=sorted(({k: pad.get(k) for k in ("num", "net", "name", "type")} for pad in p["pads"]), key=canonical))
+               for p in parts],
+        nets=nets, repeats=repeats, **{k: outline.get(k) for k in ("rules", "copperLayers", "stackup", "edgeClearance")},
+    )).encode("utf-8")).hexdigest()
+
+
 def extract(board, data, paths, source, schematic, constraints, pcb, keepouts, graphics):
     board_hash, _, saved_nets, stackup = pcb
     sources = {"board": board_hash}
@@ -194,9 +205,10 @@ def extract(board, data, paths, source, schematic, constraints, pcb, keepouts, g
         unknown.add("stackup")
     for part in parts:
         part["pads"].sort(key=lambda p: (p["num"], p.get("id", ""), canonical(p)))
+    parts.sort(key=lambda p: p["id"])
     return dict(format="rubberband-circuit", version=1, name=data["name"], sources=sources,
-                digest=sha256(canonical(sources).encode("utf-8")).hexdigest(),
-                parts=sorted(parts, key=lambda p: p["id"]), nets=nets, wires=[wires[k] for k in sorted(wires)],
+                digest=sha256(canonical(sources).encode("utf-8")).hexdigest(), facts=facts(parts, nets, repeats, outline),
+                parts=parts, nets=nets, wires=[wires[k] for k in sorted(wires)],
                 sheets=sheet_entries, repeats=repeats, board=outline, unknown=sorted(unknown),
                 diagnostics=sorted(diagnostics, key=canonical))
 
