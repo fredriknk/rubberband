@@ -64,7 +64,7 @@ header { margin-bottom: 10px; flex-wrap: wrap }
 #files { position: relative; z-index: 1 }
 .file-menu { position: absolute; top: calc(100% + 4px); left: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 5px; display: grid; gap: 3px; min-width: 160px }
 .file-menu button { text-align: left }
-#status { margin: 0 0 8px; color: var(--quiet); overflow-wrap: anywhere }
+#status { margin: 0 0 8px; color: var(--quiet); overflow-wrap: anywhere; white-space: pre-line }
 #workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(272px, 300px); gap: 12px }
 .placement, #comparison, #inspector { min-width: 0; border: 1px solid var(--line); border-radius: 8px }
 .board-bar, .board-footer { justify-content: space-between; padding: 7px 10px }
@@ -87,6 +87,22 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0 }
 #inspector section { padding: 12px }
 #inspector section + section { border-top: 1px solid var(--line) }
 #inspector h2 { margin-bottom: 8px }
+#intent-review { overflow-wrap: anywhere }
+#intent-review :is(h3, h4) { margin: 0; font-size: 13px }
+#intent-items h4 { margin-top: 6px; font-size: 12px; color: var(--quiet) }
+#intent-items > div + div, #intent-detail, #intent-batch { margin-top: 8px }
+#intent-items { max-height: min(26dvh, 220px); overflow: auto; border-block: 1px solid var(--line); padding: 7px 3px }
+#intent-detail { display: grid; gap: 7px }
+#intent-detail form { margin: 0 }
+#intent-review p, #intent-review ul:not(.items) { margin: 0 }
+#intent-review ul:not(.items) { padding-inline-start: 17px }
+#intent-message:not(:empty), #intent-diagnostics:not(:empty) { margin-block: 7px }
+#intent-message { white-space: pre-line }
+#intent-review .intent-error { color: var(--hot) }
+#intent-dirty, .intent-measure { color: var(--quiet) }
+.intent-grouping { display: flex; gap: 6px; align-items: center; margin-top: 8px }
+.intent-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; margin-block: 8px }
+.intent-filters label { display: grid; gap: 3px }
 #selection-summary { color: var(--quiet); overflow-wrap: anywhere }
 #selection-tools .tools { margin: 8px 0 5px }
 #add-rule, #add-keepout { margin-top: 8px }
@@ -116,6 +132,11 @@ fieldset label { display: flex; align-items: center; gap: 5px; min-height: 32px 
   #workspace { grid-template-columns: minmax(0, 1fr) }
   #inspector { max-height: none; overflow: visible }
   .actions { margin-left: 0 }
+  #workspace:has(#intent-review:not([hidden])) .placement {
+    position: sticky; top: 0; z-index: 1; align-self: start; background: var(--surface);
+  }
+  #workspace:has(#intent-review:not([hidden])) #view { height: clamp(140px, 32dvh, 280px) }
+  #intent-review :is(button, select, input) { scroll-margin-top: min(50dvh, 360px) }
 }
 @media (max-width: 500px) {
   main { padding: 8px }
