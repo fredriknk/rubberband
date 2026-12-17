@@ -70,7 +70,8 @@
         <details id="intent-batch">
           <summary>Batch acceptance</summary>
           <form id="intent-bulk">
-            <label>Minimum confidence (%) <input id="intent-confidence" type="number" value="80" min="0" max="100" step="any" required></label>
+            <label>Minimum confidence (%) <input id="intent-confidence" type="number" min="0" max="100" step="any" aria-describedby="intent-confidence-default"></label>
+            <small id="intent-confidence-default">Defaults to 50% for decoupling and 0% for other claims.</small>
             <button type="submit">Accept eligible proposals</button>
           </form>
         </details>

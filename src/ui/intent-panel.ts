@@ -306,7 +306,7 @@ export function intentPanel(actions: { apply(review: IntentReview): void; draw()
     const warnings: string[] = [];
     try {
       const next = changeReview(review!, (_, intent) => applyReview(intent, review!.circuit, {
-        changes: [], acceptAll: true, minConfidence: threshold.valueAsNumber / 100,
+        changes: [], acceptAll: true, minConfidence: threshold.value ? threshold.valueAsNumber / 100 : undefined,
       }, warning => warnings.push(warning)));
       const count = next.intent.claims.filter(c => c.decision === 'accepted').length -
         review!.intent.claims.filter(c => c.decision === 'accepted').length;
