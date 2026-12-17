@@ -1,30 +1,16 @@
 import type { Circuit, CircuitPart } from '../src/engine/circuit.ts';
-import { compileIntent } from '../src/engine/compile-intent.ts';
-import type { Claim, Evidence, Intent, IntentDiagnostic } from '../src/engine/intent.ts';
-import { checkSchema, claimSchemas, validateIntent } from '../src/engine/intent-schema.ts';
-import { byId, emptyIntent, indexCircuit, isChip, padTerminal, proposalId, proposeIntent, refreshLabel, relationship, stableId, subject } from '../src/engine/propose-intent.ts';
+import type { Claim, Evidence, Intent } from '../src/engine/intent.ts';
+import { checkSchema, claimSchemas } from '../src/engine/intent-schema.ts';
+import { byId, indexCircuit, isChip, padTerminal, proposalId, proposeIntent, refreshLabel, relationship, stableId, subject } from '../src/engine/propose-intent.ts';
+import { checkClaims, circuitBoard } from '../src/engine/review-intent.ts';
 import type { Board } from '../src/engine/types.ts';
 import type { IntentRequest, Provider, Replay } from './intent-providers.ts';
 import { promptVersion, requestClaims } from './intent-providers.ts';
 import { canonicalDigest } from './routing.ts';
 
+export { checkedIntent, circuitBoard } from '../src/engine/review-intent.ts';
+
 export const printable = (s: string) => s.replace(/[\p{Cc}\p{Cf}]/gu, ' ');
-
-export function checkedIntent(raw: unknown): Intent {
-  const diagnostics: IntentDiagnostic[] = [];
-  if (!validateIntent(raw, diagnostics)) throw new Error(diagnostics.map(d => printable(d.path + ' ' + d.message)).join('\n'));
-  return raw;
-}
-
-export function circuitBoard(circuit: Circuit): Board {
-  const { name, parts, board } = circuit;
-  return { name, parts, outline: board.outline, holes: board.holes, rules: board.rules,
-    layers: board.copperLayers.length, starts: { human: parts.map(p => p.pose) } };
-}
-
-export function checkClaims(circuit: Circuit, claims: Claim[], board = circuitBoard(circuit)) {
-  return compileIntent(board, circuit, { ...emptyIntent(circuit), claims }).diagnostics;
-}
 
 type Aliases = Record<'part' | 'net' | 'pad' | 'sheet' | 'wire', Map<string, string>>;
 const alias = (kind: keyof Aliases, id: string) => stableId(kind[0], id);
