@@ -1,0 +1,43 @@
+{
+  "decoupling": [
+    {
+      "ref": "C1",
+      "capacitor": { "part": "a9a73237-1034-45a4-a13b-5aa025079fb5", "pad": "1", "net": "VBUS" },
+      "owner": { "part": "111d90c0-9cb1-4fd6-a32b-0f642407d10e", "pad": "3", "net": "VBUS" }
+    },
+    {
+      "ref": "C2",
+      "capacitor": { "part": "b0a09e3f-0324-43a7-bdb1-e6e024564eb4", "pad": "1", "net": "+3.3V" },
+      "owner": { "part": "111d90c0-9cb1-4fd6-a32b-0f642407d10e", "pad": "2", "net": "+3.3V" }
+    },
+    {
+      "ref": "C8",
+      "capacitor": { "part": "50bc580f-bc25-4fd4-b212-f061807be35e", "pad": "1", "net": "+3.3VA" },
+      "owner": { "part": "96f8d343-329f-43af-bb85-02b1497d4708", "pad": "9", "net": "+3.3VA" }
+    },
+    {
+      "ref": "C9",
+      "capacitor": { "part": "b5c25fb3-f03c-4c6a-ad9a-32bb8e4629a8", "pad": "1", "net": "+3.3VA" },
+      "owner": { "part": "96f8d343-329f-43af-bb85-02b1497d4708", "pad": "9", "net": "+3.3VA" }
+    },
+    {
+      "ref": "C10",
+      "capacitor": { "part": "000989ed-ed84-47b2-849f-4e8dfafceaa7", "pad": "1", "net": "+3.3V" },
+      "owner": { "part": "546d4d3c-c437-477c-8fc0-9009cb6e091a", "pad": "1", "net": "+3.3V" }
+    }
+  ],
+  "groups": [
+    { "name": "U1 3.3 V regulator", "parts": ["111d90c0-9cb1-4fd6-a32b-0f642407d10e", "a9a73237-1034-45a4-a13b-5aa025079fb5", "b0a09e3f-0324-43a7-bdb1-e6e024564eb4"] },
+    { "name": "U2 digital supply bypass", "parts": ["96f8d343-329f-43af-bb85-02b1497d4708", "7eca4a1b-89fb-4839-869e-8cc9e5ba2d13", "f88e063d-a0c1-4bfd-aa47-7dd3f2a0c9ce", "96f24693-6eec-4001-9046-c80b13b82b23", "9228df99-b992-4eaa-8fa5-16702b625816", "668a4a03-88dd-4a53-97b6-895996856814"] },
+    { "name": "U2 filtered analog supply", "parts": ["96f8d343-329f-43af-bb85-02b1497d4708", "546d4d3c-c437-477c-8fc0-9009cb6e091a", "50bc580f-bc25-4fd4-b212-f061807be35e", "b5c25fb3-f03c-4c6a-ad9a-32bb8e4629a8", "000989ed-ed84-47b2-849f-4e8dfafceaa7"] },
+    { "name": "U2 16 MHz oscillator", "parts": ["96f8d343-329f-43af-bb85-02b1497d4708", "9406cada-4cf6-433b-8191-f9b050da5cc8", "c8410033-3647-4674-a10d-cccd454c982c", "b9eb018c-0b6f-4575-85fa-18e47f91c811"] },
+    { "name": "USB data and D+ pull-up", "parts": ["f9255cdb-f1ca-40c9-851a-5d899b833eff", "96f8d343-329f-43af-bb85-02b1497d4708", "6a7f2d55-4c40-4af4-89fd-43de33200286"] }
+  ],
+  "unclear": [
+    { "ref": "C3", "capacitor": { "part": "7eca4a1b-89fb-4839-869e-8cc9e5ba2d13", "pad": "1", "net": "+3.3V" }, "reason": "Bulk capacitance for the U2 digital rail with no dedicated pin." },
+    { "ref": "C4", "capacitor": { "part": "f88e063d-a0c1-4bfd-aa47-7dd3f2a0c9ce", "pad": "1", "net": "+3.3V" }, "reason": "The four 100 nF capacitors share the U2 digital rail. The schematic gives a per-pin rule without assigning particular capacitors to individual pads." },
+    { "ref": "C5", "capacitor": { "part": "96f24693-6eec-4001-9046-c80b13b82b23", "pad": "1", "net": "+3.3V" }, "reason": "The four 100 nF capacitors share the U2 digital rail. The schematic gives a per-pin rule without assigning particular capacitors to individual pads." },
+    { "ref": "C6", "capacitor": { "part": "9228df99-b992-4eaa-8fa5-16702b625816", "pad": "1", "net": "+3.3V" }, "reason": "The four 100 nF capacitors share the U2 digital rail. The schematic gives a per-pin rule without assigning particular capacitors to individual pads." },
+    { "ref": "C7", "capacitor": { "part": "668a4a03-88dd-4a53-97b6-895996856814", "pad": "1", "net": "+3.3V" }, "reason": "The four 100 nF capacitors share the U2 digital rail. The schematic gives a per-pin rule without assigning particular capacitors to individual pads." }
+  ]
+}

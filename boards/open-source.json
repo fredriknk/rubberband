@@ -1,0 +1,143 @@
+[
+  {
+    "name": "stm32",
+    "repo": "devnithw/stm32-devboard",
+    "commit": "9c80b74b151aad1fe5f825a7dd0430029ac644f8",
+    "license": "MIT",
+    "licensePath": "LICENSE",
+    "pcb": "stm32_board.kicad_pcb",
+    "sch": "stm32_board.kicad_sch",
+    "parts": 32,
+    "layers": 2,
+    "coverage": [
+      "16 MHz crystal and load capacitors",
+      "USB Micro-B, direct D+/D- and D+ pull-up",
+      "STM32 digital bypass bank and ferrite-filtered analog supply"
+    ],
+    "split": "development",
+    "files": {
+      "stm32_board.kicad_pcb": "acd06180262d15f629029d1ce6acce4929e85ac0ce306c2146ab7f82c7c085e9",
+      "stm32_board.kicad_pro": "ca3ea6045522791045432a2d19dbe0d3896a592063dbdf815fcf7604efa5a910",
+      "stm32_board.kicad_sch": "b2987d4d87a0ab970461d3a5cb6fd9fe9fc1efea837db1201cad732877c99adc"
+    }
+  },
+  {
+    "name": "qspi-pmod",
+    "repo": "mole99/qspi-pmod",
+    "commit": "250aee2c4e1e92606529e1285b97740970104465",
+    "license": "Apache-2.0",
+    "licensePath": "LICENSE",
+    "pcb": "qspi-pmod.kicad_pcb",
+    "sch": "qspi-pmod.kicad_sch",
+    "parts": 15,
+    "layers": 2,
+    "coverage": [
+      "Flash and two PSRAMs share a 3.3 V rail, with six local bypass capacitors",
+      "Right-angle Pmod header"
+    ],
+    "split": "development",
+    "files": {
+      "qspi-pmod.kicad_pcb": "197f531aa95de48b1f972315059ca5ca502cc4c74e9ac0e35bd7871fb37b4de0",
+      "qspi-pmod.kicad_pro": "9d8759f733454218f0e7fc1d05bed7b403b9843c76f8c52ea0b7c2952971c704",
+      "qspi-pmod.kicad_sch": "efbaa8538c59e981cbbe0eea7048550fe867ad25bdd2382293851e14f21d306c"
+    }
+  },
+  {
+    "name": "lidar",
+    "repo": "RemiFM/USB-LiDAR-VL53L9",
+    "commit": "ba859fc2532783c2bff23a17267c933cf14fe245",
+    "license": "MIT",
+    "licensePath": "LICENSE",
+    "pcb": "pcb/USB-LiDAR-VL53L9.kicad_pcb",
+    "sch": "pcb/USB-LiDAR-VL53L9.kicad_sch",
+    "parts": 72,
+    "layers": 6,
+    "coverage": [
+      "3.3 V buck and three LDOs",
+      "USB-C D+/D- through flow-through ESD",
+      "16 MHz crystal and load capacitors",
+      "Time-of-flight LiDAR and six-axis IMU",
+      "Shared supply bypass on hierarchical sheets"
+    ],
+    "split": "development",
+    "files": {
+      "pcb/IMU.kicad_sch": "68123bde8a84e029e582501273f3793576f57e42b80d42761a6c96278dfafd8a",
+      "pcb/MCU.kicad_sch": "28085bf2f8f520b12d94d65f905149c7d39a63c747c0634144ae5b5c02115b8a",
+      "pcb/USB-LiDAR-VL53L9.kicad_pcb": "3854ddaafbef8475afb9c3ee49d0beeeea9eef1f7301a01eea5ebf4d62b89d24",
+      "pcb/USB-LiDAR-VL53L9.kicad_pro": "3bdc6384f3ff8dc1ec295517d784b913379a378476eef10e493d3c9093188295",
+      "pcb/USB-LiDAR-VL53L9.kicad_sch": "77e0106f414e1f407d87c1bb2790c4ef44accc3cfed1df8154909673a9a93d19",
+      "pcb/lidar.kicad_sch": "ff36948e24acc54ed15af701d1179181bb39652a0de9f14dd637487621dabe51",
+      "pcb/power.kicad_sch": "4ac115317fb3016198b36ec72b077ef6ba21c8d7a3d6eddc77f57f2c7e9aa757"
+    }
+  },
+  {
+    "name": "open-lcc",
+    "repo": "variegated-coffee/open-lcc-board",
+    "commit": "dc47c11ebf2815d58ac2e4f2d886cb49d84bbee9",
+    "license": "CERN-OHL-P-2.0",
+    "licensePath": "LICENSE.txt",
+    "pcb": "smart-lcc.kicad_pcb",
+    "sch": "smart-lcc.kicad_sch",
+    "parts": 117,
+    "layers": 4,
+    "coverage": [
+      "Side-entry microSD socket",
+      "Switching buck module",
+      "Two USB data pairs with series resistors",
+      "RP2040 crystal",
+      "Shared 3.3 V rail for two MCUs and flash"
+    ],
+    "split": "holdout",
+    "files": {
+      "smart-lcc.kicad_dru": "2a34d7fb4cdc40f32a6c0cab1968dca52546abea0418e85b32a9e0ef51baa325",
+      "smart-lcc.kicad_pcb": "860b8462f05e8b1e5ba8615bf0f72208cc6e35581cae9226659a56b6a3d5e99b",
+      "smart-lcc.kicad_pro": "78b639520666d39cc9e8e5fa56c9868339dfe5a8e22c1832540bcedc31fc97df",
+      "smart-lcc.kicad_sch": "fdfff5abaf3070f1d059b51e3ba332160150752a3cc17d5ec61b7f85d2f4a1d9"
+    }
+  },
+  {
+    "name": "marble-pico",
+    "repo": "GroundStudio/GroundStudio_Marble_Pico",
+    "commit": "f608e6059fd0d76851f24e7e5a7a229befb2b7c3",
+    "license": "CC-BY-SA-4.0",
+    "licensePath": "README.md",
+    "pcb": "Hardware/REV0.0.3 - Kicad6/REV0.0.3 RLJDMV_GS Marble Pico.kicad_pcb",
+    "sch": "Hardware/REV0.0.3 - Kicad6/REV0.0.3 RLJDMV_GS Marble Pico.kicad_sch",
+    "parts": 88,
+    "layers": 2,
+    "coverage": [
+      "Side-entry microSD socket",
+      "USB-C data pair and series resistors",
+      "RP2040 ceramic resonator and bypass bank",
+      "3.3 V regulation and battery charging"
+    ],
+    "split": "holdout",
+    "files": {
+      "Hardware/REV0.0.3 - Kicad6/REV0.0.3 RLJDMV_GS Marble Pico.kicad_pcb": "b725cfc949219666a65b158b81c2eda9e2b4f28199729aa94952b9c893f01142",
+      "Hardware/REV0.0.3 - Kicad6/REV0.0.3 RLJDMV_GS Marble Pico.kicad_sch": "3b0d695898426543ac47de28c5d565e869f8aa25496b805693edda3b88c4606c",
+      "Hardware/REV0.0.3 - Kicad6/Revision history.kicad_sch": "85b69ce4b0e345540324ee3fdc6c28cf620d1ebe930a824378f53063fe409360"
+    }
+  },
+  {
+    "name": "multichannel-mixer",
+    "repo": "KiCad/kicad-source-mirror",
+    "commit": "920f5f72e656fd99b261e68480d79827396de0e4",
+    "license": "CC-BY-SA-4.0",
+    "licensePath": "LICENSE.README",
+    "pcb": "demos/multichannel/multichannel_mixer.kicad_pcb",
+    "sch": "demos/multichannel/multichannel_mixer.kicad_sch",
+    "parts": 114,
+    "layers": 2,
+    "coverage": [
+      "Four repeated channel-strip sheet instances",
+      "Routed KiCad multichannel layout demonstration"
+    ],
+    "split": "holdout",
+    "files": {
+      "demos/multichannel/channel_strip.kicad_sch": "2c98b5d37f5b60c9187474017d7b754e8b4a1d45f4115dcbecf1a745ab175e0e",
+      "demos/multichannel/multichannel_mixer.kicad_pcb": "44b7c119a0d05c98e9f294659879184038a5f6c30073c04d9536990429ca413e",
+      "demos/multichannel/multichannel_mixer.kicad_pro": "842bf287e8ad7fd96fbe46dc7e9f59fdf3a3e60d35a51141b019f3167ae0b426",
+      "demos/multichannel/multichannel_mixer.kicad_sch": "e47aecee9416d51fb5aed36d008a0442d3d6d68abfc5224bcdb5c5bb4a690fcf"
+    }
+  }
+]

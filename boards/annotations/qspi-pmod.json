@@ -1,0 +1,40 @@
+{
+  "decoupling": [
+    {
+      "ref": "C1",
+      "capacitor": { "part": "23ba2c90-61fb-4e54-95b3-18a40f5ce016", "pad": "1", "net": "+3.3V" },
+      "owner": { "part": "07e44410-794a-4ed8-bf1c-9e20b2cdaf1c", "pad": "8", "net": "+3.3V" }
+    },
+    {
+      "ref": "C2",
+      "capacitor": { "part": "68b49318-ed21-4f7c-a256-912bc744f0bf", "pad": "1", "net": "+3.3V" },
+      "owner": { "part": "07e44410-794a-4ed8-bf1c-9e20b2cdaf1c", "pad": "8", "net": "+3.3V" }
+    },
+    {
+      "ref": "C3",
+      "capacitor": { "part": "96bde622-7ebb-4044-a55e-9e0b0f3e0323", "pad": "1", "net": "+3.3V" },
+      "owner": { "part": "a18db183-30f7-4298-9c46-3231f64420d7", "pad": "8", "net": "+3.3V" }
+    },
+    {
+      "ref": "C4",
+      "capacitor": { "part": "36d1ea76-65b1-4cf7-9a73-31e53c800955", "pad": "1", "net": "+3.3V" },
+      "owner": { "part": "a18db183-30f7-4298-9c46-3231f64420d7", "pad": "8", "net": "+3.3V" }
+    },
+    {
+      "ref": "C5",
+      "capacitor": { "part": "387c5321-c14a-4dc3-9844-bfc83b3b24d6", "pad": "1", "net": "+3.3V" },
+      "owner": { "part": "0901c8a0-bb1d-445a-86aa-59085764611a", "pad": "8", "net": "+3.3V" }
+    },
+    {
+      "ref": "C6",
+      "capacitor": { "part": "e3e06b56-1563-4f5d-8765-50064a867635", "pad": "1", "net": "+3.3V" },
+      "owner": { "part": "0901c8a0-bb1d-445a-86aa-59085764611a", "pad": "8", "net": "+3.3V" }
+    }
+  ],
+  "groups": [
+    { "name": "Flash supply bypass", "parts": ["07e44410-794a-4ed8-bf1c-9e20b2cdaf1c", "23ba2c90-61fb-4e54-95b3-18a40f5ce016", "68b49318-ed21-4f7c-a256-912bc744f0bf"] },
+    { "name": "PSRAM A supply bypass", "parts": ["0901c8a0-bb1d-445a-86aa-59085764611a", "387c5321-c14a-4dc3-9844-bfc83b3b24d6", "e3e06b56-1563-4f5d-8765-50064a867635"] },
+    { "name": "PSRAM B supply bypass", "parts": ["a18db183-30f7-4298-9c46-3231f64420d7", "96bde622-7ebb-4044-a55e-9e0b0f3e0323", "36d1ea76-65b1-4cf7-9a73-31e53c800955"] }
+  ],
+  "unclear": []
+}
