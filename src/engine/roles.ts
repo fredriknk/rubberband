@@ -133,6 +133,7 @@ function detectRoles(board: Board, overrides: Record<number, string>, capacitors
   for (const { claim, part, pad, targets, priority } of board.intent?.owners ?? []) {
     const target = choose(part, pad, targets)!, key = target.part + ':' + target.pad;
     load.set(key, (load.get(key) ?? 0) + 1);
+    capacitors?.push({ part, pad, target });
     roles[part] = { role: 'decoupling', reason: 'reviewed intent', group: roles[part].group, claim,
       pins: [...(roles[part].claim ? roles[part].pins! : []), { pad, target }], strength: { required: 1.8, strong: 1.8, moderate: 1.4, weak: 0.65 }[priority] };
   }

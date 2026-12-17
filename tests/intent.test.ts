@@ -5,7 +5,7 @@ import type { Circuit } from '../src/engine/circuit.ts';
 import { compileIntent, intentErrors } from '../src/engine/compile-intent.ts';
 import { intentSchema, validateIntent } from '../src/engine/intent-schema.ts';
 import type { Claim, DecouplingClaim, Intent, IntentDiagnostic } from '../src/engine/intent.ts';
-import { partRoles } from '../src/engine/roles.ts';
+import { partRoles, resolveCapacitorPins } from '../src/engine/roles.ts';
 import { roleWishes } from '../src/engine/role-wishes.ts';
 import { Sim } from '../src/engine/sim.ts';
 import type { Board, Pad, Part, Pose } from '../src/engine/types.ts';
@@ -43,6 +43,9 @@ test('an accepted owner replaces the nearest chip, survives reordering and dupli
   const before = { ...b, intent: compileIntent(b, circuitOf(b), intent(...claims)) };
   assert.deepEqual(intentErrors(before.intent), []);
   assert.ok(ownerRefs(before).includes('c2 u2.4') && ownerRefs(before).includes('c3 u1.1'));
+  const measured = resolveCapacitorPins(before, b.starts.human).capacitors.find(c => c.part === 3)!;
+  assert.deepEqual(measured.target, { part: 1, pad: 3 });
+  assert.equal(measured.distance, Math.hypot(30 + 1.5 - 8, 8 - 15));
   const order = [4, 1, 5, 0, 3, 2];
   const moved = { ...b, parts: order.map(i => ({ ...b.parts[i], pads: [...b.parts[i].pads].reverse() })), starts: { human: order.map(i => b.starts.human[i]) } };
   const after = { ...moved, intent: compileIntent(moved, circuitOf(b), intent(...claims)) };
