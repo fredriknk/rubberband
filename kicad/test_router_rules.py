@@ -58,13 +58,15 @@ class RouterRulesTests(unittest.TestCase):
 (rule "outer" (constraint track_width (min 5mil)) (condition "A.Type == 'track'"))
 (rule "inner" (constraint track_width (min 3.5mil)) (condition "A.Type == 'track'"))
 (rule "spacing" (constraint clearance (min 0.2mm)) (condition "A.Type == 'track' && B.Type == A.Type"))
+(rule "one layer" (layer F.Cu) (constraint track_width (min 2mm)))
+(rule "outer layers" (layer outer) (constraint via_diameter (min 0.25mm)))
 (rule "one net" (constraint clearance (min 2mm)) (condition "A.NetName == 'HV'"))
 (rule "warning only" (severity ignore) (constraint hole_to_hole (min 3mm)))
 #(rule "old" (constraint via_diameter (min 9mm)))
 (rule "drill" (constraint hole_size (min 0.2mm) (max 6mm)))
 (rule "holes" (constraint hole_clearance (min 0.33mm)) (condition "A.isPlated() && B.Type == 'track'"))
 """, encoding="utf-8")
-            self.assertEqual(custom_floors(project), {"track_width": 127000, "clearance": 200000,
+            self.assertEqual(custom_floors(project), {"track_width": 127000, "clearance": 200000, "via_diameter": 250000,
                                                       "hole_size": 200000, "hole_clearance": 330000})
 
     def test_net_classes_below_the_board_minimums_are_raised(self):
@@ -87,6 +89,10 @@ class RouterRulesTests(unittest.TestCase):
         self.assertEqual(values(), [0.5, 0.3, 1.5, 0.8])
         raise_classes(board, {"clearance": pcbnew.FromMM(0.4), "hole_size": pcbnew.FromMM(1.5)})
         self.assertEqual(values(), [0.5, 0.4, 1.7, 1.5])
+        # KiCad lets a custom rule allow narrower tracks than the board setup.
+        settings.m_TrackMinWidth = pcbnew.FromMM(0.8)
+        raise_classes(board, {"track_width": pcbnew.FromMM(0.6)})
+        self.assertEqual(values()[0], 0.6)
 
     def test_router_project_raises_limits_without_changing_the_users_file(self):
         with TemporaryDirectory() as directory:
@@ -151,6 +157,11 @@ class RouterRulesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r'reviewed-rail.*HV.*0.508 mm maximum.*HV width.*0.6 mm minimum'):
                 power_widths(board, pads, [claim], project, {})
             claim["width"] = {"preferredMm": 0.6}
+            self.assertEqual(power_widths(board, pads, [claim], project, {})["HV"][2:], (508_000, 508_000))
+            with project.with_suffix(".kicad_dru").open("a", encoding="utf-8") as rules:
+                rules.write("""(rule "LV in one area" (condition "A.NetName == 'LV' && A.insideArea('X')")
+  (constraint track_width (max 2mm)))
+""")
             self.assertEqual(power_widths(board, pads, [claim], project, {})["HV"][2:], (508_000, 508_000))
 
     def test_split_classes_keep_widths_and_emit_the_greatest_pair_clearance(self):

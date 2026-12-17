@@ -64,7 +64,8 @@ def custom_floors(project):
     """The largest minimum each kind of custom rule asks of ordinary tracks and vias, in board units."""
     floors = {}
     for rule in custom_rules(project):
-        if value(rule, "severity") == "ignore":
+        # Every pad is on an outer layer. A limit for one named or inner layer must not bind the whole board.
+        if value(rule, "severity") == "ignore" or value(rule, "layer", "outer") != "outer":
             continue
         terms = [t.strip() for t in value(rule, "condition", "").split("&&") if t.strip()]
         for constraint in children(rule, "constraint"):
@@ -79,6 +80,7 @@ def raise_classes(board, floors):
     """A net class may ask for less than the project allows. KiCad then flags every track or via the router draws."""
     settings = board.GetDesignSettings()
     net_settings = settings.m_NetSettings
+    # KiCad lets a custom rule go below these board setup minimums, but not below the minimum clearance.
     width = floors.get("track_width", settings.m_TrackMinWidth)
     clearance = max(settings.m_MinClearance, floors.get("clearance", 0))
     via = floors.get("via_diameter", settings.m_ViasMinSize)
@@ -116,15 +118,13 @@ def custom_width_bounds(project, net, netclass):
         if constraint is None:
             continue
         condition = value(rule, "condition", "").strip()
-        if condition:
-            match = re.fullmatch(r"A\.(NetName|NetClass|Type)\s*==\s*'([^']+)'", condition)
-            if not match:
-                return None, {}
-            field, pattern = match.groups()
-            actual = {"NetName": net, "NetClass": netclass, "Type": "Track"}[field]
-            if not select([pattern], [actual]):
-                continue
-        if value(rule, "layer") is not None:
+        terms = [condition] if "||" in condition else [t.strip() for t in condition.split("&&") if t.strip()]
+        matches = [re.fullmatch(r"A\.(NetName|NetClass|Type)\s*==\s*'([^']+)'", t) for t in terms]
+        actual = {"NetName": net, "NetClass": netclass, "Type": "Track"}
+        # One false term rules the whole condition out, even if another term cannot be judged here.
+        if any(m and not select([m[2]], [actual[m[1]]]) for m in matches):
+            continue
+        if not all(matches) or value(rule, "layer") is not None:
             return None, {}
         if value(rule, "severity") == "ignore":
             return None, {}
