@@ -56,6 +56,16 @@ The checker reports `antenna` findings for parts, tracks, vias or filled pours i
 
 The Freerouting input also carries the isolation distance between the affected net classes for pairs involving tracks, vias and copper areas. Pad-to-pad isolation is left to the placement checker and KiCad, since Freerouting's class-pair rules cannot distinguish pads on the same footprint from pads on different footprints. A track still needs a path out of each pad that meets the requested spacing from other nets. The router-only classes are temporary. The saved project keeps its original net classes and KiCad applies the full isolation rules to the result.
 
+## Mechanical access
+
+Accept an `access` claim for the space needed to insert or remove a card, plug in a cable, use a tool or move an actuator. Give `entry` as `side` or `top` and supply an `envelope` polygon in the part's unrotated exported frame (mm, y down). The envelope follows rotation and mirrors if the footprint changes sides. For a side-entry part with a detected opening, `depthMm` and `widthMm` can describe a rectangle centered on the footprint body box. The report identifies that default. A required claim needs an explicit envelope.
+
+Use `reach: "external"` for side access from outside the board. The envelope must reach an outward edge in the opening direction. Optional `edges` restrict which edges it can use, and `offsetMm` sets the front face's signed distance from the edge. Use `reach: "internal"` for an inland connector. Top-entry parts can sit inland. With no reach specified, an envelope checks clearance alone unless the claim specifies an edge or offset.
+
+The check uses the current outline and cutouts. Parts block the envelope on its own side, and through-holes can block it on the opposite side. The portion outside the outline is available for access unless it meets an explicit mechanical `keepouts` area. Reported overlap depth is penetration into the blocking body measured from its nearest edge, with 0.01 mm tolerance by default. Height requirements and access through a top enclosure opening remain unsupported. The editor marks a blocked envelope and its obstructing parts.
+
+Run `python kicad/intent_check.py PLACED.kicad_pcb COMPILED.json` to check the saved board. Pass `--constraints FILE` if the enclosure rules are stored separately, such as after resizing. The placement constraints checker also accepts `--intent COMPILED.json`. [Clear and blocked microSD insertion paths](../assets/mechanical-access.svg)
+
 ### Resizing
 
 For shrink results, use the winner's `reference` and `constraints` paths in `shrink.json` with `--reference` and `--constraints`. These point to the resized board before parts were placed and its resized rules. The original board still supplies the design pours for `--zones rebuild`.
