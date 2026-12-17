@@ -1,6 +1,7 @@
 import { glob } from './constraint-schema.ts';
 import { netPads, toWorld } from './geometry.ts';
 import type { PadRef } from './geometry.ts';
+import type { Priority } from './intent.ts';
 import { isGround, isSupply } from './nets.ts';
 import type { Board, Part, Pose } from './types.ts';
 
@@ -13,6 +14,12 @@ export interface PartRole {
   /** The reviewed claim that decided the pins. */
   claim?: string;
 }
+
+/**
+ * A net's shortest connection already pulls with weight 1, and a link counts 0.6 of its strength. Below about 1.7 the
+ * nearest pad on the rail can outvote the reviewed one.
+ */
+export const REVIEWED_PULL: Record<Priority, number> = { required: 3, strong: 3, moderate: 2, weak: 1 };
 
 const cap = (p: Part) => /^C\d/i.test(p.ref) && p.pads.length === 2;
 const chip = (p: Part) => /^U\d/i.test(p.ref) && p.pads.length >= 4;
@@ -135,7 +142,7 @@ function detectRoles(board: Board, overrides: Record<number, string>, capacitors
     load.set(key, (load.get(key) ?? 0) + 1);
     capacitors?.push({ part, pad, target });
     roles[part] = { role: 'decoupling', reason: 'reviewed intent', group: roles[part].group, claim,
-      pins: [...(roles[part].claim ? roles[part].pins! : []), { pad, target }], strength: { required: 1.8, strong: 1.8, moderate: 1.4, weak: 0.65 }[priority] };
+      pins: [...(roles[part].claim ? roles[part].pins! : []), { pad, target }], strength: REVIEWED_PULL[priority] };
   }
   const caps = parts.map((_, i) => i).filter(i => !roles[i].claim && cap(parts[i]) && ['other', 'decoupling'].includes(roles[i].role))
     .sort((a, b) => capacitance(parts[a].value) - capacitance(parts[b].value));

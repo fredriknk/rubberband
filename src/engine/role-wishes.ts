@@ -2,6 +2,7 @@ import type { GroupComposition } from './locked-groups.ts';
 import type { WishRule } from './constraints.ts';
 import type { PadRef } from './geometry.ts';
 import type { Board } from './types.ts';
+import { REVIEWED_PULL } from './roles.ts';
 import type { PartRole } from './roles.ts';
 import type { CompiledIntent, Priority } from './intent.ts';
 
@@ -19,11 +20,10 @@ export function roleLinks(source: Board, roles: PartRole[], composition?: GroupC
     // Two pads on one net pull like any other band. Everything else becomes a wish between bodies.
     if (!padLink(source, r)) return [];
     const a = mapped(r.a.part, r.a.pad!), b = mapped(r.b.part, r.b.pad!);
-    return a.part === b.part ? [] : [{ net: source.parts[r.a.part].pads[r.a.pad!].net, a, b, kind: 'decap' as const, strength: pull[r.priority], reviewed: true }];
+    return a.part === b.part ? [] : [{ net: source.parts[r.a.part].pads[r.a.pad!].net, a, b, kind: 'decap' as const, strength: REVIEWED_PULL[r.priority], reviewed: true }];
   }));
 }
 
-const pull: Record<Priority, number> = { required: 1.8, strong: 1.8, moderate: 1.4, weak: 0.65 };
 const wishStrength = (p: Priority) => p === 'required' ? 'strong' : p;
 const padLink = (board: Board, { relation, a, b }: CompiledIntent['relations'][number]) => relation === 'near' &&
   a.pad !== undefined && b.pad !== undefined && board.parts[a.part].pads[a.pad].net === board.parts[b.part].pads[b.pad].net;

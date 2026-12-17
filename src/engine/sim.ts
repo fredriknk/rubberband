@@ -62,7 +62,6 @@ const SOLID = 0.5;              // progress at which parts are full size
 const GRID = 0.1;               // mm, final placement grid
 const MOVES_PER_TICK = 300;     // local moves tried per settle tick
 const DECAP_WEIGHT = 0.6;
-const REVIEWED_PULL = 0.55;      // default grouping strength, and the least a reviewed link keeps when grouping is relaxed
 const JAM_COST = 40;            // mm of band length worth giving up per mm of overlap removed
 const ROUTING_SPACE_COST = 18;   // mm of band length worth giving up per mm of routing space
 const D2R = Math.PI / 180;
@@ -158,7 +157,7 @@ export class Sim {
     this.rolesOff = new Set(projection.members.flatMap((g, i) => g.every(j => compiled.detected[j]?.role === 'none') ? [i] : []));
     this.softWishes = compiled.soft.filter(r => r.strength).length;
     this.roleWishes = this.softWishes > 0;
-    if (this.roleLinks.length || this.roleWishes || board.intent?.grouping) this.params.grouping = REVIEWED_PULL;
+    if (this.roleLinks.length || this.roleWishes || board.intent?.grouping) this.params.grouping = 0.55;
     this.antennaRails = new Set(compiled.antennas.filter(a => compiled.parts[a.part].rails?.some(r => a.rails.includes(r)))
       .map(a => projection.map[a.part]));
     if (compiled.active) {
@@ -527,7 +526,8 @@ export class Sim {
     const roleStrength = this.groupingStrength();
     const rolePins = new Set<string>();
     for (const link of this.roleLinks) {
-      const strength = link.reviewed ? Math.max(roleStrength, REVIEWED_PULL) : roleStrength;
+      // A designer's decision does not fade when grouping is relaxed.
+      const strength = link.reviewed ? 1 : roleStrength;
       if (!strength) continue;
       rolePins.add(link.a.part + ':' + link.a.pad);
       this.decaps.push({ ...link, strength: strength * link.strength! });
