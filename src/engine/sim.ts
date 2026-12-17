@@ -14,9 +14,11 @@ import { localFill, SchematicGrouping } from './grouping.ts';
 import { roleLinks } from './role-wishes.ts';
 import { isGround, netWeights } from './nets.ts';
 import { repack } from './legalize.ts';
-import { connectorRails, edgeRuns, nearestRail, railDistance, railPadInside, railPose } from './rails.ts';
+import { accessRailPart, connectorRails, edgeRuns, nearestRail, railDistance, railPadInside, railPose } from './rails.ts';
 import type { Rail } from './rails.ts';
 import type { RoutingMargin } from './router.ts';
+import { AccessLayout, accessCost, accessDirection, accessRuns, hardAccess } from './access.ts';
+import { memberPose } from './locked-groups.ts';
 
 export interface SimParams {
   /** Band pull multiplier, 0..3, default 1. */
@@ -133,6 +135,9 @@ export class Sim {
   private schematicGrouping?: SchematicGrouping;
   private trialGrouping?: SchematicGrouping;
   private readonly hard?: ConstraintFit;
+  private readonly access?: AccessLayout;
+  private readonly accessPose?: (i: number) => Pose;
+  private readonly accessMap?: GroupComposition;
   private readonly wishes?: WishEnergy;
   private readonly mounting: boolean[];
   private mountedPins?: { pinned: boolean[]; automatic: Set<number> };
@@ -167,6 +172,15 @@ export class Sim {
     this.rolesOff = new Set(projection.members.flatMap((g, i) => g.every(j => compiled.detected[j]?.role === 'none') ? [i] : []));
     this.softWishes = compiled.soft.filter(r => r.strength).length;
     this.roleWishes = this.softWishes > 0;
+    const access = projection.source.intent?.access;
+    if (access?.some(r => r.polygon && !r.unresolved)) {
+      this.access = new AccessLayout(projection.source);
+      this.accessMap = projection;
+      this.accessPose = i => {
+        const j = projection.map[i], at = this.toPose(this.b[j], this.b[j]);
+        return projection.members[j].length === 1 ? at : memberPose(at, projection.offsets[i]);
+      };
+    }
     if (this.roleLinks.length || this.roleWishes || board.intent?.grouping) this.params.grouping = 0.55;
     this.antennaRails = new Set(compiled.antennas.filter(a => compiled.parts[a.part].rails?.some(r => a.rails.includes(r)))
       .map(a => projection.map[a.part]));
@@ -176,14 +190,31 @@ export class Sim {
     }
     if (compiled.soft.length) this.wishes = new WishEnergy(projection.source, compiled, projection.map,
       i => this.hard?.pose(i) ?? this.toPose(this.b[i], this.b[i]));
-    if (board.parts.some(p => p.connector) || this.hard?.rails.some(r => r?.length)) {
+    if (board.parts.some(p => p.connector) || this.hard?.rails.some(r => r?.length) || this.access?.hasRequired) {
       const runs = edgeRuns(board.outline);
       this.rails = board.parts.map((part, i) => {
         const restricted = this.hard?.rails[i];
         if (restricted) return restricted.length ? restricted : undefined;
-        if (!part.connector || this.rolesOff.has(i)) return;
+        const claims = access?.filter(r => projection.map[r.part] === i);
+        const external = claims?.find(r => r.entry === 'side' && r.reach === 'external' && hardAccess(r) &&
+          !r.unresolved && r.direction && r.front !== undefined);
+        if (this.rolesOff.has(i) && !external) return;
+        const own = claims?.filter(r => projection.members[i][0] === r.part);
+        if (!external && own?.length && own.every(r => r.entry === 'top' || r.reach === 'internal')) return;
+        const owner = external ? projection.source.parts[external.part] : part;
+        const railPart = external ? accessRailPart(owner, accessDirection(external, owner.side)!, external.front!,
+          board.edgeClearance ?? 0, external.offsetMm) : part;
+        if (!railPart.connector) return;
         const angles = this.hard?.rotations[i];
-        const rails = connectorRails(runs, part).filter(r => !angles || angles.some(a => angleError(a, r.rot) <= 0.01));
+        let rails = connectorRails(external ? accessRuns(runs, external) : runs, railPart);
+        if (external && projection.members[i].length > 1) {
+          const member = projection.offsets[external.part];
+          rails = rails.map(r => {
+            const rot = angle(r.rot - member.rot), offset = memberPose({ x: 0, y: 0, rot }, member);
+            return { ...r, rot, origin: { x: r.origin.x - offset.x, y: r.origin.y - offset.y } };
+          });
+        }
+        if (angles) rails = rails.filter(r => angles.some(a => angleError(a, r.rot) <= 0.01));
         if (rails.length) return rails;
         this.unrailed.push(i);
       });
@@ -298,7 +329,7 @@ export class Sim {
     if (this.rails?.some((_, i) => this.availableRails(i))) {
       this.snapRails();
       if (!this.b.every((_, i) => this.fits(i))) this.legalize();
-    } else if (this.hard && !this.b.every((_, i) => this.pinned[i] || this.fits(i))) {
+    } else if ((this.hard || this.access?.hasRequired) && !this.b.every((_, i) => this.pinned[i] || this.fits(i))) {
       this.legalize();
     }
     this.prepareSettle();
@@ -771,7 +802,7 @@ export class Sim {
     let proof: string | undefined;
     const area = { F: 0, B: 0 };
     this.b.forEach((b, i) => {
-      if (this.pinned[i] && (!this.hard || this.hardFits(i))) return;
+      if (this.pinned[i] && (!(this.hard || this.access?.hasRequired) || this.hardFits(i))) return;
       const c = { part: i, edge: false, rail: !!this.availableRails(i), blockers: [] };
       // Count only the portion required inside the board, inset for overlap tolerance.
       if (!c.rail && this.margin(i) >= 0) {
@@ -796,6 +827,8 @@ export class Sim {
       const broken = checkConstraints(composition.source, rules, poses);
       result.restrictions.push(...new Set(broken.map(r => r.rule)));
     }
+    if (this.access?.hasRequired && this.access.findings(this.accessPose!, undefined, undefined, true)
+      .some(f => f.edge || f.blockers.length)) result.restrictions.push('access');
     return result;
   }
 
@@ -819,12 +852,17 @@ export class Sim {
     return !conflict || (!conflict.edge && !conflict.blockers.length);
   }
   private hardFits(i: number, others?: boolean[]): boolean {
+    if (this.access?.hasRequired && this.accessFindings([i], true, others).some(f => f.edge || f.blockers.length)) return false;
     return !this.hard || this.hard.fits(i, others, j => {
       if (i === j || this.b[i].side !== this.b[j].side || this.hard!.composition.board !== this.hard!.composition.source ||
         this.pinned[i] && this.pinned[j]) return -Infinity;
       const a = this.margin(i), b = this.margin(j);
       return a >= 0 && b >= 0 ? a + b - 0.001 : -Infinity;
     });
+  }
+  private accessFindings(parts: number[], required = false, others?: boolean[]) {
+    const { members, map } = this.accessMap!, moved = new Set(parts.flatMap(i => members[i]));
+    return this.access!.findings(this.accessPose!, moved, others && (i => moved.has(i) || others[map[i]]), required);
   }
   private overlapDepth(i: number, j: number, q: Pt[], g: number): number {
     const b = this.b[i], o = this.b[j], opposite = o.side !== b.side;
@@ -1072,6 +1110,8 @@ export class Sim {
       c += stay * (Math.hypot(b.cx - home.cx, b.cy - home.cy) + angleError(b.rot, home.rot) * D2R * Math.hypot(b.hw, b.hh));
     }
     if (this.wishes) c += this.wishes.local(parts, this.settleGrouping, this.fill);
+    if (this.access) for (const { rule, edge, blockers } of this.accessFindings(parts))
+      if (!hardAccess(rule)) c += accessCost(rule.priority, edge, blockers);
     return c;
   }
 
@@ -1183,10 +1223,19 @@ export class Sim {
     if (this.jammed) {
       // Something still overlaps: allow any move that does not make the jam worse.
       const at = parts.map(k => ({ cx: this.b[k].cx, cy: this.b[k].cy, rot: this.b[k].rot })), after = this.trouble(parts);
+      const accessAfter = this.access?.hasRequired ? this.accessFindings(parts, true) : undefined;
       parts.forEach((k, q) => Object.assign(this.b[k], save[q]));
       relief = this.trouble(parts) - after;
+      if (relief < 0) return 0;
+      if (accessAfter?.some(f => f.edge || f.blockers.length)) {
+        const previous = new Map(this.accessFindings(parts, true).map(f => [f.rule.claim, f]));
+        if (accessAfter.some(({ rule, edge, blockers }) => {
+          const before = previous.get(rule.claim)!;
+          return edge && !before.edge || blockers.some(b =>
+            !before.blockers.some(a => a.part === b.part && a.ref === b.ref));
+        })) return 0;
+      }
       parts.forEach((k, q) => Object.assign(this.b[k], at[q]));
-      if (relief < 0) { parts.forEach((k, q) => Object.assign(this.b[k], save[q])); return 0; }
     } else if (!parts.every(k => this.fits(k))) { parts.forEach((k, q) => Object.assign(this.b[k], save[q])); return 0; }
     const nets = parts.length === 1 ? this.partNets[parts[0]] : parts.length === 2
       ? [...new Set([...this.partNets[parts[0]], ...this.partNets[parts[1]]])] : [...new Set(parts.flatMap(i => this.partNets[i]))];
@@ -1324,6 +1373,10 @@ export class Sim {
     this.relink();
     // Where the user pinned a part is their choice; a round hole in a rounded corner must not fail every layout.
     this.legal = this.b.every((_, i) => this.pinned[i] || this.fits(i));
+    if (this.legal && this.access?.hasRequired) {
+      const poses = this.accessMap!.expand(this.poses);
+      this.legal = !this.access.findings(i => poses[i], undefined, undefined, true).some(f => f.edge || f.blockers.length);
+    }
     if (this.legal && this.hard) {
       const { composition, rules } = this.hard;
       this.legal = !checkConstraints(composition.source, rules, composition.expand(this.poses)).length;

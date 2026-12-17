@@ -1214,6 +1214,13 @@
         "type": "string",
         "minLength": 1
        },
+       "reach": {
+        "type": "string",
+        "enum": [
+         "external",
+         "internal"
+        ]
+       },
        "direction": {
         "type": "object",
         "additionalProperties": false,
@@ -1249,6 +1256,18 @@
          }
         },
         "minItems": 3
+       },
+       "depthMm": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       },
+       "widthMm": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       },
+       "heightMm": {
+        "type": "number",
+        "exclusiveMinimum": 0
        },
        "edges": {
         "type": "array",

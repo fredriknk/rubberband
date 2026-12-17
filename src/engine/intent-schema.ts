@@ -46,7 +46,9 @@ export const claimSchemas: Schema[] = [
     geometry: list(object({ layer: string, widthMm: positive, source: string }, { gapMm: positive, toleranceMm: positive })),
     layers: list(string, 1), maxSkewMm: nonnegative, maxUncoupledMm: nonnegative, maxLengthMm: positive }),
   claim('access', { partId: string, entry: oneOf('side', 'top'), purpose: oneOf('insertion', 'cable', 'tool', 'actuator') },
-    { direction: point, envelope: list(point, 3), edges: list(oneOf(...EDGES), 1), offsetMm: number, toleranceMm: positive, dimensionSource: string }),
+    { reach: oneOf('external', 'internal'), direction: point, envelope: list(point, 3),
+      depthMm: positive, widthMm: positive, heightMm: positive, edges: list(oneOf(...EDGES), 1),
+      offsetMm: number, toleranceMm: positive, dimensionSource: string }),
   claim('isolation', { nets: list(string, 1), distanceMm: positive, purpose: oneOf('safety', 'noise') }, { from: list(string, 1) }),
 ];
 export const questionSchema = object({ id: string, text: string, affects: list(string), consequence: string, decision: oneOf('open', 'answered', 'deferred') },

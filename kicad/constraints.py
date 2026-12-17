@@ -326,7 +326,7 @@ def isolation_errors(board, rules):
                                          f"{board.GetLayerName(layer)}: {distance2**0.5 / MM:.3f} mm, need {limit:g} mm")
 
 
-def check(board, reference, constraints):
+def check(board, reference, constraints, intent=None):
     """Check placement against a source board without moving either board's items."""
     from areas import area_name, bans_parts, bounds, classify_areas, corners, overlaps, polygon
     from export import board_keepouts, copper_keepouts, local
@@ -468,6 +468,16 @@ def check(board, reference, constraints):
     for refs, detail in isolation_errors(board, data.get("isolation", [])):
         fail("isolation", refs, detail)
     errors.extend(findings(board, reference, data))
+    claims = [c for c in intent["checks"] if c["kind"] == "access"] if intent else []
+    if claims:
+        from access import AccessCheck
+        access = AccessCheck(board, intent, data)
+        for claim in claims:
+            what, status, reason, values = access.measure(claim)
+            if status != "passed":
+                refs = [what] + [b["ref"] for b in values.get("blockers", [])]
+                errors.append(dict(rule="access", parts=refs, detail=reason, status=status,
+                                   soft=claim.get("priority") != "required"))
     return errors
 
 
@@ -476,6 +486,7 @@ def main():
     parser.add_argument("board", type=Path)
     parser.add_argument("--reference", required=True, type=Path)
     parser.add_argument("--constraints", type=Path)
+    parser.add_argument("--intent", type=Path, help="also check mechanical access from compiled intent")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
@@ -483,7 +494,12 @@ def main():
         board, reference = (pcbnew.LoadBoard(str(p)) for p in (args.board, args.reference))
         if board is None or reference is None:
             raise ValueError("could not load board or reference")
-        broken = check(board, reference, load(path) if path else {})
+        rules = load(path) if path else {}
+        intent = None
+        if args.intent:
+            from intent_check import load_intent
+            intent = load_intent(args.intent)
+        broken = check(board, reference, rules, intent)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"error: {error}\n")
     if args.json:

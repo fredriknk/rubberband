@@ -345,7 +345,7 @@ class IntentCheckTests(unittest.TestCase):
         result = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(result["board"], sha256(before).hexdigest())
         self.assertEqual(result["intent"], document()["digest"])
-        self.assertEqual([r["status"] for r in result["rows"]], ["passed", "unsupported"])
+        self.assertEqual([r["status"] for r in result["rows"]], ["passed", "unknown"])
         self.assertEqual(self.board_path.read_bytes(), before)
 
     def test_route_adds_intent_without_excusing_a_kicad_fault(self):

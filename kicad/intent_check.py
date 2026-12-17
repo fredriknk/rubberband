@@ -9,7 +9,7 @@ from pathlib import Path
 import pcbnew
 
 from circuit import pcb_source, stackup_layers
-from constraints import MM
+from constraints import MM, find as find_constraints, load as load_constraints
 from intent_copper import CopperIndex, complement, gap, identity, nearby, pos, uuid, xy
 from intent_paths import NetPath, TOL, pad_name, pair_geometry, terminal
 
@@ -326,10 +326,14 @@ def depths(index, stackup):
     return result if set(index.layers) == result.keys() else {}
 
 
-def check(board, intent, stackup=None):
+def check(board, intent, stackup=None, constraints=None):
     checks = intent["checks"]
-    index = CopperIndex(board)
-    contacts, depth = ground_contacts(index, checks), depths(index, stackup)
+    if any(c["kind"] != "access" for c in checks):
+        index = CopperIndex(board)
+        contacts, depth = ground_contacts(index, checks), depths(index, stackup)
+    if any(c["kind"] == "access" for c in checks):
+        from access import AccessCheck
+        access = AccessCheck(board, intent, constraints or {})
     results = []
     for claim in checks:
         kind = claim["kind"]
@@ -339,33 +343,37 @@ def check(board, intent, stackup=None):
             results.append(interface(index, claim, depth))
         elif kind == "isolation":
             results.append(isolation(index, claim))
-        else:
-            part = index.parts.get(claim.get("partId"))
-            what = part.GetReference() if part else claim.get("partId", claim["id"])
-            results.append(row(claim, what, "unsupported", "Access space is not checked yet."))
+        elif kind == "access":
+            what, status, reason, values = access.measure(claim)
+            results.append(row(claim, what, status, reason, **values))
     return results
 
 
-def report(path, intent, board=None):
+def report(path, intent, board=None, constraints=None):
     if board is None:
         board = pcbnew.LoadBoard(str(path))
     if board is None:
         raise ValueError(f"could not load {path}")
     digest, _, _, stackup = pcb_source(path)
-    return dict(board=digest, intent=intent["digest"], rows=check(board, intent, stackup))
+    if constraints is None:
+        rules = find_constraints(path)
+        constraints = load_constraints(rules) if rules else {}
+    return dict(board=digest, intent=intent["digest"], rows=check(board, intent, stackup, constraints))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("board", type=Path)
     parser.add_argument("intent", type=Path)
+    parser.add_argument("--constraints", type=Path)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     try:
+        rules = args.constraints or find_constraints(args.board)
         if args.out and any(args.out.resolve() == source.resolve() or args.out.exists() and source.exists()
-                            and args.out.samefile(source) for source in (args.board, args.intent)):
+                            and args.out.samefile(source) for source in (args.board, args.intent, rules) if source):
             raise ValueError("output would overwrite an input")
-        data = report(args.board, load_intent(args.intent))
+        data = report(args.board, load_intent(args.intent), constraints=load_constraints(rules) if rules else {})
         output = json.dumps(data, ensure_ascii=True, allow_nan=False)
         if args.out:
             args.out.write_text(output + "\n", encoding="utf-8")

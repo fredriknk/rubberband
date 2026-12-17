@@ -501,7 +501,7 @@ def score_layout(a, work):
         result["widths"] = widened
     if getattr(a, "intent", None):
         from intent_check import report
-        result["intent"] = report(routed, a.compiled_intent, b)["rows"]
+        result["intent"] = report(routed, a.compiled_intent, b, a.limits)["rows"]
     a.out.parent.mkdir(parents=True, exist_ok=True)
     copy_rules(rules, a.out)
     shutil.copyfile(routed, a.out)

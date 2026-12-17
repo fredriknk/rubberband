@@ -3,6 +3,7 @@ import { boxCorners, toWorld } from './geometry.ts';
 import type { PadRef } from './geometry.ts';
 import type { ClaimKind, Priority } from './intent.ts';
 import type { Board, Pose } from './types.ts';
+import { AccessLayout, accessCost, describeAccess, type AccessBlocker } from './access.ts';
 
 /** What an unchecked or unmet claim means for the result is up to the reader: `unknown` and `unsupported` are never a pass. */
 export type IntentStatus = 'passed' | 'failed' | 'unknown' | 'unsupported';
@@ -18,6 +19,7 @@ export interface IntentMeasure {
   targetMm?: number;
   status: IntentStatus;
   reason?: string;
+  blockers?: AccessBlocker[];
   /** How far past the target, in tolerances, squared and weighted by priority. Absent when nothing was measured. */
   penalty?: number;
 }
@@ -40,6 +42,9 @@ const WEIGHT: Record<Priority, number> = { required: 1, strong: 1, moderate: 0.5
 export function evaluateIntent(board: Board, poses: Pose[]): IntentMeasure[] {
   const { intent, parts } = board;
   if (!intent) return [];
+  const access = new Map(intent.access?.length ?
+    new AccessLayout(board).findings(i => poses[i]).map(f => [f.rule.claim, f]) : []);
+  const accessRules = new Map(intent.access?.map(r => [r.claim, r]));
   const world = ({ part, pad }: PadRef) => toWorld(poses[part], parts[part].pads[pad].x, parts[part].pads[pad].y);
   const name = ({ part, pad }: { part: number; pad?: number }) => parts[part].ref + (pad === undefined ? '' : '.' + parts[part].pads[pad].num);
   const distance = (a: PadRef, b: PadRef) => { const p = world(a), q = world(b); return Math.hypot(p.x - q.x, p.y - q.y); };
@@ -70,9 +75,27 @@ export function evaluateIntent(board: Board, poses: Pose[]): IntentMeasure[] {
       return { claim: g.claim, kind: 'group', what: g.name + ' spread', priority: g.priority, basis: 'placement',
         measuredMm: Math.max(...centers.map(c => Math.hypot(c.x - x, c.y - y))), status: 'unsupported', reason: 'Group spread is reported, not judged.' };
     }),
-    ...intent.checks.map((c): IntentMeasure => ({ claim: c.id, kind: c.kind, priority: c.priority ?? 'moderate', basis: 'placement', status: 'unsupported',
-      what: c.kind === 'power' ? c.net : c.kind === 'interface' ? c.name : c.kind === 'isolation' ? c.nets.join(', ') : parts.find(p => p.id === c.partId)?.ref ?? c.partId,
-      reason: intent.coverage.find(v => v.claim === c.id)?.reason })),
+    ...intent.checks.map((c): IntentMeasure => {
+      if (c.kind === 'access') {
+        const what = (parts.find(p => p.id === c.partId)?.ref ?? c.partId) + ' ' + c.purpose;
+        const base = { claim: c.id, kind: c.kind, priority: c.priority ?? 'moderate', basis: 'placement' as const, what };
+        const f = access.get(c.id), r = accessRules.get(c.id);
+        if (!f) return { ...base, status: r?.unresolved ? 'unknown' : 'unsupported',
+          reason: r?.unresolved ?? 'Compile the claim again to check the access region.' };
+        const { rule, edge, blockers } = f;
+        const obstacles = blockers.map(({ ref, overlapMm }) => ({ ref, ...(overlapMm === undefined ? {} : { overlapMm }) }))
+          .sort((a, b) => a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : (a.overlapMm ?? 0) - (b.overlapMm ?? 0));
+        const reason = [edge && 'The envelope does not reach an allowed outer edge in its opening direction or at its specified offset.',
+          obstacles.length && 'Blocked by ' + describeAccess(obstacles) + '.', rule.defaulted, rule.unsupported].filter(Boolean).join(' ');
+        return { ...base, blockers: obstacles, measuredMm: Math.max(0, ...blockers.map(b => b.overlapMm ?? 0)), targetMm: 0,
+          penalty: accessCost(base.priority, edge, blockers), status: rule.defaulted && base.priority === 'required' ? 'unsupported' :
+            edge || blockers.length ? 'failed' : rule.unsupported ? 'unsupported' : 'passed',
+          reason: reason || undefined };
+      }
+      return { claim: c.id, kind: c.kind, priority: c.priority ?? 'moderate', basis: 'placement', status: 'unsupported',
+        what: c.kind === 'power' ? c.net : c.kind === 'interface' ? c.name : c.nets.join(', '),
+        reason: intent.coverage.find(v => v.claim === c.id)?.reason };
+    }),
   ];
 }
 
