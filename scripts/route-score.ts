@@ -2,6 +2,7 @@
 import { existsSync, renameSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { missedRequired } from '../src/engine/evaluate-intent.ts';
 import { aggregateDiagnostics, formatDiagnosis } from '../src/engine/diagnosis.ts';
 import { score } from '../src/engine/geometry.ts';
 import { alternatives, attemptDone, bestAttempt, budgetSpent, competitive, ordinaryBudget, recoverAttempts } from './adaptive.ts';
@@ -285,8 +286,11 @@ try {
   const interleave = <T,>(orders: T[][]) => [...new Set(orders[0].flatMap((_, i) => orders.map(order => order[i])))];
   let remainingAudit = audit, audited = 0, falseRejections = 0;
   if (useShortlist) run.stage('screening');
+  // Routing moves no parts, so a layout that misses a required distance can never be verified.
+  const missed = new Map(run.placements.map(p => [p.name, missedRequired(board, p.poses)]));
   for (const { variant, profiles } of plan.variants) {
-    let found = run.placements.filter(p => p.variant === variant && p.legal).sort((a, b) => a.cost - b.cost || a.seed - b.seed);
+    let found = run.placements.filter(p => p.variant === variant && p.legal)
+      .sort((a, b) => missed.get(a.name)! - missed.get(b.name)! || a.cost - b.cost || a.seed - b.seed);
     console.log(variant + ': ' + found.length + ' of ' + tries + ' layouts are legal');
     if (!found.length && diagnostics.has(variant)) console.error(formatDiagnosis(board, aggregateDiagnostics(diagnostics.get(variant)!)));
     if (plan.enabled) {
@@ -300,8 +304,8 @@ try {
     }
     if (!useShortlist) {
       const ranked = plan.enabled ? interleave(profiles.map(name => {
-        const prefer = placementPreference(name);
-        return prefer ? [...found].sort((a, b) => prefer(measures(a), measures(b))) : found;
+        const prefer = placementPreference(name), short = (f: PlacementRecord) => missed.get(f.name)!;
+        return prefer ? [...found].sort((a, b) => short(a) - short(b) || prefer(measures(a), measures(b))) : found;
       })) : found;
       const chosen = ranked.slice(0, keep).map(job);
       full.push(...chosen);
@@ -317,7 +321,8 @@ try {
     }
     const ranking = found.map((f, index) => ({ index, score: f.roughScore, rank: f.roughRank, overlaps: f.roughOverlaps }));
     const estimates = ranking.every(e => typeof e.score === 'number') && ranking.length
-      ? ranking.map(({ index, score, rank, overlaps }) => ({ index, score: score!, rank: rank!, overlaps })).sort((a, b) => a.rank - b.rank)
+      ? ranking.map(({ index, score, rank, overlaps }) => ({ index, score: score!, rank: rank!, overlaps }))
+        .sort((a, b) => missed.get(found[a.index].name)! - missed.get(found[b.index].name)! || a.rank - b.rank)
       : null;
     const layouts = found.map(job);
     estimates?.forEach(({ index, score }, i) => Object.assign(layouts[index], { roughRank: i + 1, roughScore: score }));

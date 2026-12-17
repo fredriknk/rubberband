@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { Circuit } from '../src/engine/circuit.ts';
 import { compileIntent, intentErrors } from '../src/engine/compile-intent.ts';
-import { compareIntent, evaluateIntent, summarizeIntent } from '../src/engine/evaluate-intent.ts';
+import { compareIntent, evaluateIntent, missedRequired, summarizeIntent } from '../src/engine/evaluate-intent.ts';
 import { intentSchema, validateIntent } from '../src/engine/intent-schema.ts';
 import type { Claim, DecouplingClaim, Intent, IntentDiagnostic } from '../src/engine/intent.ts';
 import { partRoles, resolveCapacitorPins } from '../src/engine/roles.ts';
@@ -219,4 +219,13 @@ test('only a required distance is priced again once it is missed', () => {
   assert.deepEqual(limits({ priority: 'required', targetMm: 3 }), [3]);
   assert.deepEqual(limits({ priority: 'required' }), [undefined]);
   assert.deepEqual(limits({ priority: 'strong', targetMm: 3 }), [undefined]);
+});
+
+test('only failed required distances count as missed', () => {
+  const b = design(), count = (more: Partial<DecouplingClaim>) =>
+    missedRequired({ ...b, intent: compileIntent(b, circuitOf(b), intent(owns('c1', 'u1', '1', more))) }, b.starts.human);
+  assert.equal(count({ priority: 'required', targetMm: 3 }), 1);
+  assert.equal(count({ priority: 'required', targetMm: 5 }), 0);
+  assert.equal(count({ priority: 'strong', targetMm: 3 }), 0);
+  assert.equal(missedRequired(b, b.starts.human), 0);
 });

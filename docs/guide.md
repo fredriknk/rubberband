@@ -238,7 +238,7 @@ node scripts/blocks.ts board.json my.kicad_pcb runs/repeated @intent
 
 `--intent-grouping` enables the reviewed grouping forces. Repeated-sheet placement supports routed checks and reviewed placement claims on parts outside the stamped sheets. Use `route-score.ts` for placement claims that touch a stamped part or when moving from the experimental `spring.ts` workflow.
 
-The route report shows placement estimates and measurements from the routed board for each claim. **Verified** means every required claim passed a routed check. Required claims with missing or unsupported checks keep the result unverified, even if the placement estimate passed. KiCad faults are reported separately and take precedence when ranking routes. Required checks break ties in KiCad faults in every profile. Optional checks affect ranking in the `intent` profile.
+The route report shows placement estimates and measurements from the routed board for each claim. **Verified** means every required claim passed a routed check. Required claims with missing or unsupported checks keep the result unverified, even if the placement estimate passed. Routing moves no parts, so layouts that already miss fewer required distances are routed first. KiCad faults are reported separately and take precedence when ranking routes. Required checks break ties in KiCad faults in every profile. Optional checks affect ranking in the `intent` profile.
 
 Repeat the original `route-score.ts` command with `--resume` to use the saved reviewed snapshot. Changes to reviewed input require a new run directory. The route cache can reuse saved copper for a new check on a single-fanout route.
 

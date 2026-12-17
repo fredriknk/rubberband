@@ -117,3 +117,7 @@ export const compareIntent = (a: IntentSummary, b: IntentSummary) => a.requiredM
 export const formatMeasure = (r: IntentMeasure, before?: IntentMeasure) => [r.status, r.what,
   r.measuredMm === undefined ? '' : (before?.measuredMm === undefined ? '' : before.measuredMm.toFixed(2) + ' mm before, ') + r.measuredMm.toFixed(2) + ' mm',
   r.targetMm === undefined ? '' : 'target ' + r.targetMm + ' mm', r.reason ?? ''].filter(Boolean).join('  ');
+
+/** Required claims this placement already fails. */
+export const missedRequired = (board: Board, poses: Pose[]) =>
+  evaluateIntent(board, poses).filter(r => r.priority === 'required' && r.status === 'failed').length;
