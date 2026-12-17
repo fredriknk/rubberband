@@ -156,18 +156,15 @@ export function reviewer(intent: Intent, circuit: Circuit) {
       subject(p) === subject(c)).map(p => p.id));
     const claims = [...intent.claims.filter(p => !removed.has(p.id)), c];
     checkedIntent({ ...intent, claims });
-    if (decision === 'accepted' || decision === 'rejected') {
-      if (decision === 'accepted') {
-        const conflicts = new Set(intent.questions?.filter(q => q.id.startsWith('conflict-') &&
-          (q.affects.includes(c.id) || q.affects.some(id => removed.has(id)))).flatMap(q => q.affects));
-        const conflict = claims.find(p => p !== c && p.decision === 'accepted' && conflicts.has(p.id));
-        if (conflict) throw new Error('Conflicts with accepted claim ' + conflict.id + '. Defer or reject that claim first.');
-      }
-      const diagnostics = checkClaims(circuit, claims, board);
-      const errors = diagnostics.filter(d => d.severity === 'error' || d.claim === c.id &&
-        (d.code === 'unchecked' || decision === 'rejected' && d.severity === 'info'));
-      if (errors.length) throw new Error(errors.map(d => d.message).join(' '));
+    if (decision === 'accepted') {
+      const conflicts = new Set(intent.questions?.filter(q => q.id.startsWith('conflict-') &&
+        (q.affects.includes(c.id) || q.affects.some(id => removed.has(id)))).flatMap(q => q.affects));
+      const conflict = claims.find(p => p !== c && p.decision === 'accepted' && conflicts.has(p.id));
+      if (conflict) throw new Error('Conflicts with accepted claim ' + conflict.id + '. Defer or reject that claim first.');
     }
+    const errors = checkClaims(circuit, claims, board).filter(d => d.severity === 'error' || d.claim === c.id &&
+      (decision === 'accepted' && d.code === 'unchecked' || decision === 'rejected' && d.severity === 'info'));
+    if (errors.length) throw new Error(errors.map(d => [d.claim, d.message].filter(Boolean).join(' ')).join('\n'));
     intent.claims = claims;
     for (const q of intent.questions ?? []) {
       q.affects = [...new Set(q.affects.map(id => removed.has(id) ? c.id : id))];
@@ -175,15 +172,22 @@ export function reviewer(intent: Intent, circuit: Circuit) {
     }
   };
   const setDecision = (claim: Claim, decision: Claim['decision']) => {
-    if (claim.decision === decision) return;
-    save(claim, decision, 'Decision recorded in review.', claim);
+    const current = intent.claims.find(c => c.id === claim.id);
+    if (current && current.decision !== decision) save(current, decision, 'Decision recorded in review.', current);
   };
   const assignOwner = (capacitor: Terminal, target: Terminal, net: string) => {
     const c: DecouplingClaim = { id: '', kind: 'decoupling', decision: 'accepted', capacitor, target, net, evidence: [] };
     c.id = proposalId(c);
     const current = intent.claims.find(p => relationship(p) === relationship(c));
     if (current?.decision === 'accepted') return current.id;
-    save(current ?? c, 'accepted', 'Supply pin assigned by the designer.', current, true);
+    const previous = intent.claims.find(p => p.kind === 'decoupling' && p.decision === 'accepted' && subject(p) === subject(c));
+    const replacement = { ...(current?.kind === 'decoupling' ? current : c) };
+    if (previous?.kind === 'decoupling') {
+      if (previous.priority !== undefined) replacement.priority = previous.priority;
+      if (previous.targetMm !== undefined) replacement.targetMm = previous.targetMm;
+      if (previous.toleranceMm !== undefined) replacement.toleranceMm = previous.toleranceMm;
+    }
+    save(replacement, 'accepted', 'Supply pin assigned by the designer.', current, true);
     return current?.id ?? c.id;
   };
   const owner = (value: string) => {

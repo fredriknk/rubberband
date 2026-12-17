@@ -2,8 +2,8 @@ import { prepareBoard } from '../engine/board.ts';
 import type { Circuit } from '../engine/circuit.ts';
 import { compileIntent, formatIntentDiagnostic, intentErrors } from '../engine/compile-intent.ts';
 import type { Claim, Intent, Terminal } from '../engine/intent.ts';
-import { byId, circuitStamp } from '../engine/propose-intent.ts';
-import { changedSources, matchesFacts, mergeReview, recheckReview, reviewer } from '../engine/review-intent.ts';
+import { byId, circuitStamp, emptyIntent } from '../engine/propose-intent.ts';
+import { changedSources, matchesFacts, mergeReview, reviewer } from '../engine/review-intent.ts';
 import type { Board, Pad } from '../engine/types.ts';
 
 export interface IntentReview {
@@ -14,6 +14,8 @@ export interface IntentReview {
 
 const position = ({ x, y }: { x: number; y: number }) => [x, y];
 const padFacts = (p: Pad) => JSON.stringify([p.num, p.net, p.x, p.y, p.w, p.h]);
+const boxFacts = ({ x0, y0, x1, y1 }: Board['parts'][number]['body']) => [x0, y0, x1, y1];
+const connectorFacts = (c: Board['parts'][number]['connector']) => c && [...position(c.facing), c.front, c.overhang];
 
 function checkBoard(board: Board, circuit: Circuit) {
   const mismatch = (detail: string): never => {
@@ -25,7 +27,7 @@ function checkBoard(board: Board, circuit: Circuit) {
     const q = parts.get(p.id) ?? mismatch(p.ref + ' is on the board but has no matching footprint UUID in the circuit.');
     parts.delete(p.id);
     if (p.ref !== q.ref || p.value !== q.value || p.side !== q.side || !!p.locked !== q.locked || p.footprint !== q.footprint ||
-        [p.body.x0, p.body.y0, p.body.x1, p.body.y1].some((n, i) => n !== [q.body.x0, q.body.y0, q.body.x1, q.body.y1][i]))
+        JSON.stringify([boxFacts(p.body), connectorFacts(p.connector)]) !== JSON.stringify([boxFacts(q.body), connectorFacts(q.connector)]))
       mismatch(p.ref + ' has different footprint facts in the board and circuit files.');
     const pads = new Map<string, Pad[]>();
     for (const pad of q.pads) {
@@ -57,19 +59,18 @@ export const hasDecisions = (intent: Intent) => intent.claims.some(c => c.decisi
   !!intent.questions?.some(q => q.decision !== 'open');
 
 export function decisionSnapshot(intent?: Intent) {
-  return JSON.stringify([intent?.claims.filter(c => c.decision !== 'proposed').sort(byId) ?? [],
-    intent?.questions?.filter(q => q.decision !== 'open').sort(byId) ?? []]);
+  if (!intent || !hasDecisions(intent)) return '';
+  return JSON.stringify([intent.circuit.digest, intent.claims.filter(c => c.decision !== 'proposed').sort(byId),
+    intent.questions?.filter(q => q.decision !== 'open').sort(byId) ?? []]);
 }
 
 export function importReview(board: Board, circuit: Circuit, input: Intent, previous?: IntentReview) {
   checkBoard(board, circuit);
   let intent: Intent, notice = '';
-  const saved = hasDecisions(input) ? input : previous?.intent;
-  if (!hasDecisions(input)) intent = mergeReview(input, circuit, saved);
-  else if (!matchesFacts(input, circuit)) {
-    const checked = recheckReview(input, circuit);
-    intent = { ...checked, questions: checked.questions?.filter(q => q.decision !== 'open') };
-  } else intent = { ...input, circuit: circuitStamp(circuit) };
+  const reviewed = hasDecisions(input), saved = reviewed ? input : previous?.intent;
+  if (!reviewed) intent = mergeReview(input, circuit, saved);
+  else if (!matchesFacts(input, circuit)) intent = mergeReview(emptyIntent(circuit), circuit, input);
+  else intent = { ...input, circuit: circuitStamp(circuit) };
   if (saved && !matchesFacts(saved, circuit))
     notice = 'Circuit facts changed. Earlier decisions were rechecked. Review the deferred items and analyze again for current suggestions.' +
       changedSources(saved, circuit);

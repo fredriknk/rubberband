@@ -598,7 +598,12 @@ async function readFiles(files: File[], kind?: 'board' | 'rules' | 'intent') {
       catch (error) { throw new Error(file.name + ' · ' + errorText(error)); }
     }
     if (request !== openRequest) return;
-    const format = (data: unknown) => data && typeof data === 'object' && 'format' in data ? data.format : undefined;
+    const format = (data: unknown) => {
+      if (!data || typeof data !== 'object') return;
+      if ('format' in data && (data.format === CIRCUIT_FORMAT || data.format === INTENT_FORMAT)) return data.format;
+      if ('facts' in data && 'sources' in data) return CIRCUIT_FORMAT;
+      if ('claims' in data && 'circuit' in data) return INTENT_FORMAT;
+    };
     const circuits = inputs.filter(f => format(f.data) === CIRCUIT_FORMAT);
     const intents = inputs.filter(f => format(f.data) === INTENT_FORMAT);
     const ordinary = inputs.filter(f => !circuits.includes(f) && !intents.includes(f));
@@ -615,11 +620,11 @@ async function readFiles(files: File[], kind?: 'board' | 'rules' | 'intent') {
       if (!circuits.length && !previous) throw new Error('Choose the circuit JSON alongside the intent file.');
       const circuit = circuits[0] ? checkedCircuit(circuits[0].data) : previous!.circuit;
       const input = checkedIntent(intents[0].data);
+      ({ review, notice } = importReview(source ?? state.source, circuit, input, previous));
       if (source || hasDecisions(input)) {
         if (!allowReplace()) return;
         saved = decisionSnapshot(input);
       }
-      ({ review, notice } = importReview(source ?? state.source, circuit, input, previous));
     }
     if (source) {
       if (!withIntent && !allowReplace()) return;
