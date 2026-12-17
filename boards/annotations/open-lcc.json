@@ -1,0 +1,204 @@
+{
+  "decoupling": [
+    {
+      "ref": "C1",
+      "capacitor": { "part": "6bff81b1-854d-472c-af95-3e4e990bc037", "pad": "1", "net": "VIN" },
+      "owner": { "part": "00000000-0000-0000-0000-000060d80d33", "pad": "23", "net": "VIN" }
+    },
+    {
+      "ref": "C3",
+      "capacitor": { "part": "00000000-0000-0000-0000-000061049266", "pad": "1", "net": "Net-(J3-Pin_22)" },
+      "owner": { "part": "00000000-0000-0000-0000-000060d80d33", "pad": "22", "net": "Net-(J3-Pin_22)" }
+    },
+    {
+      "ref": "C4",
+      "capacitor": { "part": "2e0f1470-278f-49ea-82bc-704497882937", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "00000000-0000-0000-0000-000060d80d33", "pad": "5", "net": "+3V3" }
+    },
+    {
+      "ref": "C8",
+      "capacitor": { "part": "e4fd0016-6bf2-4233-b90e-ab704fd05ad3", "pad": "2", "net": "+3V3" },
+      "owner": { "part": "1884fc84-22cc-4f97-b8b5-a70b6c0d30bb", "pad": "4", "net": "+3V3" }
+    },
+    {
+      "ref": "C9",
+      "capacitor": { "part": "e2036394-fa69-4a8d-adb6-483a02845365", "pad": "2", "net": "+3V3" },
+      "owner": { "part": "f70d2b05-f612-455e-adc9-6cc5c2fa6402", "pad": "8", "net": "+3V3" }
+    },
+    {
+      "ref": "C10",
+      "capacitor": { "part": "8b07fb91-b939-47e5-9cfd-0d2c2a2e67e7", "pad": "2", "net": "+3V3" },
+      "owner": { "part": "ed94e8e6-b03b-43cc-86d0-a348266f2747", "pad": "8", "net": "+3V3" }
+    },
+    {
+      "ref": "C11",
+      "capacitor": { "part": "c1c67e42-5c3c-47df-944f-8879a7ee7bf6", "pad": "1", "net": "Net-(U2-VREG_VOUT)" },
+      "owner": { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "45", "net": "Net-(U2-VREG_VOUT)" }
+    },
+    {
+      "ref": "C21",
+      "capacitor": { "part": "69008c1b-0a80-4d95-b35c-db85f0218306", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "48", "net": "+3V3" }
+    },
+    {
+      "ref": "C22",
+      "capacitor": { "part": "b47443fc-788a-4008-92f6-5ec728e6d92f", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "43", "net": "+3V3" }
+    },
+    {
+      "ref": "C23",
+      "capacitor": { "part": "cbd4b5ea-92cf-4aa7-a472-390bc8194d85", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "44", "net": "+3V3" }
+    },
+    {
+      "ref": "C24",
+      "capacitor": { "part": "db4987c0-2dde-4d5f-abc4-8b1192425002", "pad": "2", "net": "+3V3" },
+      "owner": { "part": "1dce5efe-27d4-4434-af11-51d6df510ba3", "pad": "2", "net": "+3V3" }
+    },
+    {
+      "ref": "C28",
+      "capacitor": { "part": "0f1346f1-ad1e-4b05-bd12-5f87a1215d14", "pad": "2", "net": "+3V3" },
+      "owner": { "part": "1dce5efe-27d4-4434-af11-51d6df510ba3", "pad": "2", "net": "+3V3" }
+    },
+    {
+      "ref": "C33",
+      "capacitor": { "part": "f81ed198-1251-4d16-a03c-9ff1e1257387", "pad": "2", "net": "VIN" },
+      "owner": { "part": "616a6e6e-9a2b-4e3d-b4c5-cb41c7184e82", "pad": "2", "net": "VIN" }
+    }
+  ],
+  "groups": [
+    { "name": "SSD1309 supply and VCOMH bypass at J3", "parts": ["00000000-0000-0000-0000-000060d80d33", "6bff81b1-854d-472c-af95-3e4e990bc037", "00000000-0000-0000-0000-000061049266", "2e0f1470-278f-49ea-82bc-704497882937"] },
+    { "name": "MicroSD supply bypass at J6", "parts": ["1884fc84-22cc-4f97-b8b5-a70b6c0d30bb", "e4fd0016-6bf2-4233-b90e-ab704fd05ad3"] },
+    { "name": "U4 program flash supply bypass", "parts": ["f70d2b05-f612-455e-adc9-6cc5c2fa6402", "e2036394-fa69-4a8d-adb6-483a02845365"] },
+    { "name": "U5 settings flash supply bypass", "parts": ["ed94e8e6-b03b-43cc-86d0-a348266f2747", "8b07fb91-b939-47e5-9cfd-0d2c2a2e67e7"] },
+    { "name": "U2 core regulator output and DVDD bypass", "parts": ["8fe7f98f-1206-4a79-a980-4b4c6859985d", "c1c67e42-5c3c-47df-944f-8879a7ee7bf6", "7df8cae4-568e-4ce9-bac6-1b845ffab36a", "32b768e8-ce10-4ca0-9f9f-45a3bb83a907"] },
+    { "name": "U2 IOVDD bypass", "parts": ["8fe7f98f-1206-4a79-a980-4b4c6859985d", "64271d1b-d36e-4b89-a6cc-733d8f6dcf4c", "8603b372-6de4-47e3-8cc3-f7c0cff74ec2", "a77fa126-e8b3-40d7-8fe1-2a454f9c665b", "123eb241-0eaa-463b-b001-fce99149446d", "624aa437-ee91-4822-ac41-55a398072229", "7551ae47-2df1-491b-b74f-f7c10096482b"] },
+    { "name": "U2 USB, ADC, and regulator input bypass", "parts": ["8fe7f98f-1206-4a79-a980-4b4c6859985d", "69008c1b-0a80-4d95-b35c-db85f0218306", "b47443fc-788a-4008-92f6-5ec728e6d92f", "cbd4b5ea-92cf-4aa7-a472-390bc8194d85"] },
+    { "name": "U3 ESP32 module supply bypass", "parts": ["1dce5efe-27d4-4434-af11-51d6df510ba3", "db4987c0-2dde-4d5f-abc4-8b1192425002", "0f1346f1-ad1e-4b05-bd12-5f87a1215d14"] },
+    { "name": "U6 3.3 V buck", "parts": ["616a6e6e-9a2b-4e3d-b4c5-cb41c7184e82", "f81ed198-1251-4d16-a03c-9ff1e1257387", "a4320892-8cb0-4eec-b546-604709a9ef61", "b89bef45-c7d5-4012-ab6b-fa2b3be2a350"] }
+  ],
+  "unclear": [
+    {
+      "ref": "C13",
+      "capacitor": { "part": "7df8cae4-568e-4ce9-bac6-1b845ffab36a", "pad": "1", "net": "Net-(U2-VREG_VOUT)" },
+      "reason": "The two 100 nF capacitors bypass the shared DVDD rail without a per-pin assignment.",
+      "alternatives": [
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "23", "net": "Net-(U2-VREG_VOUT)" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "50", "net": "Net-(U2-VREG_VOUT)" }
+      ]
+    },
+    {
+      "ref": "C14",
+      "capacitor": { "part": "32b768e8-ce10-4ca0-9f9f-45a3bb83a907", "pad": "1", "net": "Net-(U2-VREG_VOUT)" },
+      "reason": "The two 100 nF capacitors bypass the shared DVDD rail without a per-pin assignment.",
+      "alternatives": [
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "23", "net": "Net-(U2-VREG_VOUT)" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "50", "net": "Net-(U2-VREG_VOUT)" }
+      ]
+    },
+    {
+      "ref": "C15",
+      "capacitor": { "part": "64271d1b-d36e-4b89-a6cc-733d8f6dcf4c", "pad": "2", "net": "+3V3" },
+      "reason": "The six 100 nF capacitors share the stacked IOVDD connection without a per-pin assignment.",
+      "alternatives": [
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "1", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "10", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "22", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "33", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "42", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "49", "net": "+3V3" }
+      ]
+    },
+    {
+      "ref": "C16",
+      "capacitor": { "part": "8603b372-6de4-47e3-8cc3-f7c0cff74ec2", "pad": "2", "net": "+3V3" },
+      "reason": "The six 100 nF capacitors share the stacked IOVDD connection without a per-pin assignment.",
+      "alternatives": [
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "1", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "10", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "22", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "33", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "42", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "49", "net": "+3V3" }
+      ]
+    },
+    {
+      "ref": "C17",
+      "capacitor": { "part": "a77fa126-e8b3-40d7-8fe1-2a454f9c665b", "pad": "2", "net": "+3V3" },
+      "reason": "The six 100 nF capacitors share the stacked IOVDD connection without a per-pin assignment.",
+      "alternatives": [
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "1", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "10", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "22", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "33", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "42", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "49", "net": "+3V3" }
+      ]
+    },
+    {
+      "ref": "C18",
+      "capacitor": { "part": "123eb241-0eaa-463b-b001-fce99149446d", "pad": "2", "net": "+3V3" },
+      "reason": "The six 100 nF capacitors share the stacked IOVDD connection without a per-pin assignment.",
+      "alternatives": [
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "1", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "10", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "22", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "33", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "42", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "49", "net": "+3V3" }
+      ]
+    },
+    {
+      "ref": "C19",
+      "capacitor": { "part": "624aa437-ee91-4822-ac41-55a398072229", "pad": "2", "net": "+3V3" },
+      "reason": "The six 100 nF capacitors share the stacked IOVDD connection without a per-pin assignment.",
+      "alternatives": [
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "1", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "10", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "22", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "33", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "42", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "49", "net": "+3V3" }
+      ]
+    },
+    {
+      "ref": "C20",
+      "capacitor": { "part": "7551ae47-2df1-491b-b74f-f7c10096482b", "pad": "2", "net": "+3V3" },
+      "reason": "The six 100 nF capacitors share the stacked IOVDD connection without a per-pin assignment.",
+      "alternatives": [
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "1", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "10", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "22", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "33", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "42", "net": "+3V3" },
+        { "part": "8fe7f98f-1206-4a79-a980-4b4c6859985d", "pad": "49", "net": "+3V3" }
+      ]
+    },
+    {
+      "ref": "C25",
+      "capacitor": { "part": "a4320892-8cb0-4eec-b546-604709a9ef61", "pad": "1", "net": "3V3_OUT" },
+      "reason": "Both 22 uF capacitors filter the one VOUT connection shared by physical pads 4 and 5.",
+      "alternatives": [
+        { "part": "616a6e6e-9a2b-4e3d-b4c5-cb41c7184e82", "pad": "4", "net": "3V3_OUT" },
+        { "part": "616a6e6e-9a2b-4e3d-b4c5-cb41c7184e82", "pad": "5", "net": "3V3_OUT" }
+      ]
+    },
+    {
+      "ref": "C27",
+      "capacitor": { "part": "b89bef45-c7d5-4012-ab6b-fa2b3be2a350", "pad": "1", "net": "3V3_OUT" },
+      "reason": "Both 22 uF capacitors filter the one VOUT connection shared by physical pads 4 and 5.",
+      "alternatives": [
+        { "part": "616a6e6e-9a2b-4e3d-b4c5-cb41c7184e82", "pad": "4", "net": "3V3_OUT" },
+        { "part": "616a6e6e-9a2b-4e3d-b4c5-cb41c7184e82", "pad": "5", "net": "3V3_OUT" }
+      ]
+    }
+  ],
+  "excluded": [
+    { "ref": "C2", "reason": "Load capacitor on U2's 12 MHz crystal input." },
+    { "ref": "C5", "reason": "Unpopulated shunt capacitor on the ESP32 USB D- signal." },
+    { "ref": "C6", "reason": "Unpopulated shunt capacitor on the ESP32 USB D+ signal." },
+    { "ref": "C7", "reason": "Load capacitor on U2's 12 MHz crystal output." },
+    { "ref": "C12", "reason": "Power-on reset timing capacitor on U3 EN." },
+    { "ref": "C26", "reason": "Soft-start timing capacitor on U6 SS/TR." }
+  ]
+}
