@@ -12,6 +12,7 @@ import { WishEnergy } from './wishes.ts';
 import { diagnosis, type Conflict, type Diagnosis } from './diagnosis.ts';
 import { localFill, SchematicGrouping } from './grouping.ts';
 import { roleLinks } from './role-wishes.ts';
+import { OVERSHOOT } from './roles.ts';
 import { isGround, netWeights } from './nets.ts';
 import { repack } from './legalize.ts';
 import { accessRailPart, connectorRails, edgeRuns, nearestRail, railDistance, railPadInside, railPose } from './rails.ts';
@@ -83,7 +84,7 @@ interface Body {
 }
 type Position = Pick<Body, 'cx' | 'cy' | 'rot'>;
 type Spot = Position & { cost: number; quad: Pt[]; pins?: Pt[][] };
-interface Link { net: string; a: PadRef; b: PadRef; kind: 'signal' | 'decap'; strength?: number; reviewed?: boolean }
+interface Link { net: string; a: PadRef; b: PadRef; kind: 'signal' | 'decap'; strength?: number; reviewed?: boolean; limit?: number }
 interface Seg { net: string; a: Pt; b: Pt }
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
@@ -1093,6 +1094,7 @@ export class Sim {
     }
     for (const l of this.decaps) if (parts.includes(l.a.part) || parts.includes(l.b.part)) {
       const a = this.pad(l.a), b = this.pad(l.b); c += (DECAP_WEIGHT * (l.strength ?? 1) * this.weight(l.net)) * octLength(a.x - b.x, a.y - b.y);
+      if (l.limit !== undefined) c += OVERSHOOT * Math.max(0, Math.hypot(a.x - b.x, a.y - b.y) - l.limit);
     }
     for (const i of parts) if (this.b[i].rot % 90 && !this.availableRails(i)) c += 0.3 * this.params.detent; // 45s are fine, 90s are nicer
     if (this.settleGrouping && this.schematicGrouping) {

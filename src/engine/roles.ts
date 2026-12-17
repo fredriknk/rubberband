@@ -21,6 +21,9 @@ export interface PartRole {
  */
 export const REVIEWED_PULL: Record<Priority, number> = { required: 3, strong: 3, moderate: 2, weak: 1 };
 
+/** Cost per mm past a required target distance. Stronger than this starts to crowd out the other required parts. */
+export const OVERSHOOT = 6;
+
 const cap = (p: Part) => /^C\d/i.test(p.ref) && p.pads.length === 2;
 const chip = (p: Part) => /^U\d/i.test(p.ref) && p.pads.length >= 4;
 const metadata = (p: Part) => [p.value, p.footprint, p.symbol].filter(Boolean).join(' ');

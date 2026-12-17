@@ -7,7 +7,7 @@ import { compareIntent, evaluateIntent, summarizeIntent } from '../src/engine/ev
 import { intentSchema, validateIntent } from '../src/engine/intent-schema.ts';
 import type { Claim, DecouplingClaim, Intent, IntentDiagnostic } from '../src/engine/intent.ts';
 import { partRoles, resolveCapacitorPins } from '../src/engine/roles.ts';
-import { roleWishes } from '../src/engine/role-wishes.ts';
+import { roleLinks, roleWishes } from '../src/engine/role-wishes.ts';
 import { Sim } from '../src/engine/sim.ts';
 import type { Board, Pad, Part, Pose } from '../src/engine/types.ts';
 import { place } from '../scripts/place-worker.ts';
@@ -209,4 +209,14 @@ test('a group inside another needs no parent, and accepting an owner settles the
   applyReview(review, circuit, { changes: [{ owner: 'C2=U2.4' }] }, message => assert.fail(message));
   assert.deepEqual(review.claims.map(c => c.kind === 'decoupling' && [c.decision, c.target.partId, c.target.pad]), [['accepted', 'u2', '4']]);
   assert.equal(review.questions![0].decision, 'answered');
+});
+
+test('only a required distance is priced again once it is missed', () => {
+  const b = design(), limits = (more: Partial<DecouplingClaim>) => {
+    const board = { ...b, intent: compileIntent(b, circuitOf(b), intent(owns('c2', 'u2', '4', more))) };
+    return roleLinks(board, partRoles(board)).filter(l => l.reviewed).map(l => l.limit);
+  };
+  assert.deepEqual(limits({ priority: 'required', targetMm: 3 }), [3]);
+  assert.deepEqual(limits({ priority: 'required' }), [undefined]);
+  assert.deepEqual(limits({ priority: 'strong', targetMm: 3 }), [undefined]);
 });
