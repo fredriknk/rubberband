@@ -72,7 +72,7 @@ test('profile variants share work and explicit flags override defaults', () => {
   assert.throws(() => profilePlan({ ...flags, weight: ['USB*=2'], 'no-critical': true }), /conflicts/);
 });
 
-test('low-cost tolerates some extra track, and preserve requires an improved original score', () => {
+test('low-cost tolerates some extra track, and preserve requires a lower score at equal fault rank', () => {
   const rows = [row('long', 0.5, route({ track_mm: 130, vias: 0, score: 130 })),
     row('short', 4), row('fewer-vias', 2, route({ track_mm: 109, vias: 2, score: 119 }))];
   assert.deepEqual(rankProfile('low-cost', rows, false).map(r => r.name), ['fewer-vias', 'short', 'long']);
@@ -81,6 +81,15 @@ test('low-cost tolerates some extra track, and preserve requires an improved ori
   assert.equal(choices.layouts[0].row.name, 'fewer-vias');
   assert.deepEqual(selectLayouts(board, rows, preserve, route({ score: 100 })).unavailable, ['preserve']);
   assert.deepEqual(selectLayouts(board, rows, preserve).layouts, []);
+});
+
+test('preserve accepts better fault rank regardless of routing score', () => {
+  const preserve = profilePlan({ ...flags, profile: ['preserve'] });
+  const repaired = row('repaired', 3, route({ score: 150 }));
+  const open = row('open', 1, route({ score: 90, unrouted: 1 }));
+  const original = route({ score: 100, unrouted: 1 });
+  assert.equal(selectLayouts(board, [open, repaired], preserve, original).layouts[0].row, repaired);
+  assert.deepEqual(selectLayouts(board, [open], preserve, route({ score: 100 })).unavailable, ['preserve']);
 });
 
 test('alternatives give each profile a turn and exclude near duplicates and worse faults', () => {

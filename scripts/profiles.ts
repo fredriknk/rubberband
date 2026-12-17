@@ -143,8 +143,9 @@ export function selectLayouts<T extends Layout & { result: RouteScore }>(board: 
   const unavailable: ProfileName[] = [];
   const ranked = plan.names.flatMap(profile => {
     const ordered = rankProfile(profile, rows, plan.weighted(profile));
-    const eligible = profile === 'preserve' ? ordered.filter(r => original && r.result.score < original.score &&
-      compareFaults(r.result, original) <= 0 && compareFaults(r.result, ordered[0].result) === 0) : ordered;
+    const eligible = profile === 'preserve' ? ordered.filter(r => original &&
+      (compareFaults(r.result, original) || r.result.score - original.score) < 0 &&
+      compareFaults(r.result, ordered[0].result) === 0) : ordered;
     if (!eligible.length) unavailable.push(profile);
     return eligible.length ? [{ profile, rows: eligible }] : [];
   });
