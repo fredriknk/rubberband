@@ -65,6 +65,8 @@ Open `scores/report.html` for the run status, metrics, route results and a previ
 
 The full-routing success rate, time to first fault-free route and median score describe generated layouts. The report summarizes the original and any comparison boards separately. Failed attempts include quick and full routes, including adaptive retries. Timeouts also count as failures.
 
+For the winning placement, the report counts eligible, assigned and unresolved bypass capacitors. It measures the mean, median, 95th percentile and longest distance to the exact supply pins chosen during placement and names the pair with the longest distance.
+
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--tries N` | 8 | Placements per variant |

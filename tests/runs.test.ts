@@ -17,8 +17,10 @@ const poses = [{ x: 2, y: 2, rot: 0 }, { x: 6, y: 2, rot: 0 }];
 const board: Board = {
   name: 'test', outline: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 }],
   starts: { human: poses }, parts: [
-    { id: 'C1', ref: 'C1', value: '', side: 'F', locked: false, body, pads: [pad] },
-    { id: 'U1', ref: 'U1', value: '', side: 'B', locked: false, body, pads: [pad, { ...pad, x: -1 }] },
+    { id: 'C1', ref: 'C1', value: '100n', side: 'F', locked: false, body, pads: [pad, { ...pad, num: '2', net: 'GND', x: 1 }] },
+    { id: 'U1', ref: 'U1', value: '', side: 'B', locked: false, body, pads: [
+      { ...pad, num: '14' }, { ...pad, num: '15', x: -1 }, { ...pad, num: '16', net: 'GND' }, { ...pad, num: '17', net: 'IO' },
+    ] },
   ], schematic: { owners: [{ part: 0, pin: 0, owner: 1, ownerPin: 0 }], near: [], sheets: [] },
 };
 const placement = (name = 'a', legal = true): PlacementRecord =>
@@ -140,7 +142,7 @@ test('screening falls back to the candidates with the fewest preflight faults', 
   assert.equal(result.audited, 1);
 });
 
-test('metrics use completed measurements and the nearest owner pad on the same net', () => {
+test('metrics use completed measurements and the chosen owner pin', () => {
   const [a, b] = candidates('a', 'b');
   Object.assign(a, { variant: 'gap', fast: success(4), result: success(8), finishedSeconds: 12, roughRank: 3 });
   Object.assign(b, { variant: 'gap', fast: success(5, 1), rejection: reject(1), result: success(10, 1), audited: true });
@@ -150,7 +152,13 @@ test('metrics use completed measurements and the nearest owner pad on the same n
   assert.equal(data.timeToFirstFaultFreeSeconds, 12);
   assert.equal(data.bestScore, 8);
   assert.equal(data.medianScore, 9);
-  assert.equal(data.capacitorPadDistanceMm, 3);
+  // C1.1 is assigned to U1.14 (4 mm). The other VCC pin U1.15 is closer (3 mm).
+  assert.equal(data.capacitorPadDistanceMm, 4);
+  assert.equal(data.capacitorPadDistanceMedianMm, 4);
+  assert.equal(data.capacitorPadDistanceP95Mm, 4);
+  assert.equal(data.capacitorPadDistanceMaxMm, 4);
+  assert.equal(data.worstCapacitorPair, 'C1.1 to U1.14');
+  assert.deepEqual([data.eligibleCapacitors, data.assignedCapacitors, data.unresolvedCapacitors], [1, 1, 0]);
   assert.equal(data.roughRankOfFullWinner, 3);
   assert.equal(data.roughRankOfQuickWinner, 3);
   assert.equal(data.utilizationFront, 0.04);
