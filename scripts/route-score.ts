@@ -15,7 +15,7 @@ import { layoutMeasures, placementPreference, profilePlan, rankProfile, selectLa
 import type { LayoutRow } from './profiles.ts';
 import { scramble } from './scramble.ts';
 import { distinctLayouts, findRoughRouter, rank as roughRank, shortlist } from './rough.ts';
-import { boardInputs, constraintsFile, createRouting, preview, routingFlags, saveBest, sidecar, writeJson } from './routing.ts';
+import { boardInputs, constraintsFile, createRouting, preview, routingFlags, runScript, saveBest, sidecar, writeJson } from './routing.ts';
 import type { RouteMode } from './routing.ts';
 import { byFast, byFull, openRun, runDirectory, screen, winner } from './runs.ts';
 import type { Job, PlacementRecord } from './runs.ts';
@@ -85,7 +85,11 @@ const names = [...baseline, ...work].map(j => j.name.toLowerCase());
 if (new Set(names).size !== names.length || names.some(n => !/^[\w.-]+$/.test(n))) throw new Error('layout names must be unique and filename-safe');
 
 const out = resolve(directory ?? runDirectory(input));
-const routing = createRouting(out, input, v, { rough, record: true });
+const routing = createRouting(out, input, v, { rough, record: true, run: async (...args) => {
+  const result = await runScript(...args);
+  return args[0] === 'route.py' && !result.ok && 'hung' in result && result.hung
+    ? { ...result, stderr: result.stderr + '\nTimeout (KiCad process)' } : result;
+} });
 const addBoard = (label: string, file: string) => boardInputs(file).map((f, n) => [label + (n ? ':' + f.slice(f.lastIndexOf('.')) : ''), f]);
 const inputFiles = { board: input, placement: resolve(json),
   ...Object.fromEntries([...sources].flatMap(([name, f]) => addBoard('baseline:' + name, f))),

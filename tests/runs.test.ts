@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -89,6 +89,15 @@ test('resuming adaptive routing charges parallel attempts once and retries inter
   assert.equal(bestAttempt(b), undefined);
   assert.equal(ordinaryBudget(3, 2, 200), 402);
   assert.equal(ordinaryBudget(0, 2, 200), 0);
+  const timeout = { failed: true as const, error: 'router failed', exit: 'timeout' };
+  a.attempts!.push({ ...attempt, result: timeout }, { ...attempt, result: success(30), finishedSeconds: 5 });
+  a.finishedSeconds = 8;
+  const failed = { name: 'c', board: '', variant: 'test', result: timeout, attempts: [{ ...attempt, result: timeout }] };
+  const data = metrics(board, [], [], [a, b, failed, { ...failed, variant: undefined }]);
+  assert.equal(data.faultFreeFullRoutingRate, 0.5);
+  assert.equal(data.timeToFirstFaultFreeSeconds, 5);
+  assert.equal(data.failedRouteAttempts, 2);
+  assert.equal(data.timedOutRouteAttempts, 2);
   resumed.finish('completed');
 });
 
@@ -134,7 +143,7 @@ test('screening falls back to the candidates with the fewest preflight faults', 
 test('metrics use completed measurements and the nearest owner pad on the same net', () => {
   const [a, b] = candidates('a', 'b');
   Object.assign(a, { variant: 'gap', fast: success(4), result: success(8), finishedSeconds: 12, roughRank: 3 });
-  Object.assign(b, { fast: success(5, 1), rejection: reject(1), result: success(10, 1), audited: true });
+  Object.assign(b, { variant: 'gap', fast: success(5, 1), rejection: reject(1), result: success(10, 1), audited: true });
   const data = metrics(board, [placement(), placement('b', false)], [a, b], [a, b]);
   assert.equal(data.legalPlacementRate, 0.5);
   assert.equal(data.faultFreeFullRoutingRate, 0.5);
@@ -150,6 +159,23 @@ test('metrics use completed measurements and the nearest owner pad on the same n
   assert.equal(data.falseRejections, 0);
   assert.equal(data.estimatedRoutingSecondsSaved, 10);
   assert.equal(metrics(board, [], [], []).medianScore, null);
+});
+
+test('clean references do not count as generated routing successes', t => {
+  const dir = temporary(t), source = join(dir, 'source.kicad_pcb');
+  writeFileSync(source, 'board');
+  const run = openRun(join(dir, 'run'), { command: 'route-score', args: [], board, inputFiles: { board: source },
+    tools: {}, settings: {} });
+  run.results.push({ name: 'human', board: source, result: success(1), finishedSeconds: 2 },
+    { name: 'comparison', board: source, result: success(2), finishedSeconds: 3 },
+    { name: 'gap-seed1', board: source, variant: 'gap', result: success(10, 1), finishedSeconds: 4 });
+  run.finish('completed');
+  const data = readJson<ReturnType<typeof metrics>>(run.path('metrics.json'));
+  assert.equal(data.faultFreeFullRoutingRate, 0);
+  assert.equal(data.timeToFirstFaultFreeSeconds, null);
+  assert.equal(data.medianScore, 10);
+  assert.match(data.referenceRoutes!, /human .*fault-free.*comparison .*fault-free/);
+  assert.match(readFileSync(run.path('report.html'), 'utf8'), /reference routes<\/dt><dd>human \(score 1, 0 hard/);
 });
 
 test('routing cache restores artifacts, includes tool inputs and options, and skips failures', async t => {

@@ -63,6 +63,8 @@ node scripts/route-score.ts board.json my.kicad_pcb scores --pin H --start rando
 
 Open `scores/report.html` for the run status, metrics, route results and a preview. The winning placement is in `scores/best/board.kicad_pcb`, with its project, any custom rules, DRC and SVG. `placements.json` records every placement try, `screened.json` records quick routes and preflight rejects, and `results.json` records full routes. Leave out `scores` to create a new folder under `runs/<date>-<board>-NNN`.
 
+The full-routing success rate, time to first fault-free route and median score describe generated layouts. The report summarizes the original and any comparison boards separately. Failed attempts include quick and full routes, including adaptive retries. Timeouts also count as failures.
+
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--tries N` | 8 | Placements per variant |

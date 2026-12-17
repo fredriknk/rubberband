@@ -5,7 +5,7 @@ import { basename, join } from 'node:path';
 import { toWorld } from '../src/engine/geometry.ts';
 import { boardArea } from '../src/engine/shrink.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
-import { compareRoutes, isFaultFree } from './ranking.ts';
+import { compareRoutes, faults, isFaultFree } from './ranking.ts';
 import { atomicWrite, digest, hash, protectInput, readJson, safeError, writeJson } from './routing.ts';
 import type { RoutingResult } from './routing.ts';
 import type { Criterion } from './rough.ts';
@@ -105,11 +105,24 @@ export const winner = (jobs: Job[]) => jobs.filter(j => j.variant !== undefined 
 
 export function metrics(board: Board, placements: PlacementRecord[], screened: Job[], results: Job[], hasConstraints = true,
   bestLayout: Job | null = winner(results) ?? null) {
-  const routed = results.filter(j => j.result), scored = routed.flatMap(j => j.result && !j.result.failed ? [j.result] : []);
+  const routed = results.filter(j => j.result);
+  const generated = routed.filter(j => j.variant !== undefined);
+  const scored = generated.flatMap(j => j.result && !j.result.failed ? [j.result] : []);
+  const references = routed.filter(j => j.variant === undefined).map(j => {
+    const r = j.result!, { hard, violations, unrouted } = faults(r);
+    return j.name + (r.failed ? ' (failed: ' + r.error + ')' :
+      ` (score ${r.score}, ${hard} hard, ${violations} violations, ${unrouted} open, ${isFaultFree(r) ? 'fault-free' : 'faults present'})`);
+  });
+  const attempts = [
+    ...screened.filter(j => j.variant !== undefined).map(j => j.fast),
+    ...results.filter(j => j.variant !== undefined).flatMap(j => j.attempts?.length
+      ? j.attempts.filter(a => !a.interrupted).map(a => a.result) : [j.result]),
+  ];
+  const failed = attempts.filter(r => r?.failed && !r.rejected && !r.budgetExpired);
   const best = bestLayout, bestRoute = best?.result;
-  const clean = routed.filter(j => isFaultFree(j.result!));
-  const cleanTimes = clean.flatMap(j => j.attempts
-    ? j.attempts.flatMap(a => a.result && isFaultFree(a.result) && a.finishedSeconds !== undefined ? [a.finishedSeconds] : [])
+  const clean = generated.filter(j => isFaultFree(j.result!));
+  const cleanTimes = clean.flatMap(j => j.attempts?.length
+    ? j.attempts.flatMap(a => !a.interrupted && a.result && isFaultFree(a.result) && a.finishedSeconds !== undefined ? [a.finishedSeconds] : [])
     : j.finishedSeconds === undefined ? [] : [j.finishedSeconds]);
   const quickWinner = screened.filter(j => j.fast && !j.fast.failed && j.override !== 'audit').sort(byFast)[0];
   const comparisonWinner = (mode: 'rough' | 'diverse') =>
@@ -126,10 +139,13 @@ export function metrics(board: Board, placements: PlacementRecord[], screened: J
     sum + (part.side === side ? extent(part.body) : (part.through ?? []).reduce((total, box) => total + extent(box), 0)), 0) / area : null;
   return {
     legalPlacementRate: rate(placements.filter(p => p.legal).length, placements.length),
-    faultFreeFullRoutingRate: rate(clean.length, routed.length),
+    faultFreeFullRoutingRate: rate(clean.length, generated.length),
     timeToFirstFaultFreeSeconds: cleanTimes.length ? Math.min(...cleanTimes) : null,
     bestScore: bestRoute && !bestRoute.failed ? bestRoute.score : null,
     medianScore: median(scored.map(r => r.score)),
+    referenceRoutes: references.join('; ') || null,
+    failedRouteAttempts: failed.length,
+    timedOutRouteAttempts: failed.filter(r => r?.failed && (r.exit === 'timeout' || /^timeout\b|\btimed out\b/im.test(r.error))).length,
     criticalNetLengthMm: bestRoute && !bestRoute.failed ? bestRoute.critical ?? null : null,
     criticalNetVias: bestRoute && !bestRoute.failed && bestRoute.critical !== undefined
       ? Object.entries(bestRoute.net_vias ?? {}).reduce((total, [net, n]) => total + (board.weights && Object.hasOwn(board.weights, net) ? n : 0), 0) : null,
