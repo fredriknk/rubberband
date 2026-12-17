@@ -1,5 +1,7 @@
 # Development
 
+The [design intent implementation plan](design-intent-plan.md) covers AI-assisted schematic preparation, scoring, flexible groups and routing checks. It describes proposed work.
+
 ## Checks
 
 ```powershell

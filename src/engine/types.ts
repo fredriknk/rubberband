@@ -5,6 +5,7 @@
  *   Y = y - px*sin(r) + py*cos(r)
  */
 import type { Keepout } from './constraint-schema.ts';
+import type { CompiledIntent } from './intent.ts';
 
 export interface Pt { x: number; y: number }
 export interface Pose { x: number; y: number; rot: number }
@@ -20,6 +21,8 @@ export interface RuleArea {
 }
 
 export interface Pad {
+  /** KiCad pad UUID, only in boards exported together with a circuit file. */
+  id?: string;
   num: string;
   /** Empty string when the pad is not connected. */
   net: string;
@@ -95,6 +98,8 @@ export interface Board {
   ruleAreas?: RuleArea[];
   parts: Part[];
   schematic?: SchematicHints;
+  /** Reviewed design intent, resolved for this export. Absent unless asked for. */
+  intent?: CompiledIntent;
   /** Schematic sheets used more than once. Each lists its copies as part indices, matching parts at the same place. */
   repeats?: number[][][];
   /** Named pose sets, each parallel to `parts`. Always has `human`; fixtures also have `scramble1`, `scramble2`. */
