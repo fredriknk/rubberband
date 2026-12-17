@@ -224,9 +224,9 @@ def load(root, *, details=False, unreadable=None):
             unit = int(value(instance if details else [], "unit", value(item, "unit", 1)))
             fields = {}
             if details:
-                for key, name in FIELD_NAMES.items():
+                for key, field in FIELD_NAMES.items():
                     if v := property_value(item, key) or property_value(lib, key):
-                        fields[name] = v
+                        fields[field] = v
                 for p in children(item, "property"):
                     key = p[1].casefold()
                     if p[2] and key not in FIELD_NAMES and not key.startswith("ki_") and key not in (

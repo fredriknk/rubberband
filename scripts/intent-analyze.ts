@@ -192,6 +192,8 @@ function settings(claim: Claim) {
     !['kind', 'name', 'members', 'paths', 'a', 'b'].includes(k)));
 }
 
+const within = (a: string[], b: string[]) => a.length < b.length && a.every(id => b.includes(id));
+
 function reconcile(proposal: Intent, model: Claim[], circuit: Circuit, warn: (s: string) => void) {
   const parts = new Map(circuit.parts.map(p => [p.id, p])), board = circuitBoard(circuit);
   const claims: Claim[] = [], bySubject = new Map<string, Claim[]>(), byMember = new Map<string, Claim[]>();
@@ -233,13 +235,14 @@ function reconcile(proposal: Intent, model: Claim[], circuit: Circuit, warn: (s:
       return ids;
     };
     const overlap = c.kind === 'group' ? c.members.flatMap(m => byMember.get(m) ?? []) : [];
-    const conflicts = [...new Set([...same, ...exact, ...overlap])].filter(p => !ancestors(c).has(p.id) && !ancestors(p).has(c.id));
+    const conflicts = [...new Set([...same, ...exact, ...overlap])].filter(p => !ancestors(c).has(p.id) && !ancestors(p).has(c.id) &&
+      !(c.kind === 'group' && p.kind === 'group' && (within(c.members, p.members) || within(p.members, c.members))));
     for (const p of conflicts) {
       const why = 'Conflicting alternatives for review. ' + p.label + ' [' + p.id + '] and ' + c.label + ' [' + c.id + '].';
       appendNote(p, why);
       appendNote(c, why);
       warn(why);
-      (proposal.questions ??= []).push({ id: stableId('conflict', [p.id, c.id].sort().join('/')), text: 'Which of these suggestions fits the design?',
+      (proposal.questions ??= []).push({ id: stableId('conflict', [p.id, c.id].sort().join('/')), text: 'Which fits the design, ' + p.label + ' or ' + c.label + '?',
         affects: [p.id, c.id], suggestion: why, decision: 'open', consequence: 'Leave the conflicting choices proposed until the intended relationship is confirmed.' });
     }
     claims.push(c);

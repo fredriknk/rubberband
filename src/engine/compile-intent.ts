@@ -128,7 +128,11 @@ export function compileIntent(board: Board, circuit: Circuit, intent: Intent, { 
       const above = ancestors(claim.id);
       if (claim.parent && groupClaims.get(claim.parent)?.decision !== 'accepted') throw new Invalid('parent', 'parent', 'The parent ' + JSON.stringify(claim.parent) + ' is not an accepted group.');
       claim.externals?.forEach((t, k) => terminal(t, 'externals[' + k + ']'));
-      for (const i of members) for (const other of groupsOf.get(i) ?? []) if (!above.includes(other) && !ancestors(other).includes(claim.id))
+      // A group entirely inside another is one level down, whether or not it names its parent.
+      const within = (a: string[], b: string[]) => a.length < b.length && a.every(id => b.includes(id));
+      const nested = (other: string) => above.includes(other) || ancestors(other).includes(claim.id) ||
+        within(claim.members, groupClaims.get(other)!.members) || within(groupClaims.get(other)!.members, claim.members);
+      for (const i of members) for (const other of groupsOf.get(i) ?? []) if (!nested(other))
         throw new Invalid('overlap', 'members', board.parts[i].ref + ' is also in ' + other + '. A part has one group at each level.');
       for (const i of members) groupsOf.set(i, [...groupsOf.get(i) ?? [], claim.id]);
       if (claim.deformation === 'rigid') report('warning', 'rigid', 'Rigid groups are kept close, but not rigid. Use lockedGroups in the constraints file to enforce it.', claim.id);

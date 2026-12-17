@@ -121,10 +121,12 @@ function ownerClaim(input: string, circuit: Circuit): DecouplingClaim {
 
 export function reviewer(intent: Intent, circuit: Circuit) {
   const board = circuitBoard(circuit), parts = new Map(circuit.parts.map(p => [p.id, p]));
+  const answer = (q: Question, text: string) => { q.answer = text; q.decision = 'answered'; };
   const save = (claim: Claim, decision: Claim['decision'], reason: string, original?: Claim, replaceOwner = false) => {
     const c = refreshLabel({ ...claim, decision, evidence: [...claim.evidence, { source: 'designer', reason }] }, parts);
     const removed = new Set(intent.claims.filter(p => p.id === original?.id || relationship(p) === relationship(c) ||
-      replaceOwner && p.decision === 'accepted' && subject(p) === subject(c)).map(p => p.id));
+      (replaceOwner && p.decision === 'accepted' || decision === 'accepted' && c.kind === 'decoupling' && p.decision === 'proposed') &&
+      subject(p) === subject(c)).map(p => p.id));
     const claims = [...intent.claims.filter(p => !removed.has(p.id)), c];
     checkedIntent({ ...intent, claims });
     if (decision === 'accepted' || decision === 'rejected') {
@@ -140,7 +142,10 @@ export function reviewer(intent: Intent, circuit: Circuit) {
       if (errors.length) throw new Error(errors.map(d => d.message).join(' '));
     }
     intent.claims = claims;
-    for (const q of intent.questions ?? []) q.affects = [...new Set(q.affects.map(id => removed.has(id) ? c.id : id))];
+    for (const q of intent.questions ?? []) {
+      q.affects = [...new Set(q.affects.map(id => removed.has(id) ? c.id : id))];
+      if (decision === 'accepted' && q.decision === 'open' && q.id.startsWith('owner-') && q.affects.includes(c.id)) answer(q, c.label ?? c.id);
+    }
   };
   const setDecision = (claim: Claim, decision: Claim['decision']) => {
     if (claim.decision === decision) return;
@@ -152,7 +157,6 @@ export function reviewer(intent: Intent, circuit: Circuit) {
     if (current?.decision === 'accepted') return;
     save(current ?? c, 'accepted', 'Supply pin assigned by the designer.', current, true);
   };
-  const answer = (q: Question, text: string) => { q.answer = text; q.decision = 'answered'; };
   const edit = (original: Claim, raw: unknown) => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Enter a complete claim as JSON.');
     const c = checkedIntent({ ...intent, claims: [{ ...raw, id: original.id, decision: 'proposed' }] }).claims[0];

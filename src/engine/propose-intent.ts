@@ -310,9 +310,14 @@ export function proposeIntent(circuit: Circuit, decisions: readonly Claim[] = []
   owners(g, add, ask, byPart, rejectedOwners);
   stages(g, add, ask);
   interfaces(g, add);
+  const names = new Map(circuit.sheets.map(s => [s.path, s.name]));
+  const sheetName = (path: string) => {
+    const name = names.get(path) ?? 'Repeated sheet';
+    return circuit.repeats.flat().filter(p => (names.get(p) ?? 'Repeated sheet') === name).length > 1 ? name + ' ' + path.slice(-4) : name;
+  };
   for (const sheet of [...new Set(circuit.repeats.flat())].sort()) {
     const members = g.parts.filter(p => p.sheet === sheet || !p.sheet && p.symbols.some(s => s.sheet === sheet)).map(p => p.id);
-    if (members.length > 1) add<GroupClaim>({ kind: 'group', name: (circuit.sheets.find(s => s.path === sheet)?.name ?? 'Repeated sheet') + ' ' + sheet,
+    if (members.length > 1) add<GroupClaim>({ kind: 'group', name: sheetName(sheet),
       role: 'repeated-sheet', members, cohesion: 'loose', deformation: 'flexible', confidence: 0.65,
       evidence: [{ source: 'schematic', instance: sheet, reason: 'Members drawn in the same repeated sheet instance' }] });
   }

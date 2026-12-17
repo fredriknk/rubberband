@@ -11,6 +11,7 @@ import { roleWishes } from '../src/engine/role-wishes.ts';
 import { Sim } from '../src/engine/sim.ts';
 import type { Board, Pad, Part, Pose } from '../src/engine/types.ts';
 import { place } from '../scripts/place-worker.ts';
+import { applyReview } from '../scripts/intent-review.ts';
 import { layoutMeasures, rankProfile } from '../scripts/profiles.ts';
 import { compileConstraints } from '../src/engine/constraints.ts';
 
@@ -161,4 +162,15 @@ test('the intent profile prefers the reviewed assignment at equal faults, and a 
   assert.deepEqual(rankProfile('balanced', layouts, false).map(r => r.name), ['a', 'b']);
   layouts[1].result = route(90, 1);
   assert.deepEqual(rankProfile('intent', layouts, false).map(r => r.name), ['a', 'b']);
+});
+
+test('a group inside another needs no parent, and accepting an owner settles the rest', () => {
+  const b = design(), circuit = circuitOf(b);
+  const group = (id: string, members: string[]): Claim => ({ id, kind: 'group', name: id, decision: 'accepted', evidence, members });
+  assert.deepEqual(codes(b, group('channel', ['u1', 'c1', 'c2']), group('stage', ['u1', 'c1'])), []);
+  const review: Intent = { ...intent(owns('c2', 'u1', '1', { decision: 'proposed' })), questions: [
+    { id: 'owner-c2', text: 'Which pin?', affects: ['c2-u1'], consequence: 'None.', decision: 'open' }] };
+  applyReview(review, circuit, { changes: [{ owner: 'C2=U2.4' }] }, message => assert.fail(message));
+  assert.deepEqual(review.claims.map(c => c.kind === 'decoupling' && [c.decision, c.target.partId, c.target.pad]), [['accepted', 'u2', '4']]);
+  assert.equal(review.questions![0].decision, 'answered');
 });
