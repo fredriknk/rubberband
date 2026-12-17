@@ -16,10 +16,10 @@ const capabilities: Record<ClaimKind, Pick<Coverage, 'placement' | 'routing' | '
   decoupling: { placement: 'guided', routing: 'not-applicable', check: 'supported' },
   group: { placement: 'guided', routing: 'not-applicable', check: 'unsupported', reason: 'Group spread is reported, not judged.' },
   relationship: { placement: 'guided', routing: 'not-applicable', check: 'supported' },
-  power: { placement: 'unsupported', routing: 'unsupported', check: 'unsupported', reason: 'Track widths are not checked yet.' },
-  interface: { placement: 'unsupported', routing: 'unsupported', check: 'unsupported', reason: 'Paths are not measured yet.' },
+  power: { placement: 'unsupported', routing: 'unsupported', check: 'supported', reason: 'The routed board is checked for track width and ground connectivity.' },
+  interface: { placement: 'unsupported', routing: 'unsupported', check: 'supported', reason: 'The routed board is checked for path length, matching and approved track geometry.' },
   access: { placement: 'unsupported', routing: 'not-applicable', check: 'unsupported', reason: 'Access space is not checked yet.' },
-  isolation: { placement: 'unsupported', routing: 'unsupported', check: 'unsupported', reason: 'Use the isolation constraint to enforce this.' },
+  isolation: { placement: 'unsupported', routing: 'unsupported', check: 'supported', reason: 'Copper separation is measured on the routed board with saved fills.' },
 };
 
 class Invalid extends Error {
