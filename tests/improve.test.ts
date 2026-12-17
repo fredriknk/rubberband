@@ -124,7 +124,7 @@ test('keeps the best ranked layout and skips near duplicates in the beam', async
   assert.equal(history[1].trials.find(t => t.candidate.id === 'child-2')?.full, undefined);
 });
 
-test('moves a functional group rigidly and holds a distant part still', () => {
+test('rigid and flexible group repairs use the same parent and hold distant parts still', async () => {
   const poses = [{ x: 4, y: 7, rot: 0 }, { x: 7, y: 7, rot: 0 }, { x: 23, y: 7, rot: 0 }];
   const board: Board = { name: 'repair fixture', starts: { human: poses },
     outline: [{ x: 0, y: 0 }, { x: 28, y: 0 }, { x: 28, y: 14 }, { x: 0, y: 14 }],
@@ -135,8 +135,17 @@ test('moves a functional group rigidly and holds a distant part still', () => {
   compiled.detected[1] = { role: 'power-stage', group: 0, reason: 'fixture' };
   const fault: RouteFault = { kind: 'clearance', parts: ['U1'], nets: [], pins: [],
     blockers: [], endpoints: [{ ...poses[0], part: 'U1', kind: 'Pad', net: '' }] };
-  const propose = repairProposer(board, compiled, [false, false, false], {}, faultHistory(), [], false);
-  const child = propose({ id: 'start', poses }, { ...result(300), violations: 1, fault_details: [fault] }, 1, false);
+  const attempts: Attempt[] = [];
+  const propose = repairProposer(board, compiled, [false, false, false], {}, faultHistory(), attempts, false);
+  const before = { ...result(300), violations: 1, fault_details: [fault] };
+  const { history } = await improve({ id: 'start', poses }, { ...options, rounds: 1, children: 2 },
+    (parent, seed) => propose(parent.candidate, parent.full, seed, false),
+    async candidate => candidate.variant === 'flex group' ? { ...result(200), fault_details: [] } : before);
+  const [child, flex] = history[1].trials.map(t => t.candidate);
+  assert.deepEqual(attempts.map(a => [a.parent, a.strategy, a.outcome]), [
+    ['start', 'move group', 'still present'], ['start', 'flex group', 'cleared'],
+  ]);
+  assert.deepEqual(flex.poses[2], poses[2]);
   assert.equal(child?.variant, 'move group');
   const [chip, inductor, distant] = child!.poses;
   assert.deepEqual(distant, poses[2]);
