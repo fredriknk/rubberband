@@ -32,5 +32,3 @@ export function withCriticalScore<T extends CriticalRoute & { score: number }>(r
   }
   return { ...plain, nets, net_vias, critical, critical_score: route.score + adjustment };
 }
-
-export const routedRank = (route: CriticalRoute & { score: number }) => route.critical_score ?? route.score;

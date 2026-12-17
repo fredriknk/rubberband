@@ -25,14 +25,16 @@ The WebAssembly test needs `npm run build:router` first, which needs `rustup tar
 | Folder | Contents |
 | --- | --- |
 | `src/engine` | Placement engine in TypeScript, with no dependencies. Runs in Node and the browser |
-| `src/ui` | The demo. `npm run build` packs it into one HTML file |
+| `src/ui` | The placement editor. `npm run build` packs it into one HTML file |
 | `scripts` | Command-line tools. `pool.ts` shares the processor between them |
 | `router` | Rough router in Rust, as a command-line tool and as WebAssembly |
 | `kicad` | Everything that reads or writes KiCad files, run with KiCad's Python |
 | `boards` | Sample boards |
 | `tests` | Tests for the engine and scripts. The KiCad tests are in `kicad/test_*.py` |
 
-In the engine, start with `sim.ts` (forces, settling and moves) and `geometry.ts` (bands, overlaps and the placement score). `rails.ts` handles connectors on edges, `grouping.ts` schematic hints, `blocks.ts` repeated sheets and `shrink.ts` board sizes.
+In the engine, start with `sim.ts` (forces, settling and moves) and `geometry.ts` (bands, overlaps and the placement score). `rails.ts` handles connectors on edges, `grouping.ts` schematic hints, `blocks.ts` repeated sheets and `shrink.ts` board sizes. `constraints.ts` compiles a constraints file, `roles.ts` recognises what parts are for, and `legalize.ts` repacks crowded boards.
+
+In the scripts, `routing.ts` runs and caches routes, `ranking.ts` orders them, `runs.ts` records a search and `repair.ts` turns routing faults into moves.
 
 ## Experimental: tracks that push parts
 
@@ -58,4 +60,5 @@ It does not beat trying more random placements so far. `--rounds 0` gives the sa
 - Getters often return live references, not copies.
 - `PCB_TRACK(track)` makes an item without a net. Create it with `PCB_TRACK(board)` and set the layer, net and width.
 - Teardrops are stored as zones. Skip them with `IsTeardropArea()`.
+- KiCad's zone filler can wait on itself forever. It depends on the board: the same tracks and pours hang every time, also without other copies running. `route.py` fills in a separate process and falls back to one pour at a time.
 - KiCad now and then hangs when many copies run at once. `pool.ts` stops and retries such a script once.

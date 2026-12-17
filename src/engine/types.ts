@@ -4,9 +4,20 @@
  *   X = x + px*cos(r) + py*sin(r)
  *   Y = y - px*sin(r) + py*cos(r)
  */
+import type { Keepout } from './constraint-schema.ts';
+
 export interface Pt { x: number; y: number }
 export interface Pose { x: number; y: number; rot: number }
 export interface Box { x0: number; y0: number; x1: number; y1: number }
+export interface RuleArea {
+  id: string;
+  name: string;
+  owner?: string;
+  defaultOwner?: string;
+  box?: Box;
+  points?: Pt[];
+  keepouts: Keepout[];
+}
 
 export interface Pad {
   num: string;
@@ -16,6 +27,10 @@ export interface Pad {
   x: number; y: number;
   /** Axis-aligned size in the part's own unrotated frame. */
   w: number; h: number;
+  /** Local copper outlines, keyed by copper layer. An empty map identifies a non-copper pad. */
+  copper?: Record<string, Pt[][]>;
+  /** Through-hole copper on legacy boards without explicit copper outlines. */
+  through?: boolean;
 }
 
 export interface Part {
@@ -23,6 +38,9 @@ export interface Part {
   id: string;
   ref: string;
   value: string;
+  footprint?: string;
+  symbol?: string;
+  antennaKeepout?: Box;
   side: 'F' | 'B';
   /** Locked in KiCad. */
   locked: boolean;
@@ -70,6 +88,11 @@ export interface Board {
   rules?: { track: number; clearance: number; via: number };
   /** Explicit net weights for priority placement, in place of automatic detection. */
   weights?: Record<string, number>;
+  constraints?: unknown;
+  keepouts?: Keepout[];
+  clearances?: Record<string, number>;
+  nets?: string[];
+  ruleAreas?: RuleArea[];
   parts: Part[];
   schematic?: SchematicHints;
   /** Schematic sheets used more than once. Each lists its copies as part indices, matching parts at the same place. */

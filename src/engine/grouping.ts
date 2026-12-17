@@ -8,6 +8,28 @@ const D2R = Math.PI / 180;
 interface Body { cx: number; cy: number; rot: number; hw: number; hh: number; area: number }
 interface Near { a: number; b: number; weight: number }
 interface Sheet { parts: number[]; radius: number; x: number; y: number }
+export type Strength = 'strong' | 'moderate' | 'weak';
+
+export function localFill(bodies: (Body & { side?: string })[]): number[] {
+  const size = 8, cells = new Map<string, number>();
+  const key = (x: number, y: number, side?: string) => x + ':' + y + ':' + (side ?? '');
+  for (const b of bodies) {
+    const x = Math.floor(b.cx / size), y = Math.floor(b.cy / size), k = key(x, y, b.side);
+    cells.set(k, (cells.get(k) ?? 0) + Math.min(b.area, size * size));
+  }
+  return bodies.map(b => {
+    const x = Math.floor(b.cx / size), y = Math.floor(b.cy / size);
+    let area = (cells.get(key(x, y, b.side)) ?? 0) - Math.min(b.area, size * size);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      if (dx || dy) area += 0.25 * (cells.get(key(x + dx, y + dy, b.side)) ?? 0);
+    }
+    return area / (3 * size * size);
+  });
+}
+
+export function groupingPressure(strength: Strength, fill: number): number {
+  return strength === 'strong' ? 1 : 1 / (1 + (strength === 'weak' ? 6 : 3) * fill);
+}
 
 function span(b: Body, x: number, y: number): number {
   const c = Math.cos(b.rot * D2R), s = Math.sin(b.rot * D2R);
@@ -28,9 +50,11 @@ export class SchematicGrouping {
   private readonly membership: (Sheet | undefined)[];
   private readonly sheets: Sheet[];
   private readonly near: Near[];
+  private fill: number[];
 
   constructor(hints: SchematicHints, bodies: Body[]) {
     this.bodies = bodies;
+    this.fill = bodies.map(() => 0);
     this.near = hints.near.filter(({ a, b, weight }) => bodies[a] && bodies[b] && a !== b && weight > 0 && weight <= 1);
     this.neighbours = bodies.map(() => []);
     for (const pair of this.near) {
@@ -49,7 +73,8 @@ export class SchematicGrouping {
     }
   }
 
-  recenter(): void {
+  recenter(fill = this.fill): void {
+    this.fill = fill;
     for (const sheet of this.sheets) {
       let x = 0, y = 0;
       for (const i of sheet.parts) {
@@ -68,14 +93,15 @@ export class SchematicGrouping {
       const dx = B.cx - A.cx, dy = B.cy - A.cy, d = Math.hypot(dx, dy);
       if (d <= 2) continue;
       const x = dx / d, y = dy / d;
-      const w = NEAR_PULL * weight * strength * pull(d - span(A, x, y) - span(B, x, y) - 2);
+      const w = NEAR_PULL * weight * strength * groupingPressure('moderate', Math.max(this.fill[a], this.fill[b])) *
+        pull(d - span(A, x, y) - span(B, x, y) - 2);
       fx[a] += w * x; fy[a] += w * y;
       fx[b] -= w * x; fy[b] -= w * y;
     }
     for (const sheet of this.sheets) for (const i of sheet.parts) {
       const b = this.bodies[i], dx = sheet.x - b.cx, dy = sheet.y - b.cy, d = Math.hypot(dx, dy);
       if (d <= sheet.radius) continue;
-      const w = SHEET_PULL * strength * pull(d - sheet.radius) / d;
+      const w = SHEET_PULL * strength * groupingPressure('weak', this.fill[i]) * pull(d - sheet.radius) / d;
       fx[i] += w * dx; fy[i] += w * dy;
     }
   }
@@ -85,14 +111,15 @@ export class SchematicGrouping {
     let total = 0;
     for (const i of parts) {
       const a = this.bodies[i], sheet = this.membership[i];
-      if (sheet) total += SHEET_PULL * cost(Math.hypot(a.cx - sheet.x, a.cy - sheet.y) - sheet.radius);
+      if (sheet) total += SHEET_PULL * groupingPressure('weak', this.fill[i]) * cost(Math.hypot(a.cx - sheet.x, a.cy - sheet.y) - sheet.radius);
       for (const pair of this.neighbours[i]) {
         if (pair.b === i && parts.includes(pair.a)) continue;
         const b = this.bodies[pair.a === i ? pair.b : pair.a];
         const dx = b.cx - a.cx, dy = b.cy - a.cy, d = Math.hypot(dx, dy);
         if (d <= 2) continue;
         const x = dx / d, y = dy / d;
-        total += NEAR_PULL * pair.weight * cost(d - span(a, x, y) - span(b, x, y) - 2);
+        total += NEAR_PULL * pair.weight * groupingPressure('moderate', Math.max(this.fill[pair.a], this.fill[pair.b])) *
+          cost(d - span(a, x, y) - span(b, x, y) - 2);
       }
     }
     return total;

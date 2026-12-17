@@ -4,27 +4,50 @@ usage: python route.py BOARD.kicad_pcb OUT.kicad_pcb --router freerouting|krt --
                        [--reference ORIGINAL.kicad_pcb] [--rules PROJECT.kicad_pro] [--widths]
                        [--passes N] [--fast] [--fanout on|off|both] [--give-up N] [--python PYTHON] [--json] [--keep-work]
 
-Run with KiCad's own Python. Every layout is treated the same way: old tracks, vias and zones
-are removed and one ground pour covers the whole board.
+Run with KiCad's own Python. Old tracks and vias are removed and design pours are kept by default.
 """
-import argparse, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, faulthandler, json, os, re, shutil, subprocess, sys, tempfile, time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+
+def expect(seconds=90):
+    """KiCad now and then hangs when many copies run at once. Stop the script if its next step takes longer than this."""
+    if __name__ == "__main__":
+        faulthandler.dump_traceback_later(seconds, exit=True)
+
+
+expect()
 import pcbnew
 
-COPPER = {"clearance", "shorting_items", "tracks_crossing", "hole_clearance", "hole_to_hole", "copper_edge_clearance",
-          "items_not_allowed", "annular_width", "via_diameter", "drill_out_of_range", "track_width", "zones_intersect"}
-GROUND = re.compile(r"(?<![a-z0-9])(?:[adp]?gnd|vss|earth)(?![a-z0-9])", re.I)
-PART_REF = re.compile(r" of (\S+)(?: on | \(|$)")
+from constraints import check, find, load as load_constraints, nets, select, write_rules
+from antenna import add_rule_areas, findings as antenna_findings, reference_usage
+from ground import ground_nets
+from preflight import (cached_reference, drc, drc_file, fault_key, fault_points, placement_report,
+                       reference_counts, sort_points)
+from router_rules import edit_design, isolation_groups
+from route_faults import describe_faults
+from zones import compare_zones, design_zones, fill_separately, inventory, prepare_zones
+
+
 # Score in "equivalent mm of track", lower is better. A missing connection or a rule violation is a
 # fault someone must fix by hand, so one costs more than any sensible amount of extra track.
 FAULT_MM, VIA_MM = 200, 5
-KICAD_CLI = Path(sys.executable).with_name("kicad-cli.exe" if os.name == "nt" else "kicad-cli")
 # Freerouting reports usage, with its command line, to its makers unless told not to. It also logs to one ever-growing file.
 PRIVATE = ["--profile.allow_telemetry=false", "--profile.allow_contact=false", "--usage_and_diagnostic_data.disable_analytics=true",
            "--logging.file.enabled=false"]
 WIDE_STEPS = (300_000, 500_000, 800_000, 1_200_000)
+
+
+def remaining(a, limit):
+    deadline = getattr(a, "deadline", None)
+    if deadline is None:
+        return limit
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise ValueError("routing budget expired before the next step")
+    return min(limit, seconds)
 
 
 def run(cmd, timeout, log, cwd=None, env=None):
@@ -66,8 +89,9 @@ def run_until_stuck(cmd, timeout, log, cwd, patience):
                 process.wait()
 
 
-def prepare(src, dst, rules, template=None):
-    """Strip routing and give the board one standard ground pour. Returns the number of pours."""
+def prepare(src, dst, rules, template=None, *, mode="preserve", override=(), lineage=None, changes=None,
+            antenna=None):
+    """Strip routing and prepare the design pours. Returns the number of pours."""
     shutil.copyfile(src, dst)
     copy_rules(rules, dst)
     b = load(dst)
@@ -80,52 +104,11 @@ def prepare(src, dst, rules, template=None):
         for p in f.Pads():
             if p.GetAttribute() == pcbnew.PAD_ATTRIB_PTH and p.GetSizeX() <= p.GetDrillSizeX() and p.GetSizeY() <= p.GetDrillSizeY():
                 p.SetNetCode(0)  # a locating peg without copper cannot be connected
-    pours = repour(b, template)
+    if antenna:
+        add_rule_areas(b, *antenna)
+    pours = prepare_zones(b, mode, template, override, {} if lineage is None else lineage, changes)
     save(b, dst)
     return pours
-
-
-def repour(b, template=None):
-    """Cover every copper layer with the most common ground net.
-
-    Reuse the reference zone's settings when available, and replace its outline.
-    """
-    nets = Counter(p.GetNetname() for p in b.GetPads() if GROUND.search(p.GetNetname()))
-    net = min(nets, key=lambda n: (-nets[n], n.casefold(), n)) if nets else None
-    source = b if template is None else template
-    settings = max(
-        (z for z in source.Zones() if not z.GetIsRuleArea() and net and z.GetNetname() == net),
-        key=lambda z: z.Outline().Area(), default=None,
-    )
-    keep = settings if source is b else None
-    for z in list(b.Zones()):
-        if z.GetIsRuleArea():
-            continue
-        if keep is None or z.m_Uuid.AsString() != keep.m_Uuid.AsString():
-            b.Delete(z)
-    if net is None:
-        return 0
-    edge = pcbnew.SHAPE_POLY_SET()
-    if not b.GetBoardPolygonOutlines(edge, True) or not edge.OutlineCount():
-        raise ValueError("board has no closed Edge.Cuts outline")
-    if keep is None:
-        keep = pcbnew.ZONE(settings) if settings is not None else pcbnew.ZONE(b)
-        keep.SetParent(b)
-        keep.SetNet(b.FindNet(net))
-        b.Add(keep)
-    layers = pcbnew.LSET.AllCuMask(b.GetCopperLayerCount())
-    # A saved KiCad zone keeps only one exterior contour, so use a zone for each island.
-    for index in range(edge.OutlineCount()):
-        zone = keep
-        if index:
-            zone = pcbnew.ZONE(keep)
-            zone.ResetUuid()
-            b.Add(zone)
-        zone.UnFill()
-        zone.SetLayerSet(layers)
-        zone.Outline().RemoveAllContours()
-        zone.Outline().Append(edge.UnitSet(index))
-    return edge.OutlineCount()
 
 
 def load(path):
@@ -204,52 +187,43 @@ def reference_widths(board, reference):
     return widths
 
 
-def fill(path):
-    b = load(path)
+def wide_nets(board, reference):
+    settings = board.GetDesignSettings().m_NetSettings
+    default = settings.GetDefaultNetclass().GetTrackWidth()
+    widths = reference_widths(board, reference)
+    for name in net_pads(board):
+        width = settings.GetEffectiveNetClass(name).GetTrackWidth()
+        if width > default:
+            widths[name] = max(width, widths.get(name, 0))
+    return {name: width for name, width in widths.items() if width > default}
+
+
+FILL = """
+import sys, pcbnew
+for path in sys.argv[1:]:
+    b = pcbnew.LoadBoard(path)
     pcbnew.ZONE_FILLER(b).Fill(b.Zones())
-    save(b, path)
+    pcbnew.SaveBoard(path, b, True)
+    print(path, flush=True)
+"""
 
 
-def drc(path, work):
-    out = work / (path.stem + "-drc.json")
-    # With the user's own settings every check spent ten seconds of processor time before starting.
-    # Copper rules do not depend on them, so use an empty settings folder.
-    config = work / "kicad-config"
-    config.mkdir(exist_ok=True)
-    code = run([KICAD_CLI, "pcb", "drc", "--format", "json", "--severity-error", "--severity-warning", "-o", out, path], 180, work / "drc.log",
-               env={"KICAD_CONFIG_HOME": str(config)})
-    if code != 0 or not out.exists():
-        raise ValueError("KiCad rule check failed: " + (work / "drc.log").read_text(errors="replace")[-400:])
-    d = json.loads(out.read_text(encoding="utf-8"))
-    d["violations"] = [v for v in d["violations"] if v["type"] in COPPER]
-    return len(d["unconnected_items"]), Counter(map(fault_key, d["violations"])), d
-
-
-def part_ref(item):
-    match = PART_REF.search(item["description"])
-    return match[1] if match else ""
-
-
-def fault_key(violation):
-    items = []
-    for item in violation["items"]:
-        # KiCad keeps the same UUID when a pad or board edge moves.
-        items.append((part_ref(item), item.get("uuid") or item["description"]))
-    return violation["type"], tuple(sorted(items))
-
-
-def fault_points(fault, kind):
-    items = fault["items"]
-    refs = sorted({ref for item in items if (ref := part_ref(item))})
-    non_zone_positions = [item["pos"] for item in items
-                          if "pos" in item and not item["description"].startswith("Zone ")]
-    for item in items:
-        pos = item.get("pos")
-        if kind == "unrouted" and item["description"].startswith("Zone ") and non_zone_positions:
-            # A zone has no meaningful endpoint. Its reported anchor is on the outline.
-            pos = non_zone_positions[0]
-        if pos is not None:
-            yield {**pos, "kind": kind, "refs": refs}
+def fill(*paths, seconds=20):
+    """Fill the pours. On some boards KiCad's filler waits on itself forever, so it runs in a process that can be stopped."""
+    paths = [str(p) for p in paths]
+    try:
+        subprocess.run([sys.executable, "-B", "-c", FILL, *paths], timeout=seconds, check=True, capture_output=True,
+                       encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+    except subprocess.CalledProcessError as error:
+        raise ValueError("KiCad could not fill the pours: " + error.stderr[-400:]) from error
+    except subprocess.TimeoutExpired as error:
+        output = error.stdout or ""
+        done = (output if isinstance(output, str) else output.decode("utf-8", "replace")).splitlines()
+        for path in paths:
+            if path not in done:
+                b = load(path)
+                fill_separately(b)
+                save(b, path)
 
 
 def hot_spots(bare, routed, counted):
@@ -262,7 +236,7 @@ def hot_spots(bare, routed, counted):
             if remaining[key]:
                 hot.extend(fault_points(fault, key[0]))
                 remaining[key] -= 1
-    return sorted(hot, key=lambda p: (p["kind"], p["x"], p["y"], p["refs"]))
+    return sort_points(hot)
 
 
 def prepare_router_areas(b):
@@ -270,9 +244,7 @@ def prepare_router_areas(b):
     zones = list(b.Zones())
     rules = [z for z in zones if z.GetIsRuleArea()]
     exclusions = [z for z in rules if z.GetDoNotAllowZoneFills()]
-    for zone in zones:
-        if not exclusions or zone.GetIsRuleArea():
-            continue
+    for zone in design_zones(b) if exclusions else ():
         for layer in zone.GetLayerSet().Seq():
             area = pcbnew.SHAPE_POLY_SET(zone.Outline())
             for rule in exclusions:
@@ -356,6 +328,12 @@ def freerouting(a, src, dst, work):
         save(b, router_board)
     if not pcbnew.ExportSpecctraDSN(b, str(dsn)):
         raise ValueError("KiCad could not export the board for Freerouting")
+    isolation = getattr(a, "limits", {}).get("isolation", [])
+    width_mode = getattr(a, "width_mode", None)
+    if isolation or width_mode:
+        widths = wide_nets(b, load(a.reference or a.board)) if width_mode else {}
+        default_width = b.GetDesignSettings().m_NetSettings.GetDefaultNetclass().GetTrackWidth()
+        edit_design(dsn, isolation, widths, default_width if width_mode == "thin" else None)
     # KiCad's export leaves out edge, hole and zone rules; Freerouting reads them from the KiCad files.
     design = "+".join(str(x) for x in (dsn, src.with_suffix(".kicad_pro"), router_board) if x.exists())
     cmd = [a.tool, "-de", design, "-do", ses, f"--router.autorouter.max_passes={a.passes}",
@@ -365,8 +343,11 @@ def freerouting(a, src, dst, work):
     if getattr(a, "fanout", "on") == "off":
         cmd.append("--router.fanout.enabled=false")
     patience = getattr(a, "give_up", None)
-    code = (run_until_stuck(cmd, a.timeout, work / "router.log", work, patience) if patience
-            else run(cmd, a.timeout, work / "router.log", cwd=work))
+    timeout = remaining(a, a.timeout)
+    expect(timeout + 60)
+    code = (run_until_stuck(cmd, timeout, work / "router.log", work, patience) if patience
+            else run(cmd, timeout, work / "router.log", cwd=work))
+    expect()
     if code != 0 or not ses.is_file() or ses.stat().st_size == 0:
         return code
     if multilayer:
@@ -386,29 +367,74 @@ def freerouting(a, src, dst, work):
 
 
 def krt(a, src, dst, work):
-    return run([a.python, Path(a.tool) / "py_router" / "autoroute.py", src, dst, "--board-rules", "--keep-placement"], a.timeout, work / "router.log", cwd=work)
+    timeout = remaining(a, a.timeout)
+    expect(timeout + 60)
+    code = run([a.python, Path(a.tool) / "py_router" / "autoroute.py", src, dst, "--board-rules", "--keep-placement"],
+               timeout, work / "router.log", cwd=work)
+    expect()
+    return code
 
 
 def score_layout(a, work):
+    def check_board(path, *, full=False):
+        timeout = remaining(a, 180)
+        expect(timeout + 60)
+        report = drc(path, work, full=full, timeout=timeout)
+        expect()
+        return report
+
     bare, routed = work / "bare.kicad_pcb", work / "routed.kicad_pcb"
     rules = None
-    if a.rules:
-        snapshot = work / "rules.kicad_pcb"
-        copy_rules(a.rules, snapshot)
-        rules = snapshot.with_suffix(".kicad_pro")
+    isolation = a.limits.get("isolation")
+    if a.rules or isolation:
+        rules = work / "rules.kicad_pro"
+        if a.rules:
+            copy_rules(a.rules, rules)
+        else:
+            rules.write_text("{}")
+        if isolation:
+            write_rules(a.limits, load(a.board), rules.with_suffix(".kicad_dru"))
+    mode, override = a.zones, a.ground_net
     same_reference = a.reference and a.reference.resolve() == a.board.resolve()
-    template = None
+    placement_reference = getattr(a, "placement_reference", None)
+    reference_board = load(placement_reference or a.reference or a.board)
+    usage = reference_usage(reference_board, a.limits)
+    template = reference_board if mode == "follow" else None
+    started = time.monotonic()
+    if a.reference and not same_reference and mode in {"rebuild", "standardized"}:
+        template = load(a.reference)
+        if mode == "standardized":
+            prepare_zones(template, mode, None, override, {})
+    lineage, changes = {}, {}
+    pours = prepare(a.board, bare, rules, template, mode=mode, override=override, lineage=lineage, changes=changes,
+                    antenna=(a.limits, usage) if usage else None)
+    placement_board = load(a.board)
+    needed, own, bare_report = check_board(bare)
+    bare_board = load(bare)
+    grounds = ground_nets(bare_board, override)
+    broken = (check(placement_board, reference_board, a.limits) if a.limits or placement_reference
+              else list(antenna_findings(placement_board, reference_board, {})))
+    hard_constraints = [item for item in broken if not item.get("soft")]
+    own_counts = reference_counts(bare_board, bare_report)
+    reference = own_counts if same_reference else (Counter(), Counter(), Counter())
     if a.reference and not same_reference:
-        ref = work / "reference.kicad_pcb"
-        prepare(a.reference, ref, rules)
-        excused = drc(ref, work)[1]
-        template = load(ref)
-    pours = prepare(a.board, bare, rules, template)
-    needed, own, bare_report = drc(bare, work)
-    if same_reference:
-        excused = own
-    elif not a.reference:
-        excused = Counter()
+        def measure():
+            ref = work / "reference.kicad_pcb"
+            prepare(a.reference, ref, rules, mode=mode, override=override)
+            return reference_counts(load(ref), check_board(ref)[2])
+
+        reference = cached_reference(a.reference_cache, a.reference, rules, mode, override, measure)
+    excused = reference[0]
+    preflight = None
+    if a.preflight != "off" or a.preflight_only:
+        preflight = placement_report(bare_board, bare_report, own_counts, reference, time.monotonic() - started)
+        preflight["constraints"] = broken
+    if a.preflight_only:
+        return preflight
+    if a.preflight == "reject" and (preflight["faults"] or hard_constraints):
+        return {"failed": True, "rejected": True, "preflight": preflight, "hot": preflight["hot"],
+                "error": "KiCad preflight found new placement faults" if preflight["faults"] else "placement breaks hard constraints"}
+    before = inventory(bare_board)
     t = time.monotonic()
     code = {"freerouting": freerouting, "krt": krt}[a.router](a, bare, routed, work)
     seconds = time.monotonic() - t
@@ -420,11 +446,26 @@ def score_layout(a, work):
     if getattr(a, "widths", False):
         from widen import widen
         b = load(routed)
-        widened = widen(b, reference_widths(b, load(a.reference or a.board)))
+        reference = load(a.reference or a.board)
+        wanted = reference_widths(b, reference)
+        if getattr(a, "width_mode", None) == "thin":
+            wanted.update(wide_nets(b, reference))
+        widened = widen(b, wanted, isolation_groups(isolation, nets(b)) if isolation else ())
         save(b, routed)
-    fill(routed)
-    unrouted, after, routed_report = drc(routed, work)
+    original = work / "original.kicad_pcb"
+    shutil.copyfile(a.reference or a.board, original)
+    copy_rules(rules, original)
+    if mode == "standardized":
+        design = load(original)
+        prepare_zones(design, mode, None, override, {})
+        save(design, original)
+    fill(routed, original)
+    unrouted, after, routed_report = check_board(routed, full=True)
     b = load(routed)
+    zones, hard = compare_zones(mode, inventory(load(original)), before, inventory(b), lineage, changes)
+    for missing in zones["missing"]:
+        if b.FindNet(missing["net"]) is None:
+            missing["reason"] = "net_missing"
     tracks = list(b.GetTracks())
     vias = [x for x in tracks if x.GetClass() == "PCB_VIA"]
     counted = (own | after) - excused
@@ -440,19 +481,28 @@ def score_layout(a, work):
             lengths[track.GetNetname()] += length_iu
             length += length_iu
     length /= 1e6
+    for item in antenna_findings(b, reference_board, a.limits):
+        if item not in broken:
+            broken.append(item)
     result = {"score": round(length + VIA_MM * len(vias) + FAULT_MM * (unrouted + sum(added.values())), 1), "connections": needed, "unrouted": unrouted, "violations": sum(added.values()), "from_placement": placement, "kinds": added, "vias": len(vias),
               "track_mm": round(length, 1),
               "nets": {net: round(size / 1e6, 3) for net, size in sorted(lengths.items())},
               "net_vias": dict(sorted(Counter(v.GetNetname() for v in vias).items())),
               "hot": hot_spots(bare_report, routed_report, counted),
+              "fault_details": describe_faults(b, bare_report, routed_report, counted, a.limits, broken),
               "via_positions": sorted(({"x": v.GetPosition().x / 1e6, "y": v.GetPosition().y / 1e6}
                                        for v in vias), key=lambda p: (p["x"], p["y"])),
-              "pours": pours, "seconds": round(seconds, 1), "exit": code}
+              "pours": pours, "ground_nets": grounds, "zones": zones,
+              "hard": hard + sum(not item.get("soft") for item in broken), "constraints": broken,
+              "seconds": round(seconds, 1), "exit": code}
+    if preflight is not None:
+        result["preflight"] = preflight
     if widened is not None:
         result["widths"] = widened
     a.out.parent.mkdir(parents=True, exist_ok=True)
     copy_rules(rules, a.out)
     shutil.copyfile(routed, a.out)
+    shutil.copyfile(drc_file(routed), drc_file(a.out))
     return result
 
 
@@ -462,25 +512,34 @@ def better_of_both(a, work):
         out = work / fanout / a.out.name
         out.parent.mkdir()
         cmd = [sys.executable, "-B", str(Path(__file__).resolve()), str(a.board), str(out), "--tool", a.tool, "--json",
-               "--fanout", fanout, "--passes", str(a.passes), "--threads", str(a.threads), "--timeout", str(a.timeout)]
-        for flag, value in (("--reference", a.reference), ("--rules", a.rules), ("--give-up", a.give_up)):
+               "--fanout", fanout, "--passes", str(a.passes), "--threads", str(a.threads), "--timeout", str(a.timeout),
+               "--zones", a.zones, "--preflight", a.preflight]
+        for name in a.ground_net:
+            cmd += ["--ground-net", name]
+        for flag, value in (("--constraints", a.constraints), ("--reference", a.reference), ("--rules", a.rules), ("--give-up", a.give_up),
+                            ("--reference-cache", a.reference_cache), ("--placement-reference", a.placement_reference)):
             if value is not None:
                 cmd += [flag, str(value)]
         cmd += ["--fast"] * a.fast + ["--keep-work"] * a.keep_work + ["--widths"] * a.widths
+        if a.width_mode:
+            cmd += ["--width-mode", a.width_mode]
+        if a.finish_by is not None:
+            cmd += ["--finish-by", str(a.finish_by)]
         done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
         line = next((x for x in reversed(done.stdout.splitlines()) if x.startswith("{")), None)
         if line is None:
             return {"failed": True, "error": (done.stderr or done.stdout).strip()[-2000:]}, out
         return {**json.loads(line), "fanout": fanout}, out
 
+    faulthandler.cancel_dump_traceback_later()  # the attempts watch themselves
     with ThreadPoolExecutor(2) as pool:
         attempts = list(pool.map(attempt, ("on", "off")))
     routed = [x for x in attempts if not x[0].get("failed")]
     if not routed:
         return attempts[0][0]
-    result, out = min(routed, key=lambda x: x[0]["score"])
+    result, out = min(routed, key=lambda x: tuple(x[0][key] for key in ("hard", "violations", "unrouted", "score")))
     a.out.parent.mkdir(parents=True, exist_ok=True)
-    for ext in (".kicad_pro", ".kicad_dru", ".kicad_pcb"):
+    for ext in (".kicad_pro", ".kicad_dru", ".kicad_pcb", ".drc.json"):
         if out.with_suffix(ext).exists():
             shutil.copyfile(out.with_suffix(ext), a.out.with_suffix(ext))
     return result
@@ -488,52 +547,90 @@ def better_of_both(a, work):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("board", type=Path); p.add_argument("out", type=Path)
+    p.add_argument("board", type=Path); p.add_argument("out", type=Path, nargs="?")
     p.add_argument("--router", choices=["freerouting", "krt"], default="freerouting")
-    p.add_argument("--tool", required=True, help="freerouting-cli executable, or the KiCadRoutingTools folder")
+    p.add_argument("--tool", help="freerouting-cli executable, or the KiCadRoutingTools folder")
     p.add_argument("--python", default="python", help="Python with KiCadRoutingTools' requirements")
     p.add_argument("--reference", type=Path, help="original layout; faults it already has are excused")
+    p.add_argument("--placement-reference", type=Path, help="layout before placement, if different from the routing reference")
     p.add_argument("--rules", type=Path); p.add_argument("--passes", type=int)
     p.add_argument("--widths", action="store_true", help="afterwards widen each net towards its width on the reference board")
+    p.add_argument("--width-mode", choices=["reference", "thin"], help="route wide nets at reference or default width")
+    p.add_argument("--width-plan", action="store_true", help="print the nets wider than the default track width")
     p.add_argument("--fast", action="store_true", help="screen with at most six passes, no fanout and no optimizer")
     p.add_argument("--fanout", choices=["on", "off", "both"],
                    help="bring every pin out to a via first; 'both' routes each way and keeps the better (default: on, off with --fast)")
     p.add_argument("--give-up", type=int, metavar="N",
                    help="fail once N passes in a row bring no fewer missing connections")
     p.add_argument("--threads", type=int, default=4); p.add_argument("--timeout", type=int, default=600)
+    p.add_argument("--finish-by", type=float, help=argparse.SUPPRESS)
     p.add_argument("--json", action="store_true"); p.add_argument("--keep-work", action="store_true")
+    p.add_argument("--constraints", type=Path, help="constraints file (default: BOARD.rubberband.json beside the reference)")
+    p.add_argument("--zones", choices=["preserve", "follow", "rebuild", "standardized"],
+                   help="keep design pours, move local pours with their pads, refit to the board, or use one ground pour")
+    p.add_argument("--ground-net", action="append", default=[], metavar="NAME",
+                   help="override ground detection with a net name (repeatable)")
+    p.add_argument("--preflight", choices=["reject", "report", "off"], default="report",
+                   help="skip routing on new placement faults, report them, or omit the report (default: report)")
+    p.add_argument("--preflight-only", action="store_true", help="check placement and exit before routing")
+    p.add_argument("--reference-cache", type=Path, metavar="DIR", help="cache the reference placement checks")
     a = p.parse_args()
+    a.deadline = time.monotonic() + (a.finish_by - time.time()) if a.finish_by is not None else None
+    if a.width_plan:
+        with tempfile.TemporaryDirectory(prefix="rubberband-widths-") as folder:
+            src = Path(folder) / "board.kicad_pcb"
+            shutil.copyfile(a.board, src)
+            project = (a.reference or a.board).with_suffix(".kicad_pro")
+            copy_rules(a.rules or (project if project.exists() else None), src)
+            print(json.dumps(sorted(wide_nets(load(src), load(a.reference or a.board)))))
+        return
+    if not a.preflight_only and (a.out is None or a.tool is None):
+        p.error("routing requires an output board and --tool")
     if a.fast and a.router != "freerouting":
         p.error("--fast requires Freerouting")
     if a.fanout and a.router != "freerouting":
         p.error("--fanout requires Freerouting")
+    if a.width_mode and a.router != "freerouting":
+        p.error("--width-mode requires Freerouting")
     a.fanout = a.fanout or ("off" if a.fast else "on")
     a.passes = min(a.passes if a.passes is not None else 6, 6) if a.fast else (
         a.passes if a.passes is not None else 20)
-    a.tool = str(Path(a.tool).resolve())
+    if a.tool:
+        a.tool = str(Path(a.tool).resolve())
     if a.rules is None:
         project = (a.reference or a.board).with_suffix(".kicad_pro")
         if project.exists():
             a.rules = project
-    inputs = [a.board, a.reference, a.rules]
-    for board in (a.board, a.reference):
+    try:
+        a.constraints = a.constraints or find(a.placement_reference or a.reference or a.board)
+        a.limits = load_constraints(a.constraints) if a.constraints else {}
+        if a.limits.get("groundNets") and not a.ground_net:
+            a.ground_net = select(a.limits["groundNets"], sorted(nets(load(a.board))))
+    except (OSError, ValueError) as error:
+        p.error(str(error))
+    a.zones = a.zones or ("preserve" if a.limits.get("preserveZones", True) else "standardized")
+    inputs = [a.board, a.reference, a.placement_reference, a.rules, a.constraints]
+    for board in (a.board, a.reference, a.placement_reference):
         if board:
             inputs.extend(board.with_suffix(ext) for ext in (".kicad_pro", ".kicad_dru"))
     if a.rules:
         inputs.append(a.rules.with_suffix(".kicad_dru"))
-    for output in (a.out, a.out.with_suffix(".kicad_pro"), a.out.with_suffix(".kicad_dru")):
+    outputs = () if a.preflight_only else (a.out, a.out.with_suffix(".kicad_pro"),
+                                          a.out.with_suffix(".kicad_dru"), drc_file(a.out))
+    for output in outputs:
         if any(source and (output.resolve() == source.resolve()
                            or (output.exists() and source.exists() and output.samefile(source)))
                for source in inputs):
             p.error(f"output would overwrite an input: {output}")
     work = Path(tempfile.mkdtemp(prefix="rubberband-route-"))
+    both = a.fanout == "both" and not a.preflight_only
     try:
-        result = (better_of_both if a.fanout == "both" else score_layout)(a, work)
+        result = (better_of_both if both else score_layout)(a, work)
     except (OSError, ValueError, RuntimeError) as error:
         result = {"failed": True, "error": str(error)}
-    if a.fanout == "both":
+    if both:
         shutil.rmtree(work, ignore_errors=True)  # each attempt reports its own work folder
-    elif result.get("failed"):
+    elif result.get("failed") and not result.get("rejected"):
         result["work"] = str(work)
         if (work / "router.log").exists():
             result["log"] = str(work / "router.log")
@@ -541,8 +638,9 @@ def main():
         result["work"] = str(work)
     else:
         shutil.rmtree(work)
-    print(json.dumps(result) if a.json else "\n".join(f"{k}: {v}" for k, v in result.items()))
-    if result.get("failed"):
+    print(json.dumps(result) if a.json or a.preflight_only or result.get("rejected") else "\n".join(f"{k}: {v}" for k, v in result.items()))
+    if result.get("failed") or (a.preflight_only and (result.get("faults")
+                            or any(not item.get("soft") for item in result.get("constraints", [])))):
         raise SystemExit(1)
 
 

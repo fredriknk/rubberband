@@ -2,18 +2,21 @@
 import { execFile } from 'node:child_process';
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
-import type { SimParams } from '../src/engine/sim.ts';
+import { DEFAULT_PARAMS } from '../src/engine/sim.ts';
+import type { RefineOptions, SimParams } from '../src/engine/sim.ts';
+import type { Diagnosis } from '../src/engine/diagnosis.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
+import type { CompiledConstraints } from '../src/engine/constraints.ts';
 
-export interface PlaceJob { board: Board; start: Pose[]; seed: number; settings: Partial<SimParams>; pinned: boolean[] }
-export interface Placement { poses: Pose[]; legal: boolean; length: number; crossings: number; cost: number }
+export interface PlaceJob { board: Board; start: Pose[]; seed: number; settings: Partial<SimParams>; pinned: boolean[]; compiled?: CompiledConstraints; refine?: Omit<RefineOptions, 'seed' | 'routingMargins'> }
+export interface Placement { diagnosis?: Diagnosis; poses: Pose[]; legal: boolean; length: number; crossings: number; cost: number }
 
-export function simSettings(defaults: SimParams, list: string): Partial<SimParams> {
+export function simSettings(list: string): Partial<SimParams> {
   return Object.fromEntries(list.split(',').filter(Boolean).map(setting => {
     const [key, raw, extra] = setting.split('=');
     const value = raw === 'true' ? true : raw === 'false' ? false : Number(raw);
-    if (!Object.hasOwn(defaults, key) || !raw?.trim() || extra !== undefined ||
-        typeof value !== typeof defaults[key as keyof SimParams] || (typeof value === 'number' && !Number.isFinite(value))) {
+    if (!Object.hasOwn(DEFAULT_PARAMS, key) || !raw?.trim() || extra !== undefined ||
+        typeof value !== typeof DEFAULT_PARAMS[key as keyof SimParams] || (typeof value === 'number' && !Number.isFinite(value))) {
       throw new Error(`invalid simulation setting "${setting}"`);
     }
     return [key, value];
@@ -27,12 +30,13 @@ export const CORES = Math.max(1, availableParallelism() - 2);
  * Run a KiCad script. With many at once KiCad now and then hangs, so a script that is far over
  * its time is stopped and tried once more.
  */
-export async function runKicad(python: string, args: string[], seconds = 60): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+export async function runKicad(python: string, args: string[], seconds = 60, attempts = 2): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   for (let attempt = 1; ; attempt++) {
     const result = await new Promise<{ ok: boolean; hung: boolean; stdout: string; stderr: string }>(done =>
       execFile(python, args, { maxBuffer: 1 << 26, timeout: seconds * 1000, killSignal: 'SIGKILL' }, (error, stdout, stderr) =>
-        done({ ok: !error, hung: !!error?.killed, stdout, stderr: stderr || error?.message || '' })));
-    if (!result.hung || attempt === 2) return result;
+        // route.py also stops itself when one step hangs, which is much sooner.
+        done({ ok: !error, hung: !!error?.killed || /^Timeout \(/m.test(stderr), stdout, stderr: stderr || error?.message || '' })));
+    if (!result.hung || attempt === attempts) return result;
   }
 }
 /** Longest a route script may take: the router's own limit plus KiCad's checks. */

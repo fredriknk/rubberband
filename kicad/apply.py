@@ -8,7 +8,9 @@ import sys
 
 import pcbnew
 
-from areas import owned_areas
+from areas import move_area, owned_areas
+from antenna import add_rule_areas, reference_usage
+from constraints import find, load, validate_matches
 
 
 IU_PER_MM = 1_000_000
@@ -44,7 +46,7 @@ def read_updates(board, pose_path, move_locked):
     return updates
 
 
-def apply(board_path, pose_path, out_path, move_locked=False, clear_routing=False):
+def apply(board_path, pose_path, out_path, move_locked=False, clear_routing=False, constraint_path=None):
     if (board_path.resolve() == out_path.resolve()
             or (out_path.exists() and board_path.samefile(out_path))):
         raise ValueError("output must be separate from the input board")
@@ -52,13 +54,16 @@ def apply(board_path, pose_path, out_path, move_locked=False, clear_routing=Fals
     if board is None:
         raise ValueError(f"could not load {board_path}")
     updates = read_updates(board, pose_path, move_locked)
-    areas = [(footprint.m_Uuid.AsString(), zone) for footprint, zone in owned_areas(board)]
+    path = constraint_path or find(board_path)
+    constraints = load(path) if path else {}
+    validate_matches(constraints, board)
+    antenna_usage = reference_usage(board, constraints)
+    areas = {}
+    for owner, zone in owned_areas(board, constraints):
+        areas.setdefault(owner.m_Uuid.AsString(), []).append(zone)
     for footprint, position, rotation in updates:
-        for uuid, zone in areas:
-            if uuid == footprint.m_Uuid.AsString():
-                turn = rotation - footprint.GetOrientationDegrees()
-                zone.Move(position - footprint.GetPosition())
-                zone.Rotate(position, pcbnew.EDA_ANGLE(turn, pcbnew.DEGREES_T))
+        for zone in areas.get(footprint.m_Uuid.AsString(), []):
+            move_area(zone, footprint.GetPosition(), position, rotation - footprint.GetOrientationDegrees())
         footprint.SetOrientationDegrees(rotation)
         footprint.SetPosition(position)
 
@@ -72,13 +77,14 @@ def apply(board_path, pose_path, out_path, move_locked=False, clear_routing=Fals
         counts = f"{len(routing) - vias} tracks, {vias} vias, {len(filled)} filled zones"
         if clear_routing:
             for item in routing:
-                board.Remove(item)
+                board.Delete(item)
             for zone in zones:
                 zone.UnFill()
             print(f"Cleared routing: {counts}", file=sys.stderr)
         elif routing or filled:
             print(f"Warning: placement changed; routing may be stale: {counts}",
                   file=sys.stderr)
+    add_rule_areas(board, constraints, antenna_usage)
     if not pcbnew.SaveBoard(str(out_path), board, True):
         raise ValueError(f"could not save {out_path}")
 
@@ -90,9 +96,10 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--move-locked", action="store_true")
     parser.add_argument("--clear-routing", action="store_true")
+    parser.add_argument("--constraints", type=Path)
     args = parser.parse_args()
     try:
-        apply(args.board, args.poses, args.out, args.move_locked, args.clear_routing)
+        apply(args.board, args.poses, args.out, args.move_locked, args.clear_routing, args.constraints)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"error: {error}\n")
 

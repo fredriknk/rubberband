@@ -17,6 +17,8 @@ import pcbnew
 
 import route
 import widen
+from ground import is_ground
+from zones import repour
 
 
 HERE = Path(__file__).resolve().parent
@@ -122,6 +124,14 @@ class WidthTests(unittest.TestCase):
 
 
 class FeedbackTests(unittest.TestCase):
+    def test_child_timeouts_use_the_remaining_attempt_budget(self):
+        with patch.object(route.time, "monotonic", return_value=20):
+            self.assertEqual(route.remaining(SimpleNamespace(deadline=25.5), 180), 5.5)
+            self.assertEqual(route.remaining(SimpleNamespace(deadline=25.5), 3), 3)
+            self.assertEqual(route.remaining(SimpleNamespace(), 180), 180)
+            with self.assertRaisesRegex(ValueError, "budget expired"):
+                route.remaining(SimpleNamespace(deadline=19), 180)
+
     def test_score_layout_breaks_out_track_and_arc_length_and_vias_by_net(self):
         board = pcbnew.BOARD()
         critical = pcbnew.NETINFO_ITEM(board, "critical")
@@ -160,8 +170,11 @@ class FeedbackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)
             args = SimpleNamespace(board=work / "board.kicad_pcb", out=work / "out.kicad_pcb",
-                                   reference=None, rules=None, router="freerouting")
+                                   reference=None, rules=None, router="freerouting", zones="preserve",
+                                   ground_net=[], limits={}, preflight="off", preflight_only=False)
             report = {"unconnected_items": [], "violations": []}
+            args.board.touch()
+            route.drc_file(work / "routed.kicad_pcb").touch()
             with (patch.object(route, "prepare"), patch.object(route, "fill"), patch.object(route, "freerouting", router),
                   patch.object(route, "drc", return_value=(0, Counter(), report)), patch.object(route, "load", return_value=board)):
                 result = route.score_layout(args, work)
@@ -225,10 +238,10 @@ class RouteTests(unittest.TestCase):
         for i, options in enumerate(((), ("--keep-work",))):
             output = self.work / f"human{i}.kicad_pcb"
             proc = self.script("route.py", self.source, output, "--tool", FREEROUTING,
-                               "--reference", self.source, "--json", *options)
+                               "--reference", self.source, "--json", "--zones", "standardized", *options)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             result = json.loads(proc.stdout)
-            scores.append({k: v for k, v in result.items() if k not in {"seconds", "work"}})
+            scores.append({k: v for k, v in result.items() if k not in {"seconds", "work", "preflight"}})
             self.assertEqual(output.with_suffix(".kicad_pro").read_bytes(), original[1])
             if options:
                 self.assertTrue((Path(result["work"]) / "router.log").is_file())
@@ -257,7 +270,7 @@ class RouteTests(unittest.TestCase):
 
     def test_edge_and_overlap_are_new_faults_with_the_same_pour_outline(self):
         reference = self.work / "reference.kicad_pcb"
-        route.prepare(self.source, reference, self.project)
+        route.prepare(self.source, reference, self.project, mode="standardized")
         excused = route.drc(reference, self.work)[1]
         template = pcbnew.LoadBoard(str(reference))
         expected_outline = pours(template)[0].Outline().Format()
@@ -287,7 +300,7 @@ class RouteTests(unittest.TestCase):
                 candidate = self.work / f"{case}.kicad_pcb"
                 bare = self.work / f"{case}-bare.kicad_pcb"
                 route.save(board, candidate)
-                route.prepare(candidate, bare, self.project, template)
+                route.prepare(candidate, bare, self.project, template, mode="standardized")
                 prepared = pcbnew.LoadBoard(str(bare))
                 zone = pours(prepared)[0]
                 self.assertEqual(zone.Outline().Format(), expected_outline)
@@ -317,16 +330,16 @@ class RouteTests(unittest.TestCase):
         alternate = pcbnew.NETINFO_ITEM(board, "AGND")
         board.Add(alternate)
         ground_pads[0].SetNet(alternate)
-        self.assertEqual(route.repour(board), 2)
+        self.assertEqual(repour(board), 2)
         output = self.work / "cutout.kicad_pcb"
         route.save(board, output)
         board = pcbnew.LoadBoard(str(output))
         self.assertEqual(sorted(z.Outline().HoleCount(0) for z in pours(board)), [0, 1])
         self.assertEqual({z.GetNetname() for z in pours(board)}, {"gnd"})
         for pad in board.GetPads():
-            if route.GROUND.search(pad.GetNetname()):
+            if is_ground(pad.GetNetname()):
                 pad.SetNetCode(0)
-        self.assertEqual(route.repour(board), 0)
+        self.assertEqual(repour(board), 0)
         self.assertEqual(pours(board), [])
 
     def test_both_fanout_modes_keeps_the_better_board(self):
@@ -334,11 +347,12 @@ class RouteTests(unittest.TestCase):
         for mode in ("on", "off", "both"):
             output = self.work / mode / "board.kicad_pcb"
             proc = self.script("route.py", self.source, output, "--tool", FREEROUTING,
-                               "--reference", self.source, "--json", "--fanout", mode)
+                               "--reference", self.source, "--json", "--zones", "standardized", "--fanout", mode)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             results[mode] = json.loads(proc.stdout)
+            self.assertIn("violations", json.loads(output.with_suffix(".drc.json").read_text(encoding="utf-8")))
             self.assertEqual(output.with_suffix(".kicad_pro").read_bytes(), self.project.read_bytes())
-        best = min(("on", "off"), key=lambda mode: results[mode]["score"])
+        best = min(("on", "off"), key=lambda mode: tuple(results[mode][k] for k in ("hard", "violations", "unrouted", "score")))
         self.assertEqual(results["both"]["score"], results[best]["score"])
         self.assertEqual(results["both"]["fanout"], best)
         self.assertEqual(len(route.load(self.work / "both" / "board.kicad_pcb").GetTracks()),
@@ -366,7 +380,7 @@ class RouteTests(unittest.TestCase):
         board.SetCopperLayerCount(4)
         keepouts = {zone.m_Uuid.AsString() for zone in board.Zones() if zone.GetIsRuleArea()}
         self.assertTrue(keepouts)
-        self.assertEqual(route.repour(board), 1)
+        self.assertEqual(repour(board), 1)
         output = self.work / "multilayer.kicad_pcb"
         route.save(board, output)
         zones = list(route.load(output).Zones())
@@ -379,7 +393,7 @@ class RouteTests(unittest.TestCase):
         board.SetCopperLayerCount(4)
         board.SetLayerName(pcbnew.In1_Cu, "Ground Plane")
         board.SetLayerType(pcbnew.In1_Cu, pcbnew.LT_POWER)
-        route.repour(board)
+        repour(board)
         bare, routed = self.work / "bare.kicad_pcb", self.work / "routed.kicad_pcb"
         route.save(board, bare)
 

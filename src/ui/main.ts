@@ -1,549 +1,586 @@
-import { boxCorners, octLength, octPath, score, toWorld } from '../engine/geometry.ts';
-import { Sim } from '../engine/sim.ts';
-import type { SimParams } from '../engine/sim.ts';
-import type { Board, Box, Part, Pose, Pt } from '../engine/types.ts';
+import { prepareBoard } from '../engine/board.ts';
+import { glob } from '../engine/constraint-schema.ts';
+import { boxCorners, quadOverlap } from '../engine/geometry.ts';
+import { netWeights } from '../engine/nets.ts';
+import type { Board, Box, Pt } from '../engine/types.ts';
+import { drawBoard, drawOrder, fitBounds, hit, pointerWorld, rectangle, theme } from './board-view.ts';
+import type { Camera } from './board-view.ts';
+import { comparison, writeMetrics } from './compare.ts';
+import { commit, editRules, historyFor, poseExport, redo, undo } from './editor-state.ts';
+import type { History, Layout } from './editor-state.ts';
+import { control, inspector, keepouts } from './inspector.ts';
+import { bandSource, congestion, inspect, makeSimulation, parseBoard } from './placement.ts';
+import type { Prepared } from './placement.ts';
 
 declare const BOARDS: Board[];
 
-function control<T extends HTMLElement>(id: string): T {
-  return document.getElementById(id) as T;
+type Simulation = ReturnType<typeof makeSimulation>;
+type Mode = 'select' | 'box' | 'keepout';
+interface Gesture {
+  pointer: number;
+  mode: Mode;
+  from: Pt;
+  to: Pt;
+  part: number;
+  extend: boolean;
+  moved: boolean;
+  steps: number;
+  failed?: boolean;
+  simulation?: Simulation;
 }
 
-const boardSelect = control<HTMLSelectElement>('board');
-const startSelect = control<HTMLSelectElement>('start');
-const speedSelect = control<HTMLSelectElement>('speed');
-const play = control<HTMLButtonElement>('play');
-const connectors = control<HTMLInputElement>('connectors');
-const rails = control<HTMLInputElement>('rails');
 const view = control<HTMLCanvasElement>('view');
-const plot = control<HTMLCanvasElement>('plot');
-const ctx = view.getContext('2d')!;
-const chart = plot.getContext('2d')!;
-const edit = control('edit');
-const pin = control<HTMLButtonElement>('pin');
-const rotateButton = control<HTMLButtonElement>('rotate');
-const partLabel = control('part');
-const motion = matchMedia('(prefers-reduced-motion: reduce)');
+const boardSelect = control<HTMLSelectElement>('board');
+const scope = control<HTMLSelectElement>('scope');
+const optimize = control<HTMLButtonElement>('optimize');
+const heat = control<HTMLInputElement>('heat');
+const critical = control<HTMLInputElement>('critical');
+const status = control('status');
 const dark = matchMedia('(prefers-color-scheme: dark)');
-const length = control('length');
-const human = control('human');
-const crossings = control('crossings');
-const overlaps = control('overlaps');
-const outside = control('outside');
-const history: number[] = [];
-const isConnector = (part: Part) => !!part.connector || /^(J|USB|CN)/i.test(part.ref);
+const motion = matchMedia('(prefers-reduced-motion: reduce)');
+const undoButton = control<HTMLButtonElement>('undo');
+const redoButton = control<HTMLButtonElement>('redo');
+const boxButton = control<HTMLButtonElement>('box-select');
+const keepoutButton = control<HTMLButtonElement>('draw-keepout');
+const boardFile = control<HTMLInputElement>('board-file');
+const rulesFile = control<HTMLInputElement>('rules-file');
 
-let board = BOARDS.find(board => /^esp32/i.test(board.name)) ?? BOARDS[0];
-let sim: Sim;
-let humanLength = 0;
-let order: number[] = [];
-let bounds: Box;
-let camera = { x: 0, y: 0, scale: 1 };
-let selected = -1;
-let hovered = -1;
-let drag: { pointer: number; part: number; down: Pt; offset: Pt; moved: boolean } | undefined;
-let touchTap: { part: number; time: number } | undefined;
+interface Editor {
+  source: Board;
+  history: History;
+  prepared: Prepared;
+  bands: ReturnType<typeof bandSource>;
+  weights: Map<string, number>;
+  order: number[];
+  frame: Box;
+  camera: Camera;
+  selection: Set<number>;
+  hovered: number;
+  mode: Mode;
+  colors: ReturnType<typeof theme>;
+  violations: Set<number>;
+  heatmap?: ReturnType<typeof congestion>;
+  activeKeepout?: ReturnType<typeof keepouts>[number]['area'];
+  gesture?: Gesture;
+  run?: Simulation;
+}
+
+const state = {
+  camera: { x: 0, y: 0, scale: 1 },
+  selection: new Set<number>(),
+  hovered: -1,
+  violations: new Set<number>(),
+  mode: 'select',
+  colors: theme(),
+} as Editor;
+
+let frame = 0, checkTimer = 0;
+let openRequest = 0;
+let touchTap: { time: number; part: number } | undefined;
 let lastTouch = -Infinity;
-let playing = !motion.matches && !document.hidden;
-let frame = 0;
-let previousFrame = 0;
-let tickCredit = 0;
-let drawPending = false;
-let scorePending = false;
-let lastScore = -Infinity;
-let renderCost = 2;
-
-function theme() {
-  const style = getComputedStyle(document.documentElement);
-  const color = (name: string) => style.getPropertyValue('--' + name).trim();
-  const cool = color('cool'), warm = color('warm'), hot = color('hot');
-  return {
-    mask: color('mask'), edge: color('edge'), chip: color('chip'), back: color('back'),
-    pad: color('pad'), mark: color('mark'), accent: color('accent'), quiet: color('quiet'),
-    mono: color('mono'),
-    bands: Array.from({ length: 21 }, (_, i) =>
-      `color-mix(in srgb, ${i <= 10 ? cool : warm}, ${i <= 10 ? warm : hot} ${(i <= 10 ? i : i - 10) * 10}%)`),
-  };
-}
-let colors = theme();
-
-function sizeCanvas(canvas: HTMLCanvasElement, context: CanvasRenderingContext2D) {
-  const width = canvas.clientWidth, height = canvas.clientHeight;
-  const ratio = window.devicePixelRatio || 1;
-  const pixelsWide = Math.round(width * ratio), pixelsHigh = Math.round(height * ratio);
-  if (canvas.width !== pixelsWide) canvas.width = pixelsWide;
-  if (canvas.height !== pixelsHigh) canvas.height = pixelsHigh;
-  context.setTransform(ratio, 0, 0, ratio, 0, 0);
-  context.clearRect(0, 0, width, height);
-  return { width, height };
-}
-
-function path(points: Pt[]) {
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-  for (const point of points.slice(1)) ctx.lineTo(point.x, point.y);
-}
-
-function drawView() {
-  const { width, height } = sizeCanvas(view, ctx);
-  const fitMargin = 24;
-  const scale = Math.min(
-    (width - 2 * fitMargin) / Math.max(1, bounds.x1 - bounds.x0),
-    (height - 2 * fitMargin) / Math.max(1, bounds.y1 - bounds.y0),
-  );
-  if (scale <= 0) return;
-  camera = {
-    x: (width - (bounds.x1 + bounds.x0) * scale) / 2,
-    y: (height - (bounds.y1 + bounds.y0) * scale) / 2,
-    scale,
-  };
-  ctx.save();
-  ctx.translate(camera.x, camera.y);
-  ctx.scale(scale, scale);
-
-  path(board.outline);
-  ctx.closePath();
-  ctx.fillStyle = colors.mask;
-  ctx.fill();
-  ctx.strokeStyle = colors.edge;
-  ctx.lineWidth = 1.4 / scale;
-  ctx.stroke();
-  for (const hole of board.holes ?? []) {
-    path(hole);
-    ctx.closePath();
-    ctx.globalCompositeOperation = 'destination-out';
-    ctx.fill();
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.stroke();
-  }
-  const rail = drag?.moved ? sim.railFor(drag.part) : undefined;
-  if (rail) {
-    ctx.save();
-    ctx.strokeStyle = colors.accent;
-    ctx.globalAlpha = 0.35;
-    ctx.lineWidth = 7 / scale;
-    ctx.lineCap = 'round';
-    path([rail.a, rail.b]);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  const ghost = 0.3 + 0.64 * Math.min(1, Math.max(0, sim.progress / 0.55));
-  for (const index of order) {
-    const part = board.parts[index];
-    const pose = sim.poses[index];
-    const { x0, y0, x1, y1 } = part.body;
-    const bodyWidth = x1 - x0, bodyHeight = y1 - y0;
-    const angle = pose.rot * Math.PI / 180;
-    ctx.save();
-    ctx.translate(pose.x, pose.y);
-    ctx.rotate(-angle);
-    ctx.fillStyle = part.side === 'B' ? colors.back : colors.chip;
-    ctx.globalAlpha = (part.side === 'B' ? 0.8 : 1) * ghost;
-    ctx.fillRect(x0, y0, bodyWidth, bodyHeight);
-    if (index === hovered || index === selected || sim.pinned[index]) {
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = index === hovered || index === selected ? colors.accent : colors.pad;
-      ctx.lineWidth = (index === selected || sim.pinned[index] ? 1.8 : 1.1) / scale;
-      if (sim.pinned[index]) ctx.setLineDash([3 / scale, 2 / scale]);
-      ctx.strokeRect(x0, y0, bodyWidth, bodyHeight);
+const current = () => state.history.current;
+const poses = () => state.gesture?.simulation?.poses() ?? (state.run && !motion.matches ? state.run.poses() : current().poses);
+const inspectorView = inspector({
+  edit(rule) {
+    if (state.run) return;
+    const layout = current(), rules = editRules(layout.rules, rule);
+    if (rules === layout.rules) return message('Load a corrected constraints file to edit this rule.');
+    change({ ...layout, rules });
+  },
+  rotate, fix, restore, pin, message,
+  unpin(i) {
+    if (!state.run) change({ ...current(), pins: current().pins.filter(pin => pin !== i) });
+  },
+  focus(finding) {
+    const parts = finding.parts ?? matchingRefs(finding.refs);
+    if (parts.length) {
+      select(new Set(parts));
+      view.focus({ preventScroll: true });
+      view.scrollIntoView({ block: 'nearest' });
     }
-    ctx.restore();
-  }
-
-  for (const index of order) {
-    const part = board.parts[index], pose = sim.poses[index];
-    ctx.save();
-    ctx.translate(pose.x, pose.y);
-    ctx.rotate(-pose.rot * Math.PI / 180);
-    ctx.fillStyle = colors.pad;
-    ctx.globalAlpha = (part.side === 'B' ? 0.8 : 1) * ghost;
-    for (const pad of part.pads) ctx.fillRect(pad.x - pad.w / 2, pad.y - pad.h / 2, pad.w, pad.h);
-    ctx.restore();
-  }
-
-  const bands = sim.bands();
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (const highlight of [false, true]) {
-    for (const band of bands) {
-      const active = band.a.part === hovered || band.b.part === hovered;
-      if (active !== highlight) continue;
-      const span = octLength(band.b.x - band.a.x, band.b.y - band.a.y);
-      const colorIndex = Math.min(20, Math.round(span));
-      ctx.strokeStyle = colors.bands[colorIndex];
-      ctx.globalAlpha = active ? 0.98 : band.kind === 'decap' ? 0.45 : hovered >= 0 ? 0.2 : 0.9;
-      ctx.lineWidth = (band.kind === 'decap' ? 1.1 : Math.max(1.3, 3 - span * 0.08) + (active ? 1.2 : 0)) / scale;
-      path(octPath(band.a, band.b));
-      ctx.stroke();
-    }
-  }
-  ctx.globalAlpha = 1;
-
-  for (const index of order) {
-    const part = board.parts[index], pose = sim.poses[index];
-    if (part.connector) {
-      const { facing: { x, y }, front } = part.connector;
-      const size = 4 / scale;
-      const tip = toWorld(pose, (front + size * 0.5) * x, (front + size * 0.5) * y);
-      const base = front - size * 0.5;
-      path([toWorld(pose, base * x + size * y, base * y - size * x), tip,
-        toWorld(pose, base * x - size * y, base * y + size * x)]);
-      ctx.lineWidth = 1.8 / scale;
-      ctx.strokeStyle = colors.mark;
-      ctx.stroke();
-    }
-    const { x0, y0, x1, y1 } = part.body;
-    const bodyWidth = x1 - x0, bodyHeight = y1 - y0, angle = pose.rot * Math.PI / 180;
-    const cosine = Math.abs(Math.cos(angle)), sine = Math.abs(Math.sin(angle));
-    const center = toWorld(pose, (x0 + x1) / 2, (y0 + y1) / 2);
-    const fontSize = Math.min(12, Math.min(bodyWidth, bodyHeight) * scale * 0.64);
-    if (fontSize < 8) continue;
-    ctx.font = `600 ${fontSize / scale}px ${colors.mono}`;
-    const textWidth = ctx.measureText(part.ref).width + 4 / scale;
-    const textHeight = (fontSize + 2) / scale;
-    if (cosine * textWidth + sine * textHeight > bodyWidth ||
-        sine * textWidth + cosine * textHeight > bodyHeight) continue;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.lineWidth = 2.5 / scale;
-    ctx.strokeStyle = part.side === 'B' ? colors.back : colors.chip;
-    ctx.strokeText(part.ref, center.x, center.y);
-    ctx.fillStyle = colors.mark;
-    ctx.fillText(part.ref, center.x, center.y);
-  }
-  ctx.restore();
-}
-
-function drawHistory() {
-  const { width, height } = sizeCanvas(plot, chart);
-  const low = Math.min(humanLength, ...history);
-  const span = Math.max(1, Math.max(humanLength, ...history) - low);
-  const y = (value: number) => height - 4 - (value - low) * (height - 8) / span;
-  chart.beginPath();
-  chart.setLineDash([3, 3]);
-  chart.strokeStyle = colors.quiet;
-  chart.lineWidth = 1;
-  chart.moveTo(0, y(humanLength));
-  chart.lineTo(width, y(humanLength));
-  chart.stroke();
-  chart.setLineDash([]);
-  chart.beginPath();
-  chart.strokeStyle = colors.accent;
-  chart.lineWidth = 1.7;
-  history.forEach((value, index) => {
-    const x = 2 + (width - 4) * index / Math.max(1, history.length - 1);
-    if (index === 0) chart.moveTo(x, y(value));
-    else chart.lineTo(x, y(value));
-  });
-  chart.stroke();
-}
-
-function readScore() {
-  const result = score(board, sim.poses);
-  length.textContent = `${result.length.toFixed(1)} mm`;
-  crossings.textContent = String(result.crossings);
-  overlaps.textContent = String(result.bodyOverlaps);
-  outside.textContent = String(result.outside);
-  history.push(result.length);
-  if (history.length > 120) history.shift();
-  drawHistory();
-}
-
-function requestFrame() {
-  if (frame === 0 && !document.hidden) frame = requestAnimationFrame(update);
-}
-
-function invalidate(posesChanged = false) {
-  drawPending = true;
-  scorePending ||= posesChanged;
-  requestFrame();
-}
-
-function setPlaying(value: boolean) {
-  playing = value;
-  play.textContent = playing ? 'Pause' : 'Play';
-  previousFrame = 0;
-  tickCredit = 0;
-  requestFrame();
-}
-
-function update(time: number) {
-  frame = 0;
-  const began = performance.now();
-  if (playing || drag?.moved) {
-    const elapsed = previousFrame ? Math.min(50, time - previousFrame) : 0;
-    previousFrame = time;
-    tickCredit = Math.min(18, tickCredit + elapsed * (1500 / 9000) * Number(speedSelect.value));
-    const shouldScore = time - lastScore >= 100;
-    const deadline = began + Math.max(1, 10 - renderCost - (shouldScore ? 1 : 0));
-    while (tickCredit >= 1 && (!sim.done || drag?.moved) && performance.now() < deadline) {
-      sim.step();
-      tickCredit--;
-      drawPending = scorePending = true;
-    }
-    if (playing && sim.done && !drag?.moved) setPlaying(false);
-  }
-  const renderStart = performance.now();
-  if (drawPending) {
-    drawPending = false;
-    drawView();
-    renderCost = 0.8 * renderCost + 0.2 * (performance.now() - renderStart);
-  }
-  if (scorePending && time - lastScore >= 100) {
-    scorePending = false;
-    lastScore = time;
-    readScore();
-  }
-  if (playing || drag?.moved || scorePending) requestFrame();
-}
-
-function syncSelection() {
-  const part = board.parts[selected];
-  edit.hidden = !part;
-  control('hint').hidden = !!part;
-  if (!part) return;
-  partLabel.textContent = part.ref;
-  pin.textContent = sim.pinned[selected] ? 'Unpin' : 'Pin';
-  pin.setAttribute('aria-pressed', String(sim.pinned[selected]));
-  pin.disabled = connectors.checked && isConnector(part);
-  rotateButton.disabled = !!part.connector && (sim.pinned[selected] || !!sim.railFor(selected));
-}
-
-function endDrag() {
-  if (!drag) return;
-  const { pointer, moved } = drag;
-  drag = undefined;
-  if (moved) { sim.release(); setPlaying(true); } // let the others settle around it
-  if (view.hasPointerCapture(pointer)) view.releasePointerCapture(pointer);
-  if (!playing) previousFrame = tickCredit = 0;
-}
-
-function restart() {
-  endDrag();
-  const start = board.starts[startSelect.value].map((pose, index) =>
-    connectors.checked && isConnector(board.parts[index]) ? board.starts.human[index] : pose);
-  sim.restart(start, 1);
-  syncSelection();
-  const points = board.outline.concat(board.parts.flatMap((part, index) => boxCorners(start[index], part.body)));
-  bounds = {
-    x0: Math.min(...points.map(point => point.x)), y0: Math.min(...points.map(point => point.y)),
-    x1: Math.max(...points.map(point => point.x)), y1: Math.max(...points.map(point => point.y)),
-  };
-  history.length = 0;
-  drawHistory();
-  setPlaying(playing);
-  invalidate(true);
-}
-
-function loadBoard() {
-  endDrag();
-  const params = sim?.params;
-  board = BOARDS[Number(boardSelect.value)];
-  // Back side first, then big parts before small ones, so nothing hides under a module.
-  const area = (i: number) => { const b = board.parts[i].body; return (b.x1 - b.x0) * (b.y1 - b.y0); };
-  order = board.parts.map((_, i) => i).sort((a, b) =>
-    Number(board.parts[a].side === 'F') - Number(board.parts[b].side === 'F') || area(b) - area(a));
-  startSelect.replaceChildren(...Object.keys(board.starts)
-    .sort((a, b) => Number(a === 'human') - Number(b === 'human'))
-    .map(key => new Option(({ scramble1: 'Scramble 1', scramble2: 'Scramble 2', human: 'Human' })[key] ?? key, key)));
-  startSelect.value = 'scramble1' in board.starts ? 'scramble1' : Object.keys(board.starts)[0];
-  sim = new Sim(board, board.starts[startSelect.value], 1);
-  if (params) Object.assign(sim.params, params);
-  sim.params.rails = rails.checked;
-  board.parts.forEach((part, index) => {
-    if (connectors.checked && isConnector(part)) sim.pinned[index] = true;
-  });
-  selected = hovered = -1;
-  touchTap = undefined;
-  humanLength = score(board, board.starts.human).length;
-  human.textContent = `${humanLength.toFixed(1)} mm`;
-  restart();
-}
-
-function pointerWorld(event: MouseEvent): Pt {
-  const rect = view.getBoundingClientRect();
-  return {
-    x: (event.clientX - rect.left - camera.x) / camera.scale,
-    y: (event.clientY - rect.top - camera.y) / camera.scale,
-  };
-}
-
-function hit(point: Pt): number {
-  for (let position = order.length - 1; position >= 0; position--) {
-    const index = order[position];
-    const pose = sim.poses[index];
-    const local: Pose = { x: 0, y: 0, rot: -pose.rot };
-    const { x, y } = toWorld(local, point.x - pose.x, point.y - pose.y);
-    const box = board.parts[index].body;
-    const slop = 2 / camera.scale;
-    if (x >= box.x0 - slop && x <= box.x1 + slop && y >= box.y0 - slop && y <= box.y1 + slop) return index;
-  }
-  return -1;
-}
-
-function select(index: number) {
-  selected = index;
-  syncSelection();
-  invalidate();
-}
-
-function rotate(index: number) {
-  if (index < 0) return;
-  sim.rotate(index, 1);
-  setPlaying(true);
-  invalidate(true);
-}
-
-function togglePin() {
-  if (selected < 0 || pin.disabled) return;
-  sim.pinned[selected] = !sim.pinned[selected];
-  syncSelection();
-  invalidate();
-}
-
-view.addEventListener('pointerdown', event => {
-  if (!event.isPrimary || event.button !== 0 || drag) return;
-  const point = pointerWorld(event);
-  select(hit(point));
-  if (event.pointerType === 'touch') lastTouch = event.timeStamp;
-  if (selected < 0) return;
-  const pose = sim.poses[selected];
-  drag = {
-    pointer: event.pointerId, part: selected, down: point,
-    offset: { x: pose.x - point.x, y: pose.y - point.y }, moved: false,
-  };
-  view.setPointerCapture(event.pointerId);
+  },
+  highlight(area) { state.activeKeepout = area; requestDraw(); },
 });
-view.addEventListener('pointermove', event => {
-  if (!event.isPrimary) return;
-  const point = pointerWorld(event);
-  if (drag?.pointer === event.pointerId) {
-    if (!sim.pinned[drag.part] &&
-        (drag.moved || Math.hypot(point.x - drag.down.x, point.y - drag.down.y) * camera.scale >= 3)) {
-      drag.moved = true;
-      sim.grab(drag.part, point.x + drag.offset.x, point.y + drag.offset.y);
-      invalidate(true);
+const compare = comparison(requestDraw);
+
+function message(text = '') {
+  status.textContent = text;
+  status.hidden = !text;
+}
+
+function matchingRefs(refs: string[]) {
+  const patterns = refs.map(glob);
+  return state.source.parts.flatMap((part, i) => patterns.some(pattern => pattern.test(part.ref)) ? [i] : []);
+}
+
+function select(selection: Set<number>) {
+  state.selection = selection;
+  if (!selection.size) scope.value = 'board';
+  syncControls();
+  inspectorView.renderSelection(state.prepared, current(), selection);
+  requestDraw();
+}
+
+function setMode(mode: Mode) {
+  state.mode = mode;
+  boxButton.setAttribute('aria-pressed', String(mode === 'box'));
+  keepoutButton.setAttribute('aria-pressed', String(mode === 'keepout'));
+  updateCursor();
+  if (mode === 'box') message('Drag a box around parts.');
+  else if (mode === 'keepout') message('Drag a keepout rectangle on the board.');
+}
+
+function updateCursor() {
+  view.style.cursor = state.gesture?.simulation ? 'grabbing' :
+    state.mode !== 'select' ? 'crosshair' : state.hovered >= 0 ? 'grab' : '';
+}
+
+function syncControls() {
+  const running = !!state.run;
+  undoButton.disabled = running || !state.history.past.length;
+  redoButton.disabled = running || !state.history.future.length;
+  scope.options[1].disabled = !state.selection.size;
+  scope.disabled = running;
+  optimize.disabled = !running && !!state.prepared.problems.length;
+  optimize.textContent = running ? 'Stop' : 'Optimize';
+  for (const button of [boxButton, keepoutButton, control<HTMLButtonElement>('compare')]) button.disabled = running;
+}
+
+function scheduleChecks() {
+  clearTimeout(checkTimer);
+  checkTimer = window.setTimeout(() => {
+    if (state.gesture || state.run) return;
+    const layout = current();
+    const result = inspect(state.prepared, layout.poses);
+    writeMetrics(control('metrics'), result);
+    state.violations = new Set([
+      ...result.findings.flatMap(f => f.parts ?? matchingRefs(f.refs)),
+      ...result.problems.flatMap(f => matchingRefs(f.refs)),
+    ]);
+    inspectorView.renderChecks(result.problems, result.findings);
+    state.heatmap = undefined;
+    if (heat.checked) {
+      try { state.heatmap = congestion(state.prepared.board, layout.poses, state.bands(layout.poses)); }
+      catch (error) { message(errorText(error)); }
     }
+    requestDraw();
+  }, 70);
+}
+
+function syncLayout() {
+  const layout = current();
+  state.frame = fitBounds(state.prepared.board, layout.poses);
+  state.heatmap = undefined;
+  state.violations = new Set();
+  syncControls();
+  inspectorView.renderSelection(state.prepared, layout, state.selection);
+  inspectorView.renderKeepouts(layout);
+  compare.update(layout, state.prepared);
+  scheduleChecks();
+  requestDraw();
+}
+
+function prepare(source: Board, rules: unknown) {
+  return prepareBoard(source, rules, rules !== source.constraints);
+}
+
+function applyHistory(history: History) {
+  if (history.current === current()) {
+    scheduleChecks();
+    requestDraw();
     return;
   }
-  const next = event.pointerType === 'touch' ? -1 : hit(point);
-  if (next === hovered) return;
-  hovered = next;
-  view.style.cursor = hovered >= 0 ? 'grab' : '';
-  invalidate();
-});
-view.addEventListener('pointerup', event => {
-  if (drag?.pointer !== event.pointerId) return;
-  const { part, moved } = drag;
-  endDrag();
-  if (event.pointerType === 'touch') {
-    lastTouch = event.timeStamp;
-    if (!moved && touchTap?.part === part && lastTouch - touchTap.time < 350) {
-      rotate(part);
-      touchTap = undefined;
-    } else {
-      touchTap = moved ? undefined : { part, time: lastTouch };
-    }
+  const prepared = history.current.rules === current().rules ? state.prepared : prepare(state.source, history.current.rules);
+  state.history = history;
+  state.prepared = prepared;
+  syncLayout();
+}
+
+function change(layout: Layout) {
+  message();
+  applyHistory(commit(state.history, layout));
+}
+
+function openBoard(source: Board) {
+  const rules = source.constraints === undefined ? {} : source.constraints;
+  const prepared = prepare(source, rules);
+  const layout = { poses: source.starts.human, rules, pins: [] };
+  cancelGesture();
+  state.run = undefined;
+  state.source = source;
+  state.prepared = prepared;
+  state.history = historyFor(layout);
+  state.bands = bandSource(source);
+  state.weights = netWeights(source);
+  state.order = drawOrder(source);
+  state.selection = new Set();
+  state.hovered = -1;
+  state.violations = new Set();
+  touchTap = undefined;
+  scope.value = 'board';
+  setMode('select');
+  inspectorView.selectKeepout();
+  inspectorView.renderChecks([], []);
+  compare.reset(source, layout, prepared);
+  message();
+  syncLayout();
+}
+
+function requestDraw() {
+  if (!frame) frame = requestAnimationFrame(draw);
+}
+
+function draw() {
+  frame = 0;
+  const { run, gesture } = state;
+  if (run) {
+    const until = performance.now() + 9;
+    do { run.sim.step(); } while (!run.sim.done && performance.now() < until);
+    if (run.sim.done) finishRun();
+  } else if (gesture?.simulation) {
+    const until = performance.now() + 5;
+    let steps = 0;
+    do { gesture.simulation.sim.step(); gesture.steps++; steps++; }
+    while (steps < 3 && gesture.steps < 15 && performance.now() < until);
   }
-  invalidate(moved);
+  if (!compare.draw(state.colors)) {
+    const layout = current(), shown = poses();
+    const working = !!(state.run || state.gesture?.simulation);
+    state.camera = drawBoard(view, {
+      prepared: state.prepared, poses: shown, bands: state.bands(shown), frame: state.frame,
+      order: state.order, colors: state.colors, selected: state.selection, hovered: state.hovered,
+      pins: new Set([...layout.pins, ...state.prepared.pinned.flatMap((pin, i) => pin ? [i] : [])]),
+      violations: working ? undefined : state.violations, heat: working ? undefined : state.heatmap,
+      critical: critical.checked ? state.weights : undefined,
+      keepouts: keepouts(layout.rules).map(({ area }) => area),
+      activeKeepout: state.activeKeepout,
+      overlay: gesture?.moved && gesture.mode !== 'select'
+        ? { box: rectangle(gesture.from, gesture.to), keepout: gesture.mode === 'keepout' } : undefined,
+    });
+  }
+  if (state.run || gesture?.simulation && gesture.steps < 15) requestDraw();
+}
+
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function simulation(movable?: Set<number>) {
+  try { return makeSimulation(state.prepared, current(), movable); }
+  catch (error) { message(errorText(error)); }
+}
+
+function finishRun() {
+  if (!state.run) return;
+  const poses = state.run.poses();
+  const finished = state.run.sim.done;
+  state.run = undefined;
+  change({ ...current(), poses });
+  syncControls();
+  message(finished ? 'Optimization complete.' : 'Optimization stopped.');
+}
+
+optimize.addEventListener('click', () => {
+  if (state.run) return finishRun();
+  if (state.gesture) return;
+  const selection = scope.value === 'selection' ? state.selection : undefined;
+  const run = simulation(selection);
+  if (!run) return;
+  if (run.frozen.every(Boolean)) return message(selection
+    ? 'No movable parts. Select all members of a locked group to move it.' : 'All parts are fixed or pinned.');
+  state.run = run;
+  syncControls();
+  message(selection ? 'Optimizing selection…' : 'Optimizing board…');
+  requestDraw();
 });
-for (const eventName of ['pointercancel', 'lostpointercapture']) {
-  view.addEventListener(eventName, event => {
-    if (drag?.pointer !== (event as PointerEvent).pointerId) return;
-    endDrag();
-    invalidate(true);
+
+function groupMembers(indices: Set<number>) {
+  const members = new Set(indices);
+  for (const group of state.prepared.compiled.lockedGroups) {
+    if (group.some(i => members.has(i))) group.forEach(i => members.add(i));
+  }
+  return members;
+}
+
+function dragSimulation(part: number) {
+  const moving = groupMembers(new Set([part]));
+  const layout = current();
+  const anchors = [...moving].map(i => layout.poses[i]);
+  layout.poses.forEach((p, i) => {
+    if (anchors.some(a => Math.hypot(a.x - p.x, a.y - p.y) < 5)) moving.add(i);
+  });
+  const next = simulation(moving);
+  if (next) Object.assign(next.sim.params, { tension: 0.08, shake: 0, detent: 0, grouping: 0 });
+  return next;
+}
+
+function original(layout: Layout, indices: Set<number>) {
+  const members = groupMembers(indices);
+  return {
+    ...layout,
+    poses: layout.poses.map((pose, i) => members.has(i) ? state.source.starts.human[i] : pose),
+    pins: layout.pins.filter(i => !members.has(i)),
+  };
+}
+
+function restore() {
+  if (!state.run) change(original(current(), state.selection));
+}
+
+function fix() {
+  if (state.run) return;
+  const parts = new Set([...state.selection].filter(i => !state.prepared.pinned[i]));
+  if (!parts.size) return;
+  const refs = [...new Set([...parts].map(i => state.source.parts[i].ref))];
+  const rules = editRules(current().rules, { kind: 'fixed', refs });
+  if (rules === current().rules) return message('Load a corrected constraints file to edit this rule.');
+  change(original({ ...current(), rules }, new Set(matchingRefs(refs))));
+}
+
+function pin() {
+  if (state.run || !state.selection.size) return;
+  const layout = current(), pins = new Set(layout.pins);
+  const add = [...state.selection].some(i => !state.prepared.pinned[i] && !pins.has(i));
+  for (const i of state.selection) {
+    if (add && !state.prepared.pinned[i]) pins.add(i);
+    else pins.delete(i);
+  }
+  change({ ...layout, pins: [...pins] });
+}
+
+function rotate() {
+  if (state.run || state.gesture || !state.selection.size) return;
+  const next = simulation(groupMembers(state.selection));
+  if (!next) return;
+  for (const i of new Set([...state.selection].map(i => next.group.map[i]))) {
+    if (!next.frozen[i]) next.sim.rotate(i, 1);
+  }
+  change({ ...current(), poses: next.poses() });
+}
+
+function cancelGesture() {
+  const gesture = state.gesture;
+  state.gesture = undefined;
+  if (gesture && view.hasPointerCapture(gesture.pointer)) view.releasePointerCapture(gesture.pointer);
+  updateCursor();
+}
+
+function point(event: MouseEvent) { return pointerWorld(view, state.camera, event); }
+function partAt(at: Pt) { return hit(state.source, current().poses, state.order, at, 3 / state.camera.scale); }
+
+view.addEventListener('pointerdown', event => {
+  if (!event.isPrimary || event.button !== 0 || state.gesture || state.run) return;
+  const at = point(event), part = partAt(at);
+  if (event.pointerType === 'touch') lastTouch = event.timeStamp;
+  const extend = event.shiftKey;
+  const mode = state.mode === 'select' && part < 0 ? 'box' : state.mode;
+  if (mode === 'select') {
+    const selection = new Set(state.selection);
+    if (extend) {
+      if (selection.has(part)) selection.delete(part);
+      else selection.add(part);
+    } else if (!selection.has(part) || selection.size > 1) {
+      selection.clear(); selection.add(part);
+    }
+    select(selection);
+  }
+  state.gesture = { pointer: event.pointerId, mode, from: at, to: at, part, extend, moved: false, steps: 0 };
+  view.setPointerCapture(event.pointerId);
+  view.focus({ preventScroll: true });
+});
+
+function moveGesture(gesture: Gesture, at: Pt) {
+  if (at.x === gesture.to.x && at.y === gesture.to.y) return;
+  gesture.to = at;
+  gesture.moved ||= Math.hypot(at.x - gesture.from.x, at.y - gesture.from.y) * state.camera.scale >= 4;
+  if (gesture.mode === 'select' && gesture.moved && !gesture.extend && !gesture.failed) {
+    if (state.prepared.pinned[gesture.part] || current().pins.includes(gesture.part)) return;
+    const next = gesture.simulation ?? dragSimulation(gesture.part);
+    if (!next || next.frozen[next.group.map[gesture.part]]) { gesture.failed = true; return; }
+    const i = next.group.map[gesture.part], start = current().poses[next.group.members[i][0]];
+    gesture.simulation = next;
+    gesture.steps = 0;
+    next.sim.grab(i, start.x + at.x - gesture.from.x, start.y + at.y - gesture.from.y);
+    updateCursor();
+  }
+  requestDraw();
+}
+
+view.addEventListener('pointermove', event => {
+  if (!event.isPrimary) return;
+  const at = point(event), gesture = state.gesture;
+  if (gesture?.pointer === event.pointerId) return moveGesture(gesture, at);
+  if (state.run) return;
+  const hovered = event.pointerType === 'touch' || state.mode !== 'select' ? -1 : partAt(at);
+  if (hovered !== state.hovered) { state.hovered = hovered; updateCursor(); requestDraw(); }
+});
+
+view.addEventListener('pointerup', event => {
+  const gesture = state.gesture;
+  if (!gesture || event.pointerId !== gesture.pointer) return;
+  moveGesture(gesture, point(event));
+  cancelGesture();
+  const { simulation, moved, mode, from, to, extend, part } = gesture;
+  if (simulation) {
+    if (!gesture.steps) simulation.sim.step();
+    simulation.sim.release();
+    change({ ...current(), poses: simulation.poses() });
+  } else if (mode === 'keepout' && moved) {
+    const box = rectangle(from, to);
+    if (Math.min(box.x1 - box.x0, box.y1 - box.y0) * state.camera.scale >= 4) {
+      const rounded = (n: number) => Number(n.toFixed(3));
+      const value = { x0: rounded(box.x0), y0: rounded(box.y0), x1: rounded(box.x1), y1: rounded(box.y1), side: 'both' } as const;
+      const rules = editRules(current().rules, { kind: 'keepout', value });
+      if (rules !== current().rules) {
+        change({ ...current(), rules });
+        const entry = keepouts(rules).at(-1)!;
+        inspectorView.selectKeepout(entry.area, entry.index);
+      } else message('Load a corrected constraints file before drawing a keepout.');
+      setMode('select');
+    }
+  } else if (mode === 'box') {
+    const selected = extend ? new Set(state.selection) : new Set<number>();
+    if (moved) {
+      const area = boxCorners({ x: 0, y: 0, rot: 0 }, rectangle(from, to));
+      state.source.parts.forEach((p, i) => {
+        if (quadOverlap(area, boxCorners(current().poses[i], p.body)).depth > 0.001) selected.add(i);
+      });
+    }
+    select(selected);
+    setMode('select');
+    message();
+  } else if (mode === 'select' && !moved && event.pointerType === 'touch') {
+    if (touchTap?.part === part && event.timeStamp - touchTap.time < 350) { rotate(); touchTap = undefined; }
+    else touchTap = { part, time: event.timeStamp };
+  }
+  scheduleChecks();
+  requestDraw();
+});
+
+for (const name of ['pointercancel', 'lostpointercapture']) {
+  view.addEventListener(name, event => {
+    if (state.gesture?.pointer !== (event as PointerEvent).pointerId) return;
+    cancelGesture();
+    scheduleChecks();
+    requestDraw();
   });
 }
-view.addEventListener('pointerleave', () => {
-  hovered = -1;
-  invalidate();
-});
+view.addEventListener('pointerleave', () => { state.hovered = -1; updateCursor(); requestDraw(); });
 view.addEventListener('dblclick', event => {
-  if (event.timeStamp - lastTouch < 500) return;
-  const index = hit(pointerWorld(event));
-  select(index);
-  rotate(index);
+  if (event.timeStamp - lastTouch < 450 || state.mode !== 'select' || state.run) return;
+  const part = partAt(point(event));
+  if (part >= 0) { select(new Set([part])); rotate(); }
 });
+
 view.addEventListener('keydown', event => {
+  if (state.run || state.gesture || event.ctrlKey || event.metaKey) return;
+  const sequence = state.order;
+  const last = [...state.selection].at(-1);
+  const index = last === undefined ? -1 : sequence.indexOf(last);
   switch (event.key.toLowerCase()) {
-    case 'r': rotate(selected); break;
-    case 'p': togglePin(); break;
-    case 'arrowright':
-    case 'arrowdown': select((selected + 1) % board.parts.length); break;
+    case 'r': rotate(); break;
+    case 'p': pin(); break;
+    case 'escape': select(new Set()); setMode('select'); message(); break;
+    case 'arrowup':
     case 'arrowleft':
-    case 'arrowup': select((Math.max(0, selected) + board.parts.length - 1) % board.parts.length); break;
+    case 'arrowdown':
+    case 'arrowright': {
+      const step = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1;
+      const i = index === -1 ? (step === 1 ? 0 : sequence.length - 1) : (index + step + sequence.length) % sequence.length;
+      const selected = event.shiftKey ? new Set(state.selection) : new Set<number>();
+      selected.delete(sequence[i]); selected.add(sequence[i]);
+      select(selected);
+      break;
+    }
     default: return;
   }
   event.preventDefault();
 });
 
-for (const [key, label, max] of [
-  ['tension', 'Tension', 3], ['detent', '45° snap', 3], ['gap', 'Gap', 2], ['shake', 'Shake', 3],
-] as const satisfies ReadonlyArray<readonly [keyof SimParams, string, number]>) {
-  const field = document.createElement('label');
-  const input = document.createElement('input');
-  const output = document.createElement('output');
-  input.type = 'range';
-  input.min = '0';
-  input.max = String(max);
-  input.step = '0.05';
-  input.id = key;
-  output.htmlFor.value = key;
-  input.value = String(key === 'gap' ? 0 : 1);
-  const write = () => { output.value = `${input.valueAsNumber.toFixed(2)}${key === 'gap' ? ' mm' : ''}`; };
-  input.addEventListener('input', () => {
-    sim.params[key] = input.valueAsNumber;
-    write();
-  });
-  write();
-  field.append(label, output, input);
-  control('params').append(field);
+function navigateHistory(direction: typeof undo) {
+  if (state.run || state.gesture) return;
+  message();
+  applyHistory(direction(state.history));
 }
 
-boardSelect.replaceChildren(...BOARDS.map((board, index) => new Option(board.name, String(index))));
-boardSelect.value = String(BOARDS.indexOf(board));
-boardSelect.addEventListener('change', loadBoard);
-startSelect.addEventListener('change', restart);
-control('restart').addEventListener('click', restart);
-rotateButton.addEventListener('click', () => rotate(selected));
-pin.addEventListener('click', togglePin);
-play.addEventListener('click', () => {
-  if (sim.done) restart();
-  setPlaying(!playing);
-});
-connectors.addEventListener('change', () => {
-  board.parts.forEach((part, index) => {
-    if (isConnector(part)) sim.pinned[index] = part.locked || connectors.checked;
-  });
-  restart();
-});
-rails.addEventListener('change', () => {
-  sim.params.rails = rails.checked;
-  restart();
-});
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    endDrag();
-    if (frame) cancelAnimationFrame(frame);
-    frame = 0;
-    setPlaying(false);
-  } else {
-    invalidate(true);
+undoButton.addEventListener('click', () => navigateHistory(undo));
+redoButton.addEventListener('click', () => navigateHistory(redo));
+document.addEventListener('keydown', event => {
+  if ((!event.ctrlKey && !event.metaKey) || event.altKey ||
+      (event.target as HTMLElement).matches('input, textarea, select, [contenteditable]')) return;
+  const key = event.key.toLowerCase();
+  if (key === 'z' || key === 'y') {
+    event.preventDefault();
+    navigateHistory(key === 'y' || event.shiftKey ? redo : undo);
   }
 });
-dark.addEventListener('change', () => {
-  colors = theme();
-  drawHistory();
-  invalidate();
+
+boxButton.addEventListener('click', () => setMode(state.mode === 'box' ? 'select' : 'box'));
+keepoutButton.addEventListener('click', () => setMode(state.mode === 'keepout' ? 'select' : 'keepout'));
+heat.addEventListener('change', () => { state.heatmap = undefined; scheduleChecks(); requestDraw(); });
+critical.addEventListener('change', requestDraw);
+dark.addEventListener('change', () => { state.colors = theme(); requestDraw(); });
+motion.addEventListener('change', requestDraw);
+new ResizeObserver(requestDraw).observe(view);
+
+function download(name: string, value: unknown) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2) + '\n'], { type: 'application/json' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  control<HTMLDetailsElement>('files').open = false;
+}
+const fileStem = () => state.source.name.trim().replace(/[^a-z0-9_.-]+/gi, '-') || 'board';
+
+async function readFile(file: File | undefined, kind?: 'board' | 'rules') {
+  if (!file) return;
+  const request = ++openRequest;
+  try {
+    const data: unknown = JSON.parse((await file.text()).trimStart());
+    if (request !== openRequest) return;
+    if (kind === 'board' || kind !== 'rules' && data && typeof data === 'object' && 'parts' in data) {
+      const board = parseBoard(data);
+      openBoard(board);
+      boardSelect.querySelector('[value=local]')?.remove();
+      boardSelect.add(new Option(board.name, 'local'));
+      boardSelect.value = 'local';
+    } else {
+      if (state.run) finishRun();
+      cancelGesture();
+      change({ ...current(), rules: data });
+      inspectorView.selectKeepout();
+      message('Loaded ' + file.name);
+    }
+  } catch (error) {
+    if (request === openRequest) message(file.name + ' · ' + errorText(error));
+  }
+}
+
+control('open-board').addEventListener('click', () => boardFile.click());
+control('open-rules').addEventListener('click', () => {
+  rulesFile.click();
+  control<HTMLDetailsElement>('files').open = false;
 });
-motion.addEventListener('change', () => {
-  if (motion.matches) setPlaying(false);
+boardFile.addEventListener('change', () => { void readFile(boardFile.files?.[0], 'board'); boardFile.value = ''; });
+rulesFile.addEventListener('change', () => { void readFile(rulesFile.files?.[0], 'rules'); rulesFile.value = ''; });
+control('save-rules').addEventListener('click', () => download(fileStem() + '.rubberband.json', current().rules));
+control('save-poses').addEventListener('click', () => download(fileStem() + '-poses.json', poseExport(state.source, current().poses)));
+window.addEventListener('dragover', event => {
+  if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
 });
-loadBoard();
-const resize = new ResizeObserver(() => {
-  drawHistory();
-  invalidate();
+window.addEventListener('drop', event => {
+  const file = event.dataTransfer?.files[0];
+  if (file) { event.preventDefault(); void readFile(file); }
 });
-resize.observe(view);
-resize.observe(plot);
+
+boardSelect.replaceChildren(...BOARDS.map((board, i) => new Option(board.name, String(i))));
+boardSelect.addEventListener('change', () => {
+  openRequest++;
+  const source = BOARDS[Number(boardSelect.value)];
+  if (source) openBoard(source);
+});
+const initial = BOARDS.findIndex(board => board.parts.length === Math.max(...BOARDS.map(b => b.parts.length)));
+boardSelect.value = String(initial);
+openBoard(BOARDS[initial]);

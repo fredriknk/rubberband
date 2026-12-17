@@ -8,7 +8,7 @@ import pcbnew
 
 from areas import owned_areas
 from export import outline
-from rectangle import MM, corner_holes, rectangle, screw_hole, trimmed
+from rectangle import MM, corner_holes, rectangle, screw_hole
 from resize import resize
 
 
@@ -34,6 +34,12 @@ def copper_free(board, a, b):
     for x, y in (a, (b[0], a[1]), b, (a[0], b[1])):
         z.Outline().Append(at(x, y))
     board.Add(z)
+    return z
+
+
+def zone_origins(board):
+    return {z.GetZoneName(): (z.Outline().BBox().GetLeft(), z.Outline().BBox().GetTop())
+            for z in board.Zones()}
 
 
 class RectangleTests(unittest.TestCase):
@@ -41,19 +47,24 @@ class RectangleTests(unittest.TestCase):
         got = corner_holes({"a": (3, 3), "b": (3, 28), "c": (113, 3), "d": (79, 28)}, (0, 0, 116, 31), (0, 0, 50, 40))
         self.assertEqual(got, {"a": (3, 3), "b": (3, 37), "c": (47, 3), "d": (47, 37)})
 
-    def test_strip_in_front_of_a_module_follows_it(self):
-        mm = lambda *v: tuple(round(x * MM) for x in v)
-        self.assertEqual(trimmed(mm(24, 0, 66, 6), mm(31.5, 5.9, 57, 69)), (0, mm(31.5, 0, 57, 6)))
-        self.assertIsNone(trimmed(mm(24, 0, 66, 6), mm(31.5, 9, 57, 69)))
-
     def test_corner_holes_are_an_option(self):
         board = pcbnew.BOARD()
         rect(board, pcbnew.Edge_Cuts, (0, 0), (60, 40))
-        old, _ = screw_hole(board, 1, "M3")
+        old, hole = screw_hole(board, 1, "M3")
+        hole.SetPosition(at(55, 35))
+        copper_free(board, (54, 34), (56, 36)).SetZoneName("hole")
+        copper_free(board, (53, 33), (57, 37)).SetZoneName("board")
+        constraints = {"keepoutOwners": {"hole": "H1", "board": None}}
         with tempfile.TemporaryDirectory() as folder:
             source, out = Path(folder) / "a.kicad_pcb", Path(folder) / "b.kicad_pcb"
             pcbnew.SaveBoard(str(source), board, True)
-            data = {"parts": [old], "outline": [], "holes": [], "starts": {"human": [{"x": 0, "y": 0, "rot": 0}]}}
+            data = {"parts": [old], "outline": [], "holes": [], "starts": {"human": [{"x": 55, "y": 35, "rot": 0}]},
+                    "constraints": constraints}
+            rectangle(source, data, out, 30, 25)
+            transformed = pcbnew.LoadBoard(str(out))
+            self.assertEqual(zone_origins(transformed), {"hole": (24 * MM, 19 * MM), "board": (53 * MM, 33 * MM)})
+            resize(transformed, 5 * MM, 4 * MM, constraints=constraints)
+            self.assertEqual(zone_origins(transformed), {"hole": (19 * MM, 15 * MM), "board": (48 * MM, 29 * MM)})
             none = rectangle(source, data, out, 30, 25, "none")
             self.assertEqual((none["parts"], len(pcbnew.LoadBoard(str(out)).GetFootprints())), ([], 0))
             new = rectangle(source, data, out, 30, 25, "M2")
@@ -75,8 +86,8 @@ class RectangleTests(unittest.TestCase):
         board.Add(module)
         module.SetPosition(at(20, 10))
         rect(module, pcbnew.F_CrtYd, (10, 0), (30, 20))
-        copper_free(board, (0, 0), (40, 6))  # wider than the module: trimmed to it
-        copper_free(board, (45, 30), (46, 31))  # belongs to the old cutout
+        copper_free(board, (0, 0), (40, 6))  # partially overlaps the part
+        copper_free(board, (45, 30), (46, 31))  # beside the old cutout
         part = {"id": module.m_Uuid.AsString(), "ref": "U1", "overhangs": 4, "beyond": 2}
         with tempfile.TemporaryDirectory() as folder:
             source, out = Path(folder) / "a.kicad_pcb", Path(folder) / "b.kicad_pcb"
@@ -88,13 +99,9 @@ class RectangleTests(unittest.TestCase):
         self.assertEqual({(p["x"], p["y"]) for p in ring}, {(0, 0), (30, 0), (30, 25), (0, 25)})
         self.assertEqual({(p["x"], p["y"]) for p in data["outline"]}, {(0, 0), (30, 0), (30, 25), (0, 25)})
         self.assertEqual((holes, data["holes"]), ([], []))
-        (owner, _), = owned_areas(result)
-        self.assertEqual(owner.GetReference(), "U1")
+        self.assertEqual(owned_areas(result), [])
         self.assertEqual(set(data["parts"][0]), {"id", "ref"})
-        zone, = result.Zones()
-        box = zone.Outline().BBox()
-        self.assertAlmostEqual(box.GetWidth() / MM, 20, delta=0.2)
-        self.assertAlmostEqual(box.GetHeight() / MM, 6, delta=0.1)
+        self.assertEqual({z.Outline().BBox().GetWidth() / MM for z in result.Zones()}, {1, 40})
 
 
 if __name__ == "__main__":

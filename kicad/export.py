@@ -7,9 +7,13 @@ Extra boards must hold the same footprints; only their positions are read.
 import argparse
 import json
 from math import cos, radians, sin
+import sys
 import pcbnew
-from areas import owned_areas, restricts_parts
+from areas import ANTENNA_MARGIN, area_name, area_side, area_warnings, bans_parts, bounds, classify_areas, corners, overlaps, polygon, restricts_parts
+from antenna import footprint_name, keepout_box
 from connectors import detect
+from check import POLYGON_ERROR, pad_polygon
+from constraints import find, load, validate_matches
 from schematic import hints
 
 MM = 1e6
@@ -38,7 +42,13 @@ def through_box(pad, box, center):
     return dict(x0=r(center.x - dx), y0=r(center.y - dy), x1=r(center.x + dx), y1=r(center.y + dy))
 
 
-def local(f, clearance):
+def rings(shape):
+    for i in range(shape.OutlineCount()):
+        ring = shape.COutline(i)
+        yield [{"x": r(ring.CPoint(j).x), "y": r(ring.CPoint(j).y)} for j in range(ring.PointCount())]
+
+
+def local(f, clearance, layers=()):
     """Geometry in the part's own frame. Moves f, so read its pose first."""
     f.SetOrientationDegrees(0)
     f.SetPosition(pcbnew.VECTOR2I(0, 0))
@@ -46,6 +56,9 @@ def local(f, clearance):
     for p in f.Pads():
         b, c = p.GetBoundingBox(), p.GetPosition()
         pads.append({"num": p.GetNumber(), "net": p.GetNetname(), "x": r(c.x), "y": r(c.y), "w": r(b.GetWidth()), "h": r(b.GetHeight())})
+        if layers:
+            pads[-1]["copper"] = {str(layer): list(rings(pad_polygon(p, layer))) for layer in layers
+                                  if p.GetAttribute() != pcbnew.PAD_ATTRIB_NPTH and p.IsOnLayer(layer)}
         if p.HasDrilledHole():
             through.append(through_box(p, b, c))
     for z in f.Zones():
@@ -122,28 +135,70 @@ def beyond(edge, body, at):
     return round(max(0, past - COURTYARD_AIR), 2)
 
 
-def owned_boxes(b):
-    """Antenna areas drawn on the board, as boxes in the frame of the part they belong to."""
-    boxes = {}
-    for f, zone in owned_areas(b):
-        if not restricts_parts(zone):
-            continue  # only keeps the pour away
-        at, shape = pose(f), zone.Outline()
-        a, points = radians(at["rot"]), []
-        for i in range(shape.TotalVertices()):
-            v = shape.CVertex(i)
-            x, y = v.x / MM - at["x"], v.y / MM - at["y"]
-            points.append((x * cos(a) - y * sin(a), x * sin(a) + y * cos(a)))
-        xs, ys = zip(*points)
-        boxes.setdefault(f.m_Uuid.AsString(), []).append(
-            dict(x0=round(min(xs), 4), y0=round(min(ys), 4), x1=round(max(xs), 4), y1=round(max(ys), 4)))
-    return boxes
+def owned_box(f, zone):
+    """Antenna area in its owner's frame."""
+    at, shape = pose(f), zone.Outline()
+    a, points = radians(at["rot"]), []
+    for i in range(shape.TotalVertices()):
+        v = shape.CVertex(i)
+        x, y = v.x / MM - at["x"], v.y / MM - at["y"]
+        points.append((x * cos(a) - y * sin(a), x * sin(a) + y * cos(a)))
+    xs, ys = zip(*points)
+    return dict(x0=round(min(xs), 4), y0=round(min(ys), 4), x1=round(max(xs), 4), y1=round(max(ys), 4))
+
+
+def board_keepouts(zones, parts, poses):
+    areas = []
+    bodies = [(part, polygon(corners(part["body"], at))) for part, at in zip(parts, poses)] if zones else []
+    for zone in zones:
+        if not bans_parts(zone):
+            continue
+        side, shape = area_side(zone), zone.Outline()
+        for i in range(shape.OutlineCount()):
+            ring = shape.COutline(i)
+            outer = pcbnew.SHAPE_POLY_SET(ring)
+            x0, y0, x1, y1 = bounds(outer.BBox())
+            area = dict(name=area_name(zone), x0=r(x0), y0=r(y0), x1=r(x1), y1=r(y1), side=side)
+            if outer.Area() < (x1 - x0) * (y1 - y0) - 1:
+                area["points"] = [{"x": r(ring.CPoint(j).x), "y": r(ring.CPoint(j).y)}
+                                  for j in range(ring.PointCount())]
+            excepted = sorted({p["ref"] for p, body in bodies
+                               if side in ("both", p["side"]) and overlaps(body, outer)})
+            if excepted:
+                area["except"] = excepted
+            areas.append(area)
+    return areas
 
 
 def rules(b):
     """Default track width, clearance and via diameter, for judging how much room tracks need."""
     c = b.GetDesignSettings().m_NetSettings.GetDefaultNetclass()
     return {"track": r(c.GetTrackWidth()), "clearance": r(c.GetClearance()), "via": r(c.GetViaDiameter())}
+
+
+def net_clearances(board):
+    settings = board.GetDesignSettings().m_NetSettings
+    default = settings.GetDefaultNetclass().GetClearance()
+    values = {str(net): settings.GetEffectiveNetClass(net).GetClearance() for net in board.GetNetsByName().keys() if str(net)}
+    return {net: r(value) for net, value in values.items() if value > default}
+
+
+def copper_keepouts(board):
+    areas = []
+    for item in board.GetDrawings():
+        layer = item.GetLayer()
+        if not pcbnew.IsCopperLayer(layer):
+            continue
+        shape = pcbnew.SHAPE_POLY_SET()
+        item.TransformShapeToPolygon(shape, layer, 0, POLYGON_ERROR, pcbnew.ERROR_OUTSIDE)
+        name = "copper text" if isinstance(item, pcbnew.PCB_TEXT) else "copper graphic"
+        for points in rings(shape):
+            xs, ys = [p["x"] for p in points], [p["y"] for p in points]
+            if len(points) >= 3 and min(xs) < max(xs) and min(ys) < max(ys):
+                side = "F" if layer == pcbnew.F_Cu else "B" if layer == pcbnew.B_Cu else "both"
+                areas.append(dict(name=name, side=side,
+                                  x0=min(xs), x1=max(xs), y0=min(ys), y1=max(ys), points=points))
+    return areas
 
 
 def repeats(paths, parts):
@@ -161,19 +216,51 @@ def repeats(paths, parts):
     return [found for found in kinds.values() if len(found) > 1]
 
 
-def main(name, out, src, *extra, schematic=None):
+def main(name, out, src, *extra, schematic=None, constraint_path=None):
     b = pcbnew.LoadBoard(src)
+    if b is None:
+        raise ValueError(f"could not load {src}")
+    path = constraint_path or find(src)
+    constraints = load(path) if path else None
     edge, holes = outline(b)
     clearance = r(b.GetDesignSettings().m_CopperEdgeClearance)
-    parts, human, paths, antennas = [], [], [], owned_boxes(b)
+    layers = list(b.GetEnabledLayers().CuStack())
+    clearances = net_clearances(b)
+    graphics = copper_keepouts(b)
+    owned, unowned, ambiguous = classify_areas(b, constraints)
+    default_owned = classify_areas(b)[0] if (constraints or {}).get("keepoutOwners") else owned
+    owner_by_id = {z.m_Uuid.AsString(): f for f, z in owned}
+    inferred = {z.m_Uuid.AsString(): f.m_Uuid.AsString() for f, z in default_owned}
+    parts, human, paths, antennas, areas, antenna_zones = [], [], [], {}, [], {}
+    for f, z in owned:
+        antenna_zones.setdefault(f.m_Uuid.AsString(), []).append(z)
+    for z in b.Zones():
+        if not z.GetIsRuleArea() or z.GetZoneName().startswith(ANTENNA_MARGIN):
+            continue
+        uuid = z.m_Uuid.AsString()
+        entry = dict(id=uuid, name=z.GetZoneName())
+        if uuid in inferred:
+            entry["defaultOwner"] = inferred[uuid]
+        if owner := owner_by_id.get(uuid):
+            entry["owner"] = owner.m_Uuid.AsString()
+        if restricts_parts(z) and z.Outline().TotalVertices():
+            entry["points"] = [p for ring in rings(z.Outline()) for p in ring]
+            if owner:
+                entry["box"] = owned_box(owner, z)
+                antennas.setdefault(entry["owner"], []).append(entry["box"])
+        areas.append((z, entry))
     for f in b.GetFootprints():
         ps = pose(f)
-        pads, body, through, connector = local(f, clearance)
+        key = f.m_Uuid.AsString()
+        source = pcbnew.FOOTPRINT(f) if f.Zones() or key in antenna_zones else None
+        pads, body, through, connector = local(f, clearance, layers)
         if body is None:
             continue  # logo or text-only footprint
         human.append(ps)
-        part = {"id": f.m_Uuid.AsString(), "ref": f.GetReference(), "value": f.GetValue(),
+        part = {"id": key, "ref": f.GetReference(), "value": f.GetValue(), "footprint": footprint_name(f),
                 "side": "B" if f.IsFlipped() else "F", "locked": f.IsLocked(), "body": body, "pads": pads}
+        if source is not None and (box := keepout_box(source, pads, antenna_zones.get(key, []))):
+            part["antennaKeepout"] = box
         through += antennas.get(part["id"], [])
         if through:
             part["through"] = through
@@ -193,6 +280,25 @@ def main(name, out, src, *extra, schematic=None):
         starts[k] = [by[p["id"]] for p in parts]
     data = {"name": name, "outline": edge, "holes": holes, "edgeClearance": clearance,
             "layers": b.GetCopperLayerCount(), "rules": rules(b), "parts": parts, "starts": starts}
+    pad_nets = {p["net"] for part in parts for p in part["pads"]}
+    if extra_nets := sorted(str(net) for net in b.GetNetsByName().keys() if str(net) and str(net) not in pad_nets):
+        data["nets"] = extra_nets
+    if areas:
+        data["ruleAreas"] = []
+        for zone, entry in areas:
+            entry["keepouts"] = board_keepouts([zone], parts, human)
+            data["ruleAreas"].append(entry)
+    if clearances:
+        data["clearances"] = clearances
+    if constraints is not None:
+        validate_matches(constraints, b, [p["ref"] for p in parts])
+        data["constraints"] = constraints
+    if keepouts := board_keepouts(unowned, parts, human) + graphics:
+        data["keepouts"] = keepouts
+    if warnings := area_warnings(ambiguous):
+        data["warnings"] = warnings
+        for warning in warnings:
+            print(f"Warning: {warning}", file=sys.stderr)
     if copies := repeats(paths, parts):
         data["repeats"] = copies
     if schematic:
@@ -209,5 +315,9 @@ if __name__ == "__main__":
     parser.add_argument("src")
     parser.add_argument("extra", nargs="*")
     parser.add_argument("--schematic")
+    parser.add_argument("--constraints")
     args = parser.parse_intermixed_args()
-    main(args.name, args.out, args.src, *args.extra, schematic=args.schematic)
+    try:
+        main(args.name, args.out, args.src, *args.extra, schematic=args.schematic, constraint_path=args.constraints)
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.exit(1, f"error: {error}\n")
