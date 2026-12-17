@@ -6,7 +6,7 @@ import { CIRCUIT_FORMAT, CIRCUIT_VERSION } from '../src/engine/circuit.ts';
 import type { Circuit } from '../src/engine/circuit.ts';
 import { checkedCircuit } from '../src/engine/circuit-schema.ts';
 import { checkConstraints } from '../src/engine/constraints.ts';
-import type { DecouplingClaim, Intent } from '../src/engine/intent.ts';
+import type { DecouplingClaim, Intent, PowerClaim } from '../src/engine/intent.ts';
 import { emptyIntent } from '../src/engine/propose-intent.ts';
 import { checkedIntent, mergeReview, reviewer } from '../src/engine/review-intent.ts';
 import type { Board } from '../src/engine/types.ts';
@@ -120,6 +120,7 @@ test('editor decisions and terminal review produce the same intent above and bel
     r.edit(current, { ...current, priority: 'strong', targetMm: 2 });
   });
   const assigned = setOwner(edited, owner, target).review;
+  assert.equal(assigned.intent.claims.find(c => c.kind === 'decoupling')?.id, owner.id);
   const reviewed = changeReview(assigned, (r, intent) => {
     r.decide(intent.claims.find(c => c.id === 'near')!, 'rejected');
     r.answer(intent.questions![0], ' 0.2 mm ');
@@ -149,6 +150,29 @@ test('editor decisions and terminal review produce the same intent above and bel
   assert.deepEqual(shown.paths[0][1], targetPoint);
   assert.match(view.measurement(selected)(source.starts.human), /10\.31 mm\. Misses the 2 mm target/);
   assert.match(view.measurement(selected)(source.starts.human.map((p, i) => i === 3 ? { ...targetPoint, rot: 0 } : p)), /0\.00 mm\. Meets/);
+});
+
+test('editor grouping switches reviewed group wishes while keeping electrical links', () => {
+  const { source, circuit, proposals, owner } = intentFixture();
+  const intent: Intent = { ...proposals, claims: [{ ...owner, decision: 'accepted' },
+    { id: 'group', kind: 'group', name: 'Supply cluster', decision: 'accepted', evidence: owner.evidence,
+      members: [owner.capacitor.partId, owner.target.partId] }] };
+  const review = importReview(source, circuit, intent).review;
+  const sim = (grouping: boolean) => makeSimulation(prepareLayout(source, {}, { ...review, grouping }),
+    { poses: source.starts.human, rules: {}, pins: [] }).sim;
+  assert.equal(sim(true).groupingForces.wishes, sim(false).groupingForces.wishes + 1);
+  assert.ok(sim(false).bands().some(b => b.kind === 'decap'));
+});
+
+test('editing an editor power claim leaves another reviewed width on the same net', () => {
+  const { source, circuit } = intentFixture();
+  const rail: PowerClaim = { id: 'rail', kind: 'power', decision: 'accepted', evidence: [{ source: 'designer' }],
+    net: '/VDD', purpose: 'supply', priority: 'required', width: { minimumMm: 1 } };
+  const branch: PowerClaim = { ...rail, id: 'branch', priority: 'moderate', width: { minimumMm: 0.2 } };
+  const review = importReview(source, circuit, { ...emptyIntent(circuit), claims: [rail, branch] }).review;
+  const next = changeReview(review, r => r.edit(branch, { ...branch, width: { minimumMm: 0.3 } }));
+  const checks = prepareLayout(source, {}, next).board.intent!.checks;
+  assert.deepEqual(checks.filter(c => c.kind === 'power').map(c => [c.id, c.width?.minimumMm]), [['rail', 1], ['branch', 0.3]]);
 });
 
 test('editor attributes board mismatches and rechecks previous decisions against changed facts', () => {

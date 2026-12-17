@@ -9,7 +9,7 @@ import type { Edge, RawConstraints } from '../src/engine/constraint-schema.ts';
 import { checkConstraints } from '../src/engine/constraints.ts';
 import { aggregateDiagnostics } from '../src/engine/diagnosis.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
-import { intentFiles, intentFlags, loadBoard, reviewedIntent, writeIntentSnapshot } from './board.ts';
+import { intentFiles, intentFlags, loadBoard, reviewedIntent, routingConstraints, writeIntentSnapshot } from './board.ts';
 import { scramble } from './scramble.ts';
 import { CORES, Pool, simSettings } from './pool.ts';
 import { distinctLayouts, findRoughRouter, rank, shortlist } from './rough.ts';
@@ -90,10 +90,12 @@ const minGap = numeric(settings.gap === undefined ? v['min-gap'] : String(settin
 const minConnectorGap = numeric(v['min-connector-gap'], '--min-connector-gap', 0);
 const prefixes = v.pin.flatMap(p => p.split(',')).map(p => p.trim()).filter(Boolean);
 const requested = intentFiles(v), intended = requested && reviewedIntent(requested);
-const { board: original, pinned, compiled } = loadBoard(json, constraintsFile(pcb, v), prefixes, moveMountingHoles, undefined, intended);
+const limitsFile = constraintsFile(pcb, v);
+const { board: original, pinned, compiled } = loadBoard(json, limitsFile, prefixes, moveMountingHoles, undefined, intended);
 for (const group of compiled.lockedGroups) if (group.some(i => pinned[i])) for (const i of group) pinned[i] = true;
 if (v.start !== 'random' && !Object.hasOwn(original.starts, v.start)) throw new Error(`unknown start: ${v.start}`);
-const originalRouting = createRouting(out, pcb, v, { zones: 'rebuild', rough: roughRouter });
+const routedLimits = routingConstraints(out, original, limitsFile, [json, pcb, ...intended ? [intended.intent, intended.circuit] : []]);
+const originalRouting = createRouting(out, pcb, { ...v, constraints: routedLimits }, { zones: 'rebuild', rough: roughRouter });
 const project = parse(pcb);
 if (!existsSync(join(project.dir, project.name + '.kicad_pro'))) throw new Error('input board needs its .kicad_pro');
 for (const file of ['board.kicad_pcb', 'board.kicad_pro', 'board.kicad_dru', 'drc.json']) {
@@ -110,7 +112,7 @@ mkdirSync(out, { recursive: true });
 const work = mkdtempSync(join(out, 'attempts-'));
 const originalIntent = intended && writeIntentSnapshot(out, intended, original.intent!, [json, pcb, ...originalRouting.inputs]);
 const baseline = originalIntent?.compiled.checks.some(c => c.priority === 'required')
-  ? await checkRoutedIntent(pcb, originalIntent.file, constraintsFile(pcb, v)) : undefined;
+  ? await checkRoutedIntent(pcb, originalIntent, originalRouting.constraints) : undefined;
 if (baseline?.intentError) throw new Error('cannot check intent on the original board: ' + baseline.intentError);
 const originalPasses = passedChecks(baseline);
 const retain = (route?: Route) => [...new Set([...originalPasses, ...passedChecks(route)])];

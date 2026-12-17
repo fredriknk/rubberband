@@ -99,6 +99,6 @@ export function changeReview(review: IntentReview, change: (actions: ReturnType<
 export function setOwner(review: IntentReview, claim: Claim, target: Terminal) {
   if (claim.kind !== 'decoupling') throw new Error('Choose a decoupling claim.');
   let id = claim.id;
-  const next = changeReview(review, actions => { id = actions.assignOwner(claim.capacitor, target, claim.net); });
+  const next = changeReview(review, actions => { id = actions.assignOwner(claim.capacitor, target, claim.net, claim.id); });
   return { review: next, id };
 }

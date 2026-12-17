@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+from hashlib import sha256
 from itertools import combinations
 import json
 from pathlib import Path
@@ -16,13 +17,15 @@ from intent_paths import NetPath, TOL, pad_name, pair_geometry, terminal
 
 
 def load_intent(path):
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    raw = path.read_bytes()
+    data = json.loads(raw.decode("utf-8-sig"))
     if not (isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("digest"), str)
             and isinstance(data.get("checks"), list)):
         raise ValueError("expected version 1 compiled intent")
     errors = [d for d in data.get("diagnostics", []) if d["severity"] == "error"]
     if errors:
         raise ValueError("compiled intent has errors: " + "; ".join(d["message"] for d in errors))
+    data["intentSha256"] = sha256(raw).hexdigest()
     return data
 
 
@@ -69,7 +72,8 @@ def separation(index, sources, targets, limit, contact_only=False):
 
 def isolation(index, claim):
     sources = set(claim["nets"])
-    targets = set(claim["from"]) if "from" in claim else set(index.by_net) - sources
+    targets = set(claim["from"]) if "from" in claim else (
+        set(index.by_net) | {net for nets in index.unmeasured.values() for net in nets}) - sources
     limit = claim["distanceMm"]
     what = ", ".join(claim["nets"])
     missing = sorted(n for n in sources | (targets if "from" in claim else set()) if not index.by_net[n])
@@ -79,6 +83,11 @@ def isolation(index, claim):
         return row(claim, what, "failed", "Saved same-layer copper is closer than the isolation requirement.", conflicts, **values)
     if missing:
         return row(claim, what, "unknown", "No saved copper for " + ", ".join(missing) + ".", **values)
+    for layer, unknown in index.unmeasured.items():
+        nets = {p.net for p in index.by_layer[layer]} | unknown
+        if (unknown & sources and nets & targets) or (unknown & targets and nets & sources):
+            return row(claim, what, "unknown", "A copper drawing on " + index.board.GetLayerName(layer)
+                       + " could not be measured.", **values)
     if closest is None:
         return row(claim, what, "passed", "There is no opposing copper on the same layer.", **values)
     return row(claim, what, "passed", "Saved same-layer copper meets the separation requirement.", [closest], **values)
@@ -215,6 +224,25 @@ def worst(statuses):
     return max(statuses, key=("passed", "unknown", "failed").index)
 
 
+def has_reference_plane(index, traces, net):
+    pours = defaultdict(list)
+    for p in index.by_net[net]:
+        if p.kind == "pour":
+            pours[p.layer].append(p.shape)
+    for p in dict.fromkeys(traces):
+        i = index.layers.index(p.layer)
+        neighbours = [layer for layer in index.layers[max(0, i - 1):i + 2] if layer != p.layer]
+        for layer in neighbours:
+            uncovered = pcbnew.SHAPE_POLY_SET(p.shape)
+            for pour in pours[layer]:
+                uncovered.BooleanSubtract(pour)
+            if not uncovered.OutlineCount():
+                break
+        else:
+            return False
+    return True
+
+
 def interface(index, claim, depth):
     paths = claim["paths"]
     differential = claim["type"] == "differential"
@@ -290,16 +318,20 @@ def interface(index, claim, depth):
             metric("uncoupled", "failed" if exceeded else "passed", f"Uncoupled length {'exceeds' if exceeded else 'meets'} the limit.",
                    measuredMm=length, targetMm=target, copper=gap_offenders)
 
-    if "impedance" in claim or table:
+    impedance = claim.get("impedance", {})
+    reference = impedance.get("referenceNet")
+    if impedance or table:
         caveat = " A matching cross-section does not prove end-to-end signal integrity."
         if not table:
             metric("impedance", "unknown", "Approved track geometry was not supplied." + caveat)
         elif invalid_layers or invalid_widths or sum(d["lengthMm"] for d in gap_offenders) > TOL:
             metric("impedance", "failed", "Routed width, gap or layer differs from the approved geometry." + caveat,
                    copper=invalid_layers + invalid_widths + gap_offenders)
-        elif not traces or differential and not gap_resolved or "impedance" in claim and (
-                (claim["impedance"]["mode"] == "differential") != differential):
+        elif not traces or differential and not gap_resolved or impedance and (
+                (impedance["mode"] == "differential") != differential):
             metric("impedance", "unknown", "The approved geometry does not cover a measurable cross-section for this interface." + caveat)
+        elif reference and not has_reference_plane(index, traces, reference):
+            metric("impedance", "unknown", f"Could not confirm a filled {reference} reference plane on an adjacent layer under every routed track." + caveat)
         else:
             metric("impedance", "passed", "Routed track geometry matches the approved cross-section." + caveat)
     if not outcomes:
@@ -355,15 +387,20 @@ def check(board, intent, stackup=None, constraints=None):
 
 
 def report(path, intent, board=None, constraints=None):
+    digest, _, _, stackup = pcb_source(path)
     if board is None:
         board = pcbnew.LoadBoard(str(path))
+        if sha256(Path(path).read_bytes()).hexdigest() != digest:
+            raise ValueError("the board changed while it was being loaded")
     if board is None:
         raise ValueError(f"could not load {path}")
-    digest, _, _, stackup = pcb_source(path)
     if constraints is None:
         rules = find_constraints(path)
         constraints = load_constraints(rules) if rules else {}
-    return dict(board=digest, intent=intent["digest"], rows=check(board, intent, stackup, constraints))
+    result = dict(board=digest, intent=intent["digest"], rows=check(board, intent, stackup, constraints))
+    if "intentSha256" in intent:
+        result["intentSha256"] = intent["intentSha256"]
+    return result
 
 
 def main():

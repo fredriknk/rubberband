@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -9,7 +9,7 @@ import type { CompiledIntent, Intent, PowerClaim } from '../src/engine/intent.ts
 import { test } from 'node:test';
 import type { Board } from '../src/engine/types.ts';
 import { alternatives, attemptDone, bestAttempt, budgetSpent, competitive, ordinaryBudget, recoverAttempts } from '../scripts/adaptive.ts';
-import { createRouting, readJson, sidecar, writeJson } from '../scripts/routing.ts';
+import { createRouting, hash, readJson, sidecar, writeJson } from '../scripts/routing.ts';
 import type { RoutingResult } from '../scripts/routing.ts';
 import { metrics, openRun, screen, winner } from '../scripts/runs.ts';
 import type { routedIntentReport } from '../scripts/routed-intent.ts';
@@ -38,6 +38,11 @@ const temporary = (t: { after(fn: () => void): void }) => {
   const dir = mkdtempSync(join(tmpdir(), 'rubberband-run-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+};
+const fakeRouter = (t: { after(fn: () => void): void }) => {
+  const old = process.env.FREEROUTING;
+  process.env.FREEROUTING = process.execPath;
+  t.after(() => { if (old === undefined) delete process.env.FREEROUTING; else process.env.FREEROUTING = old; });
 };
 
 test('route-score replays the reviewed snapshot, routes effective widths, and rechecks independent intent', t => {
@@ -68,16 +73,21 @@ test('route-score replays the reviewed snapshot, routes effective widths, and re
     } });
   `);
   writeFileSync(mock, `
+    import { createHash } from 'node:crypto';
     import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
     import { basename } from 'node:path';
     export { routeLimit } from ${JSON.stringify(new URL('../scripts/pool.ts', import.meta.url).href)};
     const json = f => JSON.parse(readFileSync(f, 'utf8'));
-    function check(file, measuredMm) {
+    const hash = f => createHash('sha256').update(readFileSync(f)).digest('hex');
+    function check(file, measuredMm, args) {
       if (basename(file) !== 'intent.compiled.json') throw new Error('expected the run snapshot');
+      const flag = args.indexOf('--constraints');
+      const permitted = flag >= 0 && json(args[flag + 1]).keepouts?.some(k => k.except?.includes('C1'));
       return json(file).checks.map(c => ({
         claim: c.id, kind: c.kind, priority: c.priority, basis: 'routed', what: c.net,
         targetMm: c.width?.minimumMm ?? c.targetMm, measuredMm,
-        status: c.kind !== 'power' ? 'unknown' : measuredMm >= c.width.minimumMm ? 'passed' : 'failed',
+        status: c.kind === 'access' && permitted ? 'passed' :
+          c.kind !== 'power' ? 'unknown' : measuredMm >= c.width.minimumMm ? 'passed' : 'failed',
         reason: 'Measured fake copper', details: [{ layer: 'F.Cu', net: c.net }]
       }));
     }
@@ -107,13 +117,15 @@ test('route-score replays the reviewed snapshot, routes effective widths, and re
         appendFileSync(${JSON.stringify(callsFile)}, job + '\\n');
         writeFileSync(args[1], String(measured));
         stdout = JSON.stringify({ score, hard: 0, violations: 0, unrouted: 0, vias: 0, track_mm: score, hot: [], via_positions: [],
-          ...(flag < 0 ? {} : { intent: check(args[flag + 1], measured) }),
+          ...(flag < 0 ? {} : { intent: check(args[flag + 1], measured, args),
+            intentSha256: hash(args[flag + 1]), checkedBoardSha256: hash(args[1]) }),
           ...(Object.keys(widths).length ? { widthRouting: { selected: 'reviewed', reason: 'Fake width route',
             nets: Object.fromEntries(Object.entries(widths).map(([net, [, ordinary, router, widen]]) =>
               [net, { ordinaryMm: ordinary / 1e6, routerMm: router / 1e6, widenMm: widen / 1e6 }])) } } : {}) });
       } else if (job === 'intent_check.py') {
         appendFileSync(${JSON.stringify(callsFile)}, job + '\\n');
-        stdout = JSON.stringify({ rows: check(args[1], Number(readFileSync(args[0], 'utf8')) || 0.4) });
+        stdout = JSON.stringify({ board: hash(args[0]), intentSha256: hash(args[1]),
+          rows: check(args[1], Number(readFileSync(args[0], 'utf8')) || 0.4, args) });
       } else throw new Error('Unexpected script ' + script);
       return { ok: true, stdout, stderr: '' };
     }
@@ -222,16 +234,45 @@ test('route-score replays the reviewed snapshot, routes effective widths, and re
   const reduced = sizes.attempts.filter(a => a.width < 10);
   assert.ok(reduced.length);
   assert.ok(reduced.every(a => !a.pass && a.problem?.includes('required-width (VCC) failed')));
+
+  rmSync(sidecar(source, '.kicad_pro'));
+  const winningBoard = join(dir, 'initial', 'gap0-seed2-routed.kicad_pcb');
+  writeFileSync(winningBoard, '0.1');
+  writeJson(reviewed, { ...intent, claims: [{ ...power, note: undefined, label: undefined }] });
+  const repaired = invoke('initial', ['--intent', reviewed, '--circuit', circuitFile, '--resume']);
+  assert.equal(repaired.status, 0, repaired.stderr);
+  assert.equal(readFileSync(join(dir, 'initial', 'best', 'board.kicad_pcb'), 'utf8'), '0.4');
+  assert.equal(report('initial').verified, true);
+
+  const embedded = { keepouts: [{ x0: 1, y0: 1, x1: 3, y1: 3, except: ['C1'] }] };
+  writeJson(placement, { ...board, constraints: embedded });
+  const tool: Intent['claims'][number] = { id: 'access', kind: 'access', partId: 'C1', entry: 'top',
+    purpose: 'tool', priority: 'required', decision: 'accepted', evidence: power.evidence,
+    dimensionSource: 'Test tool', envelope: [{ x: -1, y: -1 }, { x: 1, y: -1 }, { x: 1, y: 1 }, { x: -1, y: 1 }] };
+  writeJson(reviewed, { ...intent, claims: [tool] });
+  const access = invoke('embedded');
+  assert.equal(access.status, 0, access.stderr);
+  assert.deepEqual(readJson(join(dir, 'embedded', 'constraints.json')), embedded);
+  assert.equal(report('embedded').verified, true);
+  writeJson(reviewed, { ...intent, claims: [{ ...tool, toleranceMm: 0.1 }] });
+  const rechecked = invoke('embedded-recheck');
+  assert.equal(rechecked.status, 0, rechecked.stderr);
+  assert.equal(calls().at(-1), 'intent_check.py');
+  assert.equal(report('embedded-recheck').verified, true);
 });
 
 test('interrupted run restores placement and route records and rejects changed configuration', async t => {
   const dir = temporary(t), source = join(dir, 'input.kicad_pcb'), out = join(dir, 'run');
   writeFileSync(source, 'input');
+  mkdirSync(out);
+  const fast = join(out, 'a-fast.kicad_pcb');
+  writeFileSync(fast, 'fast copper');
   const config = { command: 'fake-route', args: ['input.kicad_pcb'], board, inputFiles: { board: source }, tools: { kicad: 'fake' }, settings: { tries: 2 } };
   const module = new URL('../scripts/runs.ts', import.meta.url).href;
   const script = 'import { openRun } from ' + JSON.stringify(module) + '; const run = openRun(' + JSON.stringify(out) + ',' + JSON.stringify(config) +
     '); run.placements.push(' + JSON.stringify(placement()) + '); run.save("placements"); run.stage("screening");' +
-    'run.screened.push(' + JSON.stringify({ ...candidates('a')[0], fast: success(15) }) + '); run.save("screened"); process.emit("SIGINT");';
+    'run.screened.push(' + JSON.stringify({ ...candidates('a')[0], fast: { ...success(15), boardSha256: hash(fast) } }) +
+    '); run.save("screened"); process.emit("SIGINT");';
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
   assert.equal(child.status, 130, child.stderr);
   assert.equal(readJson<Manifest>(join(out, 'manifest.json')).status, 'interrupted');
@@ -263,8 +304,10 @@ test('resuming adaptive routing charges parallel attempts once and retries inter
   const attempt = { strategy: 'ordinary', settings: parameters, board: 'attempt.kicad_pcb',
     startedAt: 1000, limitSeconds: 200 };
   const run = openRun(out, config);
-  run.results.push({ name: 'a', variant: 'test', board: 'a.kicad_pcb', result: success(20),
-    attempts: [{ ...attempt, seconds: 8, result: success(20) }, { ...attempt, startedAt: 12000, strategy: 'fanout off' }] },
+  writeFileSync(run.path(attempt.board), 'adaptive copper');
+  const scored = { ...success(20), boardSha256: hash(run.path(attempt.board)) };
+  run.results.push({ name: 'a', variant: 'test', board: 'a.kicad_pcb', result: scored,
+    attempts: [{ ...attempt, seconds: 8, result: scored }, { ...attempt, startedAt: 12000, strategy: 'fanout off' }] },
   { name: 'b', variant: 'test', board: 'b.kicad_pcb', attempts: [{ ...attempt, startedAt: 1100 }] });
   run.save('results');
   run.finish('failed');
@@ -275,7 +318,7 @@ test('resuming adaptive routing charges parallel attempts once and retries inter
   assert.equal(attemptDone(a, 'ordinary'), true);
   assert.equal(attemptDone(a, 'fanout off'), false);
   assert.equal(attemptDone(b, 'ordinary'), false);
-  assert.deepEqual(bestAttempt(a)?.result, success(20));
+  assert.deepEqual(bestAttempt(a)?.result, scored);
   assert.equal(bestAttempt(b), undefined);
   assert.equal(ordinaryBudget(3, 2, 200), 402);
   assert.equal(ordinaryBudget(0, 2, 200), 0);
@@ -289,6 +332,15 @@ test('resuming adaptive routing charges parallel attempts once and retries inter
   assert.equal(data.failedRouteAttempts, 2);
   assert.equal(data.timedOutRouteAttempts, 2);
   resumed.finish('completed');
+  writeFileSync(run.path(attempt.board), 'swapped copper');
+  const changed = openRun(out, { ...config, resume: true });
+  assert.equal(attemptDone(changed.results[0], 'ordinary'), false);
+  assert.equal(bestAttempt(changed.results[0]), undefined);
+  assert.ok(changed.results[0].result?.failed);
+  changed.finish('completed');
+  const again = openRun(out, { ...config, resume: true });
+  assert.ok(again.results[0].result?.failed);
+  again.finish('completed');
 });
 
 test('adaptive alternatives keep fault-first winners and leave clearly beaten candidates behind', () => {
@@ -375,9 +427,7 @@ test('clean references do not count as generated routing successes', t => {
 });
 
 test('routing cache restores artifacts, includes tool inputs and options, and skips failures', async t => {
-  const old = process.env.FREEROUTING;
-  process.env.FREEROUTING = process.execPath;
-  t.after(() => { if (old === undefined) delete process.env.FREEROUTING; else process.env.FREEROUTING = old; });
+  fakeRouter(t);
   const out = temporary(t), cache = join(out, 'cache'), reference = join(out, 'reference.kicad_pcb');
   const placed = join(out, 'placed.kicad_pcb'), constraints = join(out, 'constraints.json');
   writeFileSync(reference, 'original');
@@ -397,7 +447,8 @@ test('routing cache restores artifacts, includes tool inputs and options, and sk
     calls++;
     if (fails) return { ok: false, stdout: JSON.stringify({ failed: true, exit: 'timeout', error: 'timeout' }), stderr: '' };
     for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru', '.drc.json']) writeFileSync(sidecar(args[1], ext), ext);
-    return { ok: true, stdout: JSON.stringify({ ...success(17), ...(args.includes('--intent') && { intent: [] }) }), stderr: '' };
+    return { ok: true, stdout: JSON.stringify({ ...success(17), ...(args.includes('--intent') &&
+      { intent: [], intentSha256: hash(args[args.indexOf('--intent') + 1]), checkedBoardSha256: hash(args[1]) }) }), stderr: '' };
   };
   const flags = { cache, constraints, zones: 'rebuild', 'ground-net': ['GND', '0V'] };
   const routing = createRouting(out, reference, flags, { run: router });
@@ -456,4 +507,67 @@ test('routing cache restores artifacts, includes tool inputs and options, and sk
   assert.equal((await both(20)).cached, undefined);
   assert.equal((await both(21)).cached, true);
   assert.equal(calls, 14);
+});
+
+test('routing rejects changed and legacy cache artifacts and repairs the entry', async t => {
+  fakeRouter(t);
+  const dir = temporary(t), cache = join(dir, 'cache'), source = join(dir, 'input.kicad_pcb');
+  const target = join(dir, 'target.kicad_pcb');
+  writeFileSync(source, 'input');
+  const options = { threads: 1, timeout: 20 };
+  const routing = createRouting(dir, source, { cache }, { run: async (_, args) => {
+    writeFileSync(args[1], 'fresh copper');
+    return { ok: true, stdout: JSON.stringify(success(10)), stderr: '' };
+  } });
+  await routing.route(source, target, options);
+  const entry = join(cache, readdirSync(cache)[0]), result = join(entry, 'result.json');
+  writeFileSync(join(entry, 'board.kicad_pcb'), 'swapped copper');
+  assert.equal((await routing.route(source, target, options)).cached, undefined);
+  assert.equal(readFileSync(target, 'utf8'), 'fresh copper');
+  assert.equal((await routing.route(source, target, options)).cached, true);
+  writeJson(result, success(10));
+  assert.equal((await routing.route(source, target, options)).cached, undefined);
+  assert.equal((await routing.route(source, target, options)).cached, true);
+});
+
+test('measurements made with a changed intent snapshot cannot pass or populate the cache', async t => {
+  fakeRouter(t);
+  const dir = temporary(t), source = join(dir, 'input.kicad_pcb'), target = join(dir, 'target.kicad_pcb');
+  const file = join(dir, 'intent.compiled.json');
+  const check = { id: 'isolation', kind: 'isolation', decision: 'accepted', evidence: [], priority: 'required',
+    nets: ['VCC'], purpose: 'noise', distanceMm: 1 } as const;
+  const compiled: CompiledIntent = { version: 1, digest: 'reviewed', circuit: '', grouping: false,
+    checks: [{ ...check, nets: [...check.nets], evidence: [] }],
+    coverage: [{ claim: check.id, kind: check.kind, priority: check.priority, check: 'supported',
+      placement: 'unsupported', routing: 'not-applicable' }],
+    diagnostics: [], owners: [], rejectedOwners: [], groups: [], rejectedGroups: [], relations: [] };
+  const passed = { claim: check.id, kind: check.kind, what: 'VCC', basis: 'routed', priority: 'required', status: 'passed' };
+  writeFileSync(source, 'input');
+  writeJson(file, compiled);
+  let changed = true;
+  const routing = createRouting(dir, source, { cache: join(dir, 'cache') }, { intent: { file, compiled }, run: async (script, args) => {
+    if (changed) writeJson(file, { ...compiled, checks: [{ ...check, distanceMm: 0.1 }] });
+    if (script === 'intent_check.py') return { ok: true, stderr: '',
+      stdout: JSON.stringify({ board: hash(args[0]), intentSha256: hash(file), rows: [passed] }) };
+    writeFileSync(args[1], 'copper');
+    return { ok: true, stderr: '', stdout: JSON.stringify({ ...success(10), intentSha256: hash(file),
+      checkedBoardSha256: hash(args[1]), intent: [passed] }) };
+  } });
+  const route = () => routing.route(source, target, { threads: 1, timeout: 20 });
+  const fresh = await route();
+  assert.equal(fresh.intent, undefined);
+  assert.deepEqual(fresh.intentRequired, { failed: 0, unverified: 1 });
+  const plain = createRouting(dir, source, { cache: join(dir, 'cache') }, { run: async (_, args) => {
+    writeFileSync(args[1], 'copper');
+    return { ok: true, stdout: JSON.stringify(success(10)), stderr: '' };
+  } });
+  await plain.route(source, target, { threads: 1, timeout: 20 });
+  for (const pass of [false, true]) {
+    writeJson(file, compiled);
+    changed = !pass;
+    const reused = await route();
+    assert.equal(reused.cached, undefined);
+    assert.equal(reused.intentRequired?.unverified, pass ? 0 : 1);
+  }
+  assert.equal((await route()).cached, true);
 });

@@ -149,6 +149,7 @@ export class Sim {
   private readonly antennaRails: Set<number>;
   private fill: number[] = [];
   private owners = new Map<string, NonNullable<Board['schematic']>['owners'][number]>();
+  private rejectedOwners = new Set<string>();
   private congestionGrid: CongestionGrid | null = null;
   private congestionWeight = 0;
   private refineRun: Required<Omit<RefineOptions, 'routingMargins'>> | null = null;
@@ -166,6 +167,17 @@ export class Sim {
       compiled = result.compiled;
     }
     const projection = composition ?? composeGroups(board, compiled);
+    const rejected = projection.source.intent?.rejectedOwners;
+    if (rejected?.length) {
+      const padOffsets: number[] = [];
+      for (const members of projection.members) {
+        let offset = 0;
+        for (const i of members) { padOffsets[i] = offset; offset += projection.source.parts[i].pads.length; }
+      }
+      const pin = (part: number, pad: number) => projection.map[part] + ':' + (padOffsets[part] + pad);
+      for (const { part, pad, targets } of rejected) for (const target of targets)
+        this.rejectedOwners.add(pin(part, pad) + ':' + pin(target.part, target.pad));
+    }
     this.buildGroups = () => moveGroups(projection, compiled.detected);
     this.frame = bounds(board.outline);
     this.mounting = projection.members.map(g => g.some(i => compiled.detected[i]?.role === 'mounting-hole'));
@@ -250,7 +262,11 @@ export class Sim {
       if (board.schematic.near.length || board.schematic.sheets.length) {
         this.schematicGrouping = new SchematicGrouping(board.schematic, this.b);
       }
-      for (const hint of board.schematic.owners) this.owners.set(hint.part + ':' + hint.pin, hint);
+      for (const hint of board.schematic.owners) {
+        const key = hint.part + ':' + hint.pin;
+        if (hint.ownerPin === undefined || !this.rejectedOwners.has(key + ':' + hint.owner + ':' + hint.ownerPin))
+          this.owners.set(key, hint);
+      }
     }
     const xs = board.outline.map(p => p.x), ys = board.outline.map(p => p.y);
     this.diag = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
@@ -584,15 +600,19 @@ export class Sim {
         const p = parts[r.part];
         if (this.rolesOff.has(r.part) || rolePins.has(r.part + ':' + r.pad) ||
             p.pads.length >= 4 || !(/^C\d/.test(p.ref) || this.partNets[r.part].length === 0)) continue;
-        const at = this.pad(r); let best = pins[0], bd = Infinity;
-        const hint = preference ? this.owners.get(r.part + ':' + r.pad) : undefined;
+        const at = this.pad(r); let best: PadRef | undefined, bd = Infinity;
+        const key = r.part + ':' + r.pad;
+        const hint = preference ? this.owners.get(key) : undefined;
         for (const q of pins) {
+          if (this.rejectedOwners.size && this.rejectedOwners.has(key + ':' + q.part + ':' + q.pad)) continue;
+          best ??= q;
           const w = this.pad(q);
           let d = octLength(w.x - at.x, w.y - at.y) + 4 * (load.get(q.part + ':' + q.pad) ?? 0);
           if (hint && hint.owner === q.part && (hint.ownerPin === undefined || hint.ownerPin === q.pad)) d -= preference;
           if (d < bd) { bd = d; best = q; }
         }
-        const key = best.part + ':' + best.pad; load.set(key, (load.get(key) ?? 0) + 1);
+        if (!best) continue;
+        const ownerKey = best.part + ':' + best.pad; load.set(ownerKey, (load.get(ownerKey) ?? 0) + 1);
         this.decaps.push({ net, a: r, b: best, kind: 'decap' });
       }
     }
@@ -606,7 +626,8 @@ export class Sim {
       const at = this.pad({ part, pad: pin });
       let best = -1, bd = Infinity;
       parts[owner].pads.forEach((p, pad) => {
-        if (p.net !== net || (ownerPin !== undefined && ownerPin !== pad)) return;
+        if (p.net !== net || (ownerPin !== undefined && ownerPin !== pad) ||
+            this.rejectedOwners.size && this.rejectedOwners.has(part + ':' + pin + ':' + owner + ':' + pad)) return;
         const w = this.pad({ part: owner, pad }), d = octLength(w.x - at.x, w.y - at.y);
         if (d < bd) { bd = d; best = pad; }
       });

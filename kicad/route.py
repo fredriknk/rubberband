@@ -638,8 +638,11 @@ def score_layout(a, work):
         result["widthRouting"] = width_routing
     if getattr(a, "intent", None):
         from intent_check import report
+        result["intentSha256"] = a.compiled_intent["intentSha256"]
         try:
-            result["intent"] = report(routed, a.compiled_intent, b, a.limits)["rows"]
+            checked = report(routed, a.compiled_intent, b, a.limits)
+            result["intent"] = checked["rows"]
+            result["checkedBoardSha256"] = checked["board"]
         except (OSError, ValueError, RuntimeError) as error:
             result["intentError"] = f"The routed checker could not complete ({type(error).__name__})."
     a.out.parent.mkdir(parents=True, exist_ok=True)
@@ -682,6 +685,11 @@ def better_of_both(a, work):
     if not routed:
         return attempts[0][0]
     required = {c["id"] for c in a.compiled_intent["checks"] if c.get("priority") == "required"} if getattr(a, "intent", None) else set()
+    if getattr(a, "intent", None) and any(r.get("intentSha256") != a.compiled_intent["intentSha256"] for r, _ in routed):
+        for r, _ in routed:
+            r.pop("intent", None)
+            r["intentSha256"] = None
+            r["intentError"] = "The compiled intent changed during routing."
 
     def rank(attempt):
         result, _ = attempt

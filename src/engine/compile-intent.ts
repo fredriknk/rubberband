@@ -67,10 +67,12 @@ export function compileIntent(board: Board, circuit: Circuit, intent: Intent, { 
   };
   const boardPad = (part: CircuitPart, i: number, pad: CircuitPad, path: string): number => {
     const same = board.parts[i].pads.flatMap((q, k) => q.num === pad.num ? [k] : []), pads = board.parts[i].pads;
-    const found = same.filter(k => pads[k].id && pad.id ? pads[k].id === pad.id : Math.hypot(pads[k].x - pad.x, pads[k].y - pad.y) < 0.01);
-    const k = found.length === 1 ? found[0] : same.length === 1 ? same[0] : undefined;
+    const identified = !!pad.id && pads.some(p => p.id);
+    const found = same.filter(k => identified ? pads[k].id === pad.id : Math.hypot(pads[k].x - pad.x, pads[k].y - pad.y) < 0.01);
+    const k = found.length === 1 ? found[0] : !identified && same.length === 1 ? same[0] : undefined;
     if (k === undefined || pads[k].net !== pad.net) throw new Invalid('board-mismatch', path,
-      part.ref + '.' + pad.num + ' differs between the board and circuit files. Export both together.');
+      part.ref + '.' + pad.num + (identified && k === undefined ? ' has a different pad UUID' : ' differs') +
+      ' between the board and circuit files. Export both together.');
     return k;
   };
   const terminal = (t: Terminal, path: string) => {
