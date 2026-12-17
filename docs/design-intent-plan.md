@@ -1,6 +1,11 @@
 # Implementation plan for AI-assisted schematic preparation
 
-**Status** — Proposed. The commands, files and fields introduced below describe work to build. The [guide](guide.md) and [constraints reference](constraints.md) cover the tools available today.
+**Status** — Steps 1 to 8 are built and opt-in. See the [guide](guide.md#analyze-and-review-design-intent) for how to use them and the [results](results.md#design-intent) for what they gain. Not built or not tried yet:
+
+- Reading datasheets, the last part of step 3.
+- A run with a real model. The tests use recorded replies.
+- The coarse-to-fine initializer in step 5. It depended on group moves helping, and they [did not](results.md#moving-groups).
+- Steering the router for pairs, impedance and net spacing. Only widths and isolation guide it. The rest is checked on the finished board.
 
 Rubberband should learn what the circuit does before it starts moving parts. Read the schematic and PCB together, ask a model to explain ambiguous relationships, let the designer correct the result, then give placement, routing and scoring the same reviewed description of the design. A saved description must work offline for every seed and every subsequent run.
 

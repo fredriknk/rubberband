@@ -55,6 +55,7 @@ For better results, let an autorouter judge many layouts. [The guide](docs/guide
 | `scripts/improve.ts` | Repair one layout by moving the parts that block its connections, and routing again |
 | `scripts/shrink.ts` | Find the smallest board that still routes |
 | `scripts/blocks.ts` | Lay out a repeated schematic sheet once and copy it in a grid |
+| `scripts/intent.ts` | Work out which capacitor belongs to which pin and similar relationships, and review them before placement |
 | `kicad/route.py` | Autoroute and score one board |
 | `kicad/widen.py` | Widen the tracks of a routed board |
 | `kicad/rectangle.py` | Swap the outline for a plain rectangle, with holes in the corners |

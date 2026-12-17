@@ -1,6 +1,6 @@
 # Results
 
-Measured in December 2026 on three open-source boards and seven private ones. Scores are *track in mm + 5 per via + 200 per missing connection or new rule violation*, so lower is better. Both placements go through the same autorouter. See [How it works](how-it-works.md#choosing-the-best-layout).
+Measured in December 2026 on three open-source boards and seven private ones, unless a section names others. Scores are *track in mm + 5 per via + 200 per missing connection or new rule violation*, so lower is better. Both placements go through the same autorouter. See [How it works](how-it-works.md#choosing-the-best-layout).
 
 Most figures are the best of many random tries on a handful of boards. Treat small differences as noise.
 
@@ -79,6 +79,8 @@ A separate search found no fault-free layout at 50.25 × 20.00 mm, where four co
 | Route thin, then widen | Widened a large board with no new faults. Routing with wide tracks from the start left 50 connections open | `--widths` |
 | Repeat one sheet in a grid | Fully connected a 12-channel board that ordinary placement scattered | `blocks.ts` |
 | [Grouping by role and schematic](#schematic-grouping) | Capacitors much closer, better routes on three of four boards | `grouping`, on by default |
+| [Reviewed design intent](#design-intent) | Capacitors much closer on all six boards, no measurable effect on routing | `--intent`, opt-in |
+| [Moving whole groups](#moving-groups) | Every move was legal, no gain at equal time | `groupMoves`, off by default |
 | Let congested tracks push parts apart | Better rough scores, which rarely carried over to the real router | `spring.ts`, experimental |
 | Polish with the best of three nudges | No gain in five paired runs | Removed |
 | Add the ground pour only after routing | Took 38 to 69% of the time. The score changed from 26% better to 33% worse, depending on the board | Not added |
@@ -215,6 +217,60 @@ The same generated placement on each board was routed with `preserve` and `follo
 | Digital board | 7 | 5 | 0 | 3 | 2,180.7 | 1,676.7 | 1 moved, 3 omitted |
 
 The digital board routed two more connections with following, but lost three pours that the reference could fill. The relay and analog boards lost pours and had more open connections. `preserve` remains the default.
+
+## Design intent
+
+Six open-source boards had each capacitor matched to its supply pin by hand, see `boards/annotations`. The three holdout boards were labelled without seeing Rubberband's suggestions, and nothing was tuned on them.
+
+### Suggested capacitor owners
+
+How often the suggested supply pin matches the label:
+
+| Method | Development, 31 capacitors | Holdout, 48 capacitors |
+| --- | ---: | ---: |
+| Nearest chip | 16 | 30 |
+| Schematic hints | 21 | 30 |
+| `intent.ts analyze`, without a model | **31** | **39** |
+
+The analysis was improved on the development boards, so only the holdout column is a fair test. There it gave 33 suggestions a confidence of at least 0.5, and 32 were right. No model has been tried on these boards yet.
+
+### Placement and routing
+
+The same random seeds were placed with and without the reviewed links, from the human placement and with grouping on in both. A capacitor counts as too far when it is more than 3 mm from its pin. The numbers are averages per layout, without → with the links:
+
+| Board | Pairs | Capacitors too far | Human | Missing connections | Human | New violations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| QSPI module | 24 | 3.7 → **2.7** of 6 | 4 | 1.2 → 1.3 | 0 | 4.0 → 4.0 |
+| STM32 board | 24 | 2.7 → **0.8** of 5 | 3 | 5.1 → 5.8 | 3 | 0 → 0 |
+| Lidar | 12 | 9.1 → **3.9** of 20 | 3 | 24.6 → 20.8 | 8 | 0 → 0 |
+| Holdout: mixer | 24 | 5.0 → **1.5** of 5 | 5 | 21.9 → 23.1 | 11 | 0 → 0 |
+| Holdout: Open LCC | 24 | 11.1 → **7.7** of 13 | 8 | 84.3 → 87.1 | 82 | 5.9 → 4.1 |
+| Holdout: Marble Pico | 8 | 17.6 → **11.0** of 20 | 2 | 72.0 → 72.9 | 56 | 28.5 → 28.3 |
+
+These were quick routes. The three smaller boards were also routed in full:
+
+| Board | Pairs | Capacitors too far | Missing connections | New violations | Average score |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| QSPI module | 16 | 3.6 → **2.7** of 6 | 0.1 → 0.1 | 3.9 → 4.4 | 1301 → 1426 |
+| STM32 board | 16 | 2.6 → **0.9** of 5 | 2.5 → 2.4 | 0.3 → 0.3 | 958 → 915 |
+| Holdout: mixer | 12 | 4.9 → **1.3** of 5 | 10.5 → 10.3 | 0 → 0 | 4168 → 4216 |
+
+The capacitor gain is far outside the noise on every board. The score differences are not: each is within about 1.5 standard errors in the full routes. Only one of the 88 full routes was clean, with links on the STM32 board, so the runs say little about how often a board comes out finished. Design intent therefore stays opt-in.
+
+- These runs test capacitor links only. Reviewed widths, pairs and access rules have tests and small fixtures, but no comparison on real boards.
+- On the Marble Pico 32 of 48 placements were illegal. It has no project file, so KiCad's default rules apply and the human placement breaks 26 of them too.
+- The QSPI module cannot come out clean. Its connector footprint joins pins with copper of its own.
+
+### Moving groups
+
+With `groupMoves` at 0.04, all 288 placements were legal and the average cost fell from 654.1 to 651.3. The moves take time, and at equal time it was 539.5 with them and 541.2 without. None of 208,000 proposed swaps was accepted.
+
+### Two faults this uncovered
+
+- **Minimum sizes.** The router was given net class values below the board's own minimums. Even the human mixer placement came back with 222 violations. `route.py` now raises them first, which brought the mixer to 0.
+- **Slotted holes.** The exporter only saw round holes, so parts could land on the back over the mounting tabs of connectors and potentiometers. Generated mixer layouts had about 46 violations each, now 0. Export your board again if it has slotted pads.
+
+The other results on this page are from before these two fixes.
 
 ## Known problems
 
