@@ -3,10 +3,11 @@ import type { PadRef } from './geometry.ts';
 import { roleOverrides } from './roles.ts';
 import type { Claim, ClaimKind, CompiledIntent, Coverage, Intent, IntentDiagnostic, Priority, Terminal } from './intent.ts';
 import { INTENT_VERSION } from './intent.ts';
+import { isGround } from './nets.ts';
 import type { Board } from './types.ts';
 import { accessPolygon, resolveAccess } from './access.ts';
 
-export const INTENT_COMPILER_VERSION = 1;
+export const INTENT_COMPILER_VERSION = 2;
 
 export interface CompileOptions {
   /** SHA-256 of the reviewed claims. The engine has no hash of its own. */
@@ -122,6 +123,11 @@ export function compileIntent(board: Board, circuit: Circuit, intent: Intent, { 
         return false;
       }
       result.owners.push({ ...entry, priority, targetMm: claim.targetMm, toleranceMm: claim.toleranceMm });
+      const capPad = board.parts[cap.i].pads[entry.pad];
+      const capacitor = cap.pads.length === 1 ? claim.capacitor : { partId: cap.part.id, pad: capPad.num, padId: capPad.id };
+      const groundPads = cap.part.pads.filter(p => p.net && (isGround(p.net) || isGround(p.name ?? '')))
+        .map((p): Terminal => ({ partId: cap.part.id, pad: p.num, padId: p.id, equivalent: true }));
+      result.checks.push({ ...claim, capacitor, groundPads });
     } else if (claim.kind === 'group') {
       const members = claim.members.map((id, k) => findPart(id, 'members[' + k + ']').i);
       if (new Set(members).size !== members.length) throw new Invalid('duplicate-member', 'members', 'A part is listed twice.');
@@ -151,7 +157,10 @@ export function compileIntent(board: Board, circuit: Circuit, intent: Intent, { 
       if (a.part === b.part) throw new Invalid('same-part', 'b', 'Both ends are the same part.');
       if (claim.relation === 'apart' && claim.targetMm === undefined) throw new Invalid('target-missing', 'targetMm', 'Say how far apart the parts belong.');
       sensible(claim.targetMm, 'targetMm');
-      if (!rejected) result.relations.push({ claim: claim.id, relation: claim.relation, a, b, priority, targetMm: claim.targetMm, toleranceMm: claim.toleranceMm });
+      if (!rejected) {
+        result.relations.push({ claim: claim.id, relation: claim.relation, a, b, priority, targetMm: claim.targetMm, toleranceMm: claim.toleranceMm });
+        result.checks.push(claim);
+      }
     } else {
       if (claim.kind === 'power') {
         knownNet(claim.net, 'net');

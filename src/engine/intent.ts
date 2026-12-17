@@ -212,8 +212,8 @@ export interface CompiledIntent {
   rejectedGroups: { claim: string; parts: number[] }[];
   groups: { claim: string; name: string; parts: number[]; anchor?: number; parent?: string; cohesion: 'tight' | 'normal' | 'loose'; rigid: boolean; priority: Priority }[];
   relations: { claim: string; relation: 'near' | 'apart'; a: { part: number; pad?: number }; b: { part: number; pad?: number }; priority: Priority; targetMm?: number; toleranceMm?: number }[];
-  /** Accepted claims of kinds that only checks and reports read, unchanged. */
-  checks: (PowerClaim | InterfaceClaim | AccessClaim | IsolationClaim)[];
+  /** Accepted claims with the information needed to measure the saved board. */
+  checks: ((DecouplingClaim & { groundPads?: Terminal[] }) | RelationshipClaim | PowerClaim | InterfaceClaim | AccessClaim | IsolationClaim)[];
   access?: CompiledAccess[];
   coverage: Coverage[];
   diagnostics: IntentDiagnostic[];

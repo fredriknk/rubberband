@@ -53,7 +53,7 @@ export function evaluateIntent(board: Board, poses: Pose[]): IntentMeasure[] {
     const over = Math.max(0, sign * (measuredMm - (targetMm ?? fallback)) / toleranceMm);
     return { ...base, basis: 'placement', measuredMm, penalty: WEIGHT[base.priority] * over ** 2,
       ...(targetMm === undefined ? { status: 'unknown', reason: 'No target distance given.' } :
-        { targetMm, status: sign * (measuredMm - targetMm) <= 0.01 ? 'passed' : 'failed' }) };
+        { targetMm, status: sign * measuredMm <= sign * targetMm + 0.01 ? 'passed' : 'failed' }) };
   };
   return [
     ...intent.owners.map(o => {
@@ -75,26 +75,27 @@ export function evaluateIntent(board: Board, poses: Pose[]): IntentMeasure[] {
       return { claim: g.claim, kind: 'group', what: g.name + ' spread', priority: g.priority, basis: 'placement',
         measuredMm: Math.max(...centers.map(c => Math.hypot(c.x - x, c.y - y))), status: 'unsupported', reason: 'Group spread is reported, not judged.' };
     }),
-    ...intent.checks.map((c): IntentMeasure => {
+    ...intent.checks.flatMap((c): IntentMeasure[] => {
+      if (c.kind === 'decoupling' || c.kind === 'relationship') return [];
       if (c.kind === 'access') {
         const what = (parts.find(p => p.id === c.partId)?.ref ?? c.partId) + ' ' + c.purpose;
         const base = { claim: c.id, kind: c.kind, priority: c.priority ?? 'moderate', basis: 'placement' as const, what };
         const f = access.get(c.id), r = accessRules.get(c.id);
-        if (!f) return { ...base, status: r?.unresolved ? 'unknown' : 'unsupported',
-          reason: r?.unresolved ?? 'Compile the claim again to check the access region.' };
+        if (!f) return [{ ...base, status: r?.unresolved ? 'unknown' : 'unsupported',
+          reason: r?.unresolved ?? 'Compile the claim again to check the access region.' }];
         const { rule, edge, blockers } = f;
         const obstacles = blockers.map(({ ref, overlapMm }) => ({ ref, ...(overlapMm === undefined ? {} : { overlapMm }) }))
           .sort((a, b) => a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : (a.overlapMm ?? 0) - (b.overlapMm ?? 0));
         const reason = [edge && 'The envelope does not reach an allowed outer edge in its opening direction or at its specified offset.',
           obstacles.length && 'Blocked by ' + describeAccess(obstacles) + '.', rule.defaulted, rule.unsupported].filter(Boolean).join(' ');
-        return { ...base, blockers: obstacles, measuredMm: Math.max(0, ...blockers.map(b => b.overlapMm ?? 0)), targetMm: 0,
+        return [{ ...base, blockers: obstacles, measuredMm: Math.max(0, ...blockers.map(b => b.overlapMm ?? 0)), targetMm: 0,
           penalty: accessCost(base.priority, edge, blockers), status: rule.defaulted && base.priority === 'required' ? 'unsupported' :
             edge || blockers.length ? 'failed' : rule.unsupported ? 'unsupported' : 'passed',
-          reason: reason || undefined };
+          reason: reason || undefined }];
       }
-      return { claim: c.id, kind: c.kind, priority: c.priority ?? 'moderate', basis: 'placement', status: 'unsupported',
+      return [{ claim: c.id, kind: c.kind, priority: c.priority ?? 'moderate', basis: 'placement', status: 'unsupported',
         what: c.kind === 'power' ? c.net : c.kind === 'interface' ? c.name : c.nets.join(', '),
-        reason: intent.coverage.find(v => v.claim === c.id)?.reason };
+        reason: intent.coverage.find(v => v.claim === c.id)?.reason }];
     }),
   ];
 }

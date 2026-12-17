@@ -219,7 +219,7 @@ node scripts/intent.ts review intent.proposed.json --circuit circuit.json --out 
 node scripts/intent.ts check board.json circuit.json myboard.intent.json
 ```
 
-The terminal shows the affected parts and pads, evidence, confidence, and what each open question prevents you from verifying. You can accept, edit as JSON, reject, defer or skip a claim. For scripts, use `--accept ID`, `--reject ID`, `--defer ID`, or `--answer 'ID=TEXT'`. Quote selectors containing `*` to match several IDs. `--accept-all --min-confidence 0.8` accepts eligible suggestions above or at the threshold and leaves conflicting alternatives for explicit review.
+The terminal shows the affected parts and pads, evidence, confidence, and what each open question prevents you from verifying. You can accept, edit as JSON, reject, defer or skip a claim. For scripts, use `--accept ID`, `--reject ID`, `--defer ID`, or `--answer 'ID=TEXT'`. Quote selectors containing `*` to match several IDs. By default, `--accept-all` leaves capacitor ownership suggestions below 0.5 for review. Set a threshold for all claims with `--accept-all --min-confidence 0.8`. Conflicting alternatives require explicit review.
 
 Use `--owner C7=U2.14` to assign a capacitor to a specific supply pin. References must be unique. Use a footprint UUID in place of a repeated reference. For repeated pad numbers, append `@PAD_UUID`, as in `U2.14@PAD_UUID`. You can also specify the capacitor pad explicitly, as in `C7.1=U2.14`.
 

@@ -1,9 +1,13 @@
-import type { Circuit, CircuitPad, CircuitPart } from './circuit.ts';
+import type { Circuit, CircuitPart } from './circuit.ts';
 import { INTENT_FORMAT, INTENT_VERSION } from './intent.ts';
 import type { Claim, DecouplingClaim, Evidence, GroupClaim, Intent, InterfaceClaim, Question, Terminal } from './intent.ts';
 import { isGround, isSupply } from './nets.ts';
+import { capacitor, connected, connector, crystal, diode, ground, indexCircuit, inductor, isChip, namedPin, padTerminal, pinEvidence, pins, pinsOn, resistor, sameSheet, sharedWire, switching } from './intent-circuit.ts';
+import type { Graph, Pin } from './intent-circuit.ts';
+import { suggestOwners } from './intent-owners.ts';
 
-export const byId = <T extends { id: string }>(a: T, b: T) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+export { byId, indexCircuit, isChip, padTerminal } from './intent-circuit.ts';
+
 const key = (...fields: unknown[]) => JSON.stringify(fields);
 const terminalKey = (t: Terminal) => key(t.partId, t.pad, t.padId ?? null, !!t.equivalent);
 const ends = (a: string, b: string) => [a, b].sort();
@@ -53,46 +57,6 @@ export const circuitStamp = ({ name, digest, facts, sources }: Circuit): Intent[
 export const emptyIntent = (c: Circuit): Intent =>
   ({ format: INTENT_FORMAT, version: INTENT_VERSION, circuit: circuitStamp(c), claims: [] });
 
-type Pin = { part: CircuitPart; pad: CircuitPad };
-export const isChip = (p: CircuitPart) => /^(?:U|IC)\d/i.test(p.ref) || p.symbols.some(s => /^(?:MCU_|Device:U$|Regulator_Switching:)/i.test(s.library));
-const kind = (p: CircuitPart, ref: RegExp, library: RegExp) => ref.test(p.ref) || p.symbols.some(s => library.test(s.library));
-const capacitor = (p: CircuitPart) => p.pads.length === 2 && kind(p, /^C\d/i, /:C(?:_|$)/i);
-const crystal = (p: CircuitPart) => kind(p, /^Y\d/i, /:Crystal(?:_|$)/i) || /^X\d/i.test(p.ref) && /xtal|crystal|resonator/i.test(p.value);
-const resistor = (p: CircuitPart) => p.pads.length === 2 && kind(p, /^R\d/i, /:R(?:_|$)/i);
-const inductor = (p: CircuitPart) => p.pads.length === 2 && kind(p, /^L\d/i, /:L(?:_|$)/i);
-const diode = (p: CircuitPart) => p.pads.length === 2 && kind(p, /^D\d/i, /:D(?:_|$)/i);
-const connector = (p: CircuitPart) => !!p.connector || /^(?:J|P|CN|USB)\d/i.test(p.ref) || p.symbols.some(s => /^Connector/i.test(s.library));
-const switching = (s = '') => /(?:^|[^\w]|_)(?:SW|SWITCH|LX|PHASE)(?=$|[^\w]|_)/i.test(s);
-const namedPin = (p: CircuitPad) => p.type === 'power_in' || p.type === 'power_out';
-const connected = (s: string) => !!s && !s.startsWith('unconnected-');
-const pinsOn = (part: CircuitPart) => [...part.pads].sort((a, b) => key(a.num, a.id, a.net).localeCompare(key(b.num, b.id, b.net)));
-
-export function indexCircuit(c: Circuit) {
-  const parts = [...c.parts].sort(byId), byNet = new Map<string, Pin[]>(), byWire = new Map(c.wires.map(w => [w.id, w]));
-  for (const part of parts) for (const pad of pinsOn(part)) if (connected(pad.net)) {
-    const on = byNet.get(pad.net);
-    if (on) on.push({ part, pad });
-    else byNet.set(pad.net, [{ part, pad }]);
-  }
-  const rail = new Map<string, 'supply' | 'ground' | 'switching'>();
-  for (const net of c.nets) {
-    const pins = byNet.get(net.name) ?? [];
-    const power = pins.filter(p => namedPin(p.pad));
-    if (isGround(net.name) || power.length && power.every(p => isGround(p.pad.name ?? ''))) rail.set(net.name, 'ground');
-    else if (switching(net.name) && pins.some(p => inductor(p.part)) || pins.some(p => isChip(p.part) && switching(p.pad.name)))
-      rail.set(net.name, 'switching');
-    else if (isSupply(net.name) || power.length || pins.some(p => p.pad.wire && byWire.get(p.pad.wire)?.labels.some(l => l.kind === 'power')))
-      rail.set(net.name, 'supply');
-  }
-  return { parts, byNet, byWire, rail };
-}
-
-export function padTerminal(part: CircuitPart, pad: CircuitPad): Terminal | undefined {
-  const repeated = part.pads.some(q => q !== pad && q.num === pad.num);
-  if (!pad.num || repeated && !pad.id) return;
-  return { partId: part.id, pad: pad.num, ...(repeated && pad.id ? { padId: pad.id } : {}) };
-}
-
 export function terminalLabel(parts: ReadonlyMap<string, CircuitPart>, t: { partId: string; pad?: string; padId?: string }): string {
   const part = parts.get(t.partId);
   const ref = part?.ref ?? t.partId;
@@ -111,61 +75,21 @@ export function refreshLabel(c: Claim, parts: ReadonlyMap<string, CircuitPart>):
   return { ...c, label };
 }
 
-function pinEvidence({ part, pad }: Pin): Evidence {
-  const instance = symbolFor(part, pad)?.sheet ?? part.sheet;
-  return { source: pad.wire || instance ? 'schematic' : 'board', partId: part.id, net: pad.net,
-    ...(instance ? { instance } : {}), ...(pad.wire ? { wire: pad.wire } : {}), ...(pad.type ? { reason: 'Pin type ' + pad.type } : {}) };
-}
-
-function symbolFor(p: CircuitPart, pad: CircuitPad) {
-  return p.symbols.find(s => s.unit === pad.unit) ?? (p.symbols.length === 1 ? p.symbols[0] : undefined);
-}
-
-function schematicDistance(a: Pin, b: Pin): number {
-  const x = symbolFor(a.part, a.pad), y = symbolFor(b.part, b.pad);
-  return x && x.sheet === y?.sheet ? Math.hypot(x.at.x - y.at.x, x.at.y - y.at.y) : Infinity;
-}
-
-type Graph = ReturnType<typeof indexCircuit>;
-const pins = (g: Graph, net: string) => g.byNet.get(net) ?? [];
-const ground = (g: Graph, p: CircuitPad) => g.rail.get(p.net) === 'ground';
-const sharedWire = (g: Graph, a: CircuitPad, b: CircuitPad) => !!a.wire && a.wire === b.wire && g.byWire.get(a.wire)?.nets.length === 1;
-const sameSheet = (a: Pin, b: Pin) => {
-  const sheet = symbolFor(a.part, a.pad)?.sheet ?? a.part.sheet;
-  return !!sheet && sheet === (symbolFor(b.part, b.pad)?.sheet ?? b.part.sheet);
-};
-
 type Add = <T extends Claim>(claim: Omit<T, 'id' | 'decision'>) => T;
 type Ask = (id: string, q: Omit<Question, 'id' | 'decision'>) => void;
 
 function owners(g: Graph, add: Add, ask: Ask, byPart: ReadonlyMap<string, CircuitPart>, rejected: ReadonlySet<string>) {
-  for (const part of g.parts.filter(capacitor)) {
-    const pad = part.pads.find(p => g.rail.get(p.net) === 'supply');
-    if (!pad || !part.pads.some(p => ground(g, p))) continue;
-    const cap = { part, pad }, terminal = padTerminal(part, pad);
-    const ranked = pins(g, pad.net).filter(t => isChip(t.part) && (!t.pad.type || ['power_in', 'passive', 'unspecified'].includes(t.pad.type))).map(t => ({
-      ...t, target: padTerminal(t.part, t.pad),
-      rank: t.pad.type === 'power_in' && sharedWire(g, pad, t.pad) ? 2 : sameSheet(cap, t) ? 1 : 0,
-      distance: schematicDistance(cap, t),
-    })).filter(t => !terminal || !t.target || !rejected.has(ownership(terminal, t.target, pad.net)))
-      .sort((a, b) => b.rank - a.rank || a.distance - b.distance);
-    const best = ranked.find(t => t.target);
-    const equal = best ? ranked.filter(t => t.rank > best.rank ||
-      t.rank === best.rank && (t.distance === best.distance || Math.abs(t.distance - best.distance) < 0.01)) : ranked;
-    const reason = best?.rank === 2 ? 'Shared schematic wire with a power input' : best?.rank === 1
-      ? Number.isFinite(best.distance) ? 'Same sheet and schematic symbol distance' : 'Same schematic sheet' : 'Same supply net';
-    let confidence = 0.55;
-    if (best?.rank === 1) confidence = Number.isFinite(best.distance) ? 0.75 : 0.63;
-    if (best?.rank === 2) confidence = ranked.filter(t => t.rank === 2).length === 1 ? 0.96 : 0.82;
-    if (equal.length > 1) confidence = 0.35;
+  const allowed = (cap: Terminal, target: Terminal, net: string) => !rejected.has(ownership(cap, target, net));
+  for (const { cap, terminal, best, candidates, confidence } of suggestOwners(g, allowed)) {
+    const { part, pad } = cap;
     const claim = terminal && best?.target ? add<DecouplingClaim>({
       kind: 'decoupling', capacitor: terminal, target: best.target, net: pad.net, confidence,
-      evidence: [pinEvidence(cap), pinEvidence(best), { source: 'heuristic', net: pad.net, reason }],
+      evidence: [pinEvidence(cap), pinEvidence(best), ...best.via.map(pinEvidence), { source: 'heuristic', net: pad.net, reason: best.reason }],
     }) : undefined;
-    if (!claim || equal.length > 1) ask(stableId('owner', part.id), {
+    if (!claim || confidence < 0.5) ask(stableId('owner', part.id), {
       text: 'Which supply pin does ' + part.ref + '.' + pad.num + ' serve on ' + pad.net + '?',
       affects: claim ? [claim.id] : [pad.net],
-      suggestion: equal.length ? 'Review these candidates. ' + equal.map(t => (t.target ? terminalLabel(byPart, t.target) : t.part.ref + '.' + t.pad.num + ' (needs pad UUID)')
+      suggestion: candidates.length ? 'Review these candidates. ' + candidates.map(t => (t.target ? terminalLabel(byPart, t.target) : t.part.ref + '.' + t.pad.num + ' (needs pad UUID)')
         + (g.parts.some(p => p !== t.part && p.ref === t.part.ref) ? ' [' + t.part.id + ']' : '')).join(', ') : 'Check the schematic and the chip supply pins.',
       consequence: 'The capacitor has no confirmed placement target until a supply pin is reviewed.',
     });

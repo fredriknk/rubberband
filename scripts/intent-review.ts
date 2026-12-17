@@ -181,7 +181,8 @@ export function applyReview(intent: Intent, circuit: Circuit, options: ReviewOpt
     }
   }
   if (options.acceptAll) {
-    const candidates = intent.claims.filter(c => c.decision === 'proposed' && (c.confidence ?? 0) >= (options.minConfidence ?? 0));
+    const candidates = intent.claims.filter(c => c.decision === 'proposed' &&
+      (c.confidence ?? 0) >= (options.minConfidence ?? (c.kind === 'decoupling' ? 0.5 : 0)));
     const conflicts = new Set(intent.questions?.filter(q => q.id.startsWith('conflict-') &&
       q.affects.filter(id => intent.claims.some(c => c.id === id && (c.decision === 'proposed' || c.decision === 'accepted'))).length > 1)
       .flatMap(q => q.affects));

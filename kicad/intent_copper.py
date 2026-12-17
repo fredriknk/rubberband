@@ -240,9 +240,11 @@ class CopperIndex:
                                    if a.effective.Collide(b.effective)]
         return self._contacts[net]
 
-    def component(self, net, starts):
+    def component(self, net, starts, exclude=None):
         links = defaultdict(set)
         for a, b in self.contacts(net):
+            if exclude in (a.kind, b.kind):
+                continue
             links[identity(a)].add(identity(b))
             links[identity(b)].add(identity(a))
         seen = set(starts)

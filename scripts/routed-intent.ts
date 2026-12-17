@@ -30,6 +30,14 @@ export function effectiveChecks({ checks, access }: CompiledIntent) {
   return checks.map(c => {
     const base = { id: c.id, kind: c.kind };
     switch (c.kind) {
+      case 'decoupling': {
+        const { capacitor, target, net, groundPads, targetMm, toleranceMm } = c;
+        return { ...base, capacitor, target, net, groundPads, targetMm, toleranceMm };
+      }
+      case 'relationship': {
+        const { a, b, relation, targetMm, toleranceMm } = c;
+        return { ...base, a, b, relation, targetMm, toleranceMm };
+      }
       case 'power': {
         const { net, purpose, domain, source, loads, currentA, width } = c;
         return { ...base, net, purpose, domain, source, loads: loads?.map(l => ({ terminal: l.terminal, current: l.currentA !== undefined })),
@@ -84,7 +92,9 @@ export function routedIntentReport(board: Board, poses: Pose[] | undefined, rout
       ...intent.relations.filter(r => r.claim === c.claim).flatMap(r => [r.a.part, r.b.part]),
     ].map(i => board.parts[i].ref);
     const nets = claim?.kind === 'interface' ? claim.paths.flatMap(p => p.nets) : claim?.kind === 'isolation' ? [...claim.nets, ...claim.from ?? []] :
-      claim?.kind === 'power' ? [claim.net] : [];
+      claim?.kind === 'power' || claim?.kind === 'decoupling' ? [claim.net] : [];
+    if (claim?.kind === 'decoupling') related.push(terminal(claim.capacitor), terminal(claim.target));
+    if (claim?.kind === 'relationship') related.push(...[claim.a, claim.b].map(t => t.pad === undefined ? ref(t.partId) : terminal({ ...t, pad: t.pad })));
     if (claim?.kind === 'access') related.push(ref(claim.partId));
     if (claim?.kind === 'power') related.push(...[
       ...claim.source ? [claim.source] : [], ...claim.loads?.map(l => l.terminal) ?? [],

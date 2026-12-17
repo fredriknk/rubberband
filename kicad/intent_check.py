@@ -11,6 +11,7 @@ import pcbnew
 from circuit import pcb_source, stackup_layers
 from constraints import MM, find as find_constraints, load as load_constraints
 from intent_copper import CopperIndex, complement, gap, identity, nearby, pos, uuid, xy
+from intent_distance import DistanceChecks
 from intent_paths import NetPath, TOL, pad_name, pair_geometry, terminal
 
 
@@ -331,13 +332,17 @@ def check(board, intent, stackup=None, constraints=None):
     if any(c["kind"] != "access" for c in checks):
         index = CopperIndex(board)
         contacts, depth = ground_contacts(index, checks), depths(index, stackup)
+        distance = DistanceChecks(index, depth, checks)
     if any(c["kind"] == "access" for c in checks):
         from access import AccessCheck
         access = AccessCheck(board, intent, constraints or {})
     results = []
     for claim in checks:
         kind = claim["kind"]
-        if kind == "power":
+        if kind in ("decoupling", "relationship"):
+            what, status, reason, details, values = distance.measure(claim)
+            results.append(row(claim, what, status, reason, details, **values))
+        elif kind == "power":
             results.append(power(index, claim, contacts[claim["id"]]))
         elif kind == "interface":
             results.append(interface(index, claim, depth))
