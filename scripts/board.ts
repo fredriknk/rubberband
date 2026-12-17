@@ -1,15 +1,17 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { wishes } from '../src/engine/constraints.ts';
 import type { CompiledConstraints } from '../src/engine/constraints.ts';
 import { formatProblems, prepareBoard } from '../src/engine/board.ts';
-import { compileIntent, formatIntentDiagnostic, intentErrors } from '../src/engine/compile-intent.ts';
+import { compileIntent, formatIntentDiagnostic, INTENT_COMPILER_VERSION, intentErrors } from '../src/engine/compile-intent.ts';
 import { evaluateIntent, formatMeasure } from '../src/engine/evaluate-intent.ts';
 import type { Circuit } from '../src/engine/circuit.ts';
 import { CIRCUIT_FORMAT, CIRCUIT_VERSION } from '../src/engine/circuit.ts';
 import { validateIntent } from '../src/engine/intent-schema.ts';
-import type { CompiledIntent, IntentDiagnostic } from '../src/engine/intent.ts';
+import { INTENT_VERSION } from '../src/engine/intent.ts';
+import type { CompiledIntent, IntentDiagnostic, Intent } from '../src/engine/intent.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
-import { canonicalDigest } from './routing.ts';
+import { canonicalDigest, protectInput, writeJson } from './routing.ts';
 
 export { formatProblems };
 
@@ -27,11 +29,39 @@ export function intentFiles(v: { intent?: string; circuit?: string; 'intent-grou
 /** Each claim on a layout, next to the original board. */
 export function intentReport(board: Board, poses: Pose[]) {
   const before = new Map(evaluateIntent(board, board.starts.human).map(r => [r.claim, r]));
-  return evaluateIntent(board, poses).map(r => formatMeasure(r, before.get(r.claim)));
+  return evaluateIntent(board, poses).map(r => r.claim + '  placement  ' + formatMeasure(r, before.get(r.claim)));
 }
 
-export interface IntentFiles { intent: string; circuit: string; grouping?: boolean }
+export interface IntentFiles { intent: string; circuit: string; grouping?: boolean; reviewed?: { raw: unknown; circuit: Circuit } }
 export const readText = (file: string): unknown => JSON.parse(readFileSync(file, 'utf8').trimStart());
+
+export function reviewedIntent(files: IntentFiles, snapshot?: string): IntentFiles {
+  if (snapshot && !existsSync(snapshot)) throw new Error('cannot resume: reviewed intent snapshot is missing');
+  const original = readText(files.intent), raw = snapshot ? readText(snapshot) : original;
+  if (snapshot && canonicalDigest(raw) !== canonicalDigest(original)) throw new Error('cannot resume: reviewed intent changed or its snapshot was edited');
+  return { ...files, reviewed: { raw, circuit: readCircuit(files.circuit) } };
+}
+
+export function intentMetadata(files: IntentFiles, compiled: CompiledIntent, profiles: string[]) {
+  const { raw, circuit } = files.reviewed!;
+  const generator = (raw as Intent).generator;
+  const identifier = (value?: string) => value === undefined || /^(?:[\\/]|[\w+.-]+:\/\/|[a-z]:[\\/])|\s[\\/]|\s[a-z]:[\\/]/i.test(value)
+    ? undefined : value;
+  return { digest: canonicalDigest(raw), circuit: circuit.digest, facts: circuit.facts,
+    schemaVersion: INTENT_VERSION, compilerVersion: INTENT_COMPILER_VERSION,
+    ...(generator && { generator: { provider: identifier(generator.provider), model: identifier(generator.model), prompt: identifier(generator.prompt) } }),
+    grouping: compiled.grouping, profiles,
+    unsupportedChecks: compiled.coverage.filter(c => c.check === 'unsupported' || !compiled.checks.some(check => check.id === c.claim))
+      .map(c => ({ claim: c.claim, kind: c.kind, priority: c.priority })) };
+}
+
+export function writeIntentSnapshot(out: string, files: IntentFiles, compiled: CompiledIntent, inputs: string[] = []) {
+  const file = join(out, 'intent.compiled.json'), reviewed = join(out, 'intent.json');
+  for (const target of [file, reviewed]) protectInput(target, [files.intent, files.circuit, ...inputs]);
+  writeJson(reviewed, files.reviewed!.raw);
+  writeJson(file, compiled);
+  return { file, compiled };
+}
 
 export function readCircuit(file: string): Circuit {
   const circuit = readText(file) as Circuit;
@@ -41,10 +71,11 @@ export function readCircuit(file: string): Circuit {
 
 /** Compile without throwing, so a check can show every problem. The board must already carry its final constraints. */
 export function readIntent(board: Board, files: IntentFiles): { compiled?: CompiledIntent; diagnostics: IntentDiagnostic[] } {
-  const raw = readText(files.intent), diagnostics: IntentDiagnostic[] = [];
+  const raw = files.reviewed ? files.reviewed.raw : readText(files.intent), diagnostics: IntentDiagnostic[] = [];
   if (!validateIntent(raw, diagnostics)) return { diagnostics };
   const { claims, questions, circuit } = raw;
-  const compiled = compileIntent(board, readCircuit(files.circuit), raw, { grouping: files.grouping, digest: canonicalDigest({ claims, questions, circuit }) });
+  const compiled = compileIntent(board, files.reviewed?.circuit ?? readCircuit(files.circuit), raw,
+    { grouping: files.grouping, digest: canonicalDigest({ claims, questions, circuit }) });
   return { compiled, diagnostics: compiled.diagnostics };
 }
 

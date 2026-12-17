@@ -6,17 +6,17 @@ import { aggregateDiagnostics, formatDiagnosis } from '../src/engine/diagnosis.t
 import { score } from '../src/engine/geometry.ts';
 import { alternatives, attemptDone, bestAttempt, budgetSpent, competitive, ordinaryBudget, recoverAttempts } from './adaptive.ts';
 import type { RouteAttempt } from './adaptive.ts';
-import { intentFiles, intentFlags, intentReport, loadBoard, readText, wishReport } from './board.ts';
-import { evaluateIntent } from '../src/engine/evaluate-intent.ts';
+import { intentFiles, intentFlags, intentMetadata, loadBoard, readText, reviewedIntent, wishReport, writeIntentSnapshot } from './board.ts';
 import { criticalWeights, withCriticalScore } from './critical.ts';
-import { compareFaults, compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
+import { compareRouteRequirements, compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
 import { CORES, Pool, routeLimit } from './pool.ts';
 import type { Placement } from './pool.ts';
 import { layoutMeasures, placementPreference, profilePlan, rankProfile, selectLayouts, tradeoffTable } from './profiles.ts';
 import type { LayoutRow } from './profiles.ts';
 import { scramble } from './scramble.ts';
 import { distinctLayouts, findRoughRouter, rank as roughRank, shortlist } from './rough.ts';
-import { boardInputs, constraintsFile, createRouting, preview, routingFlags, runScript, saveBest, sidecar, writeJson } from './routing.ts';
+import { printRoutedIntent, routedIntentReport } from './routed-intent.ts';
+import { boardInputs, canonicalDigest, constraintsFile, createRouting, preview, routingFlags, runScript, saveBest, sidecar, writeJson } from './routing.ts';
 import type { RouteMode } from './routing.ts';
 import { byFast, byFull, openRun, runDirectory, screen, winner } from './runs.ts';
 import type { Job, PlacementRecord } from './runs.ts';
@@ -58,9 +58,11 @@ const rough = useShortlist ? findRoughRouter() : null;
 if (sample !== undefined && !rough) throw new Error('--compare-shortlists requires the rough router');
 const most = number('most', v.most ?? (rough ? '12' : '40'));
 const input = resolve(pcb), prefixes = v.pin.split(',').filter(Boolean);
-const intended = intentFiles(v);
+const requested = intentFiles(v);
+const intended = requested && reviewedIntent(requested, v.resume ? resolve(directory!, 'intent.json') : undefined);
 const { board, pinned: pin, compiled } = loadBoard(json, constraintsFile(input, v), prefixes, false, undefined, intended);
 if (!board.intent && plan.names.includes('intent')) throw new Error('--profile intent needs --intent and --circuit');
+const intent = intended && intentMetadata(intended, board.intent!, plan.names);
 const weights = criticalWeights(board, plan.names.some(plan.weighted), v.weight);
 for (const start of new Set(plan.variants.map(variant => variant.start))) {
   if (start === 'random' || Object.hasOwn(board.starts, start)) continue;
@@ -88,7 +90,12 @@ const names = [...baseline, ...work].map(j => j.name.toLowerCase());
 if (new Set(names).size !== names.length || names.some(n => !/^[\w.-]+$/.test(n))) throw new Error('layout names must be unique and filename-safe');
 
 const out = resolve(directory ?? runDirectory(input));
-const routing = createRouting(out, input, v, { rough, record: true, run: async (...args) => {
+const compiledFile = resolve(out, 'intent.compiled.json');
+if (intended && v.resume && (!existsSync(compiledFile) || canonicalDigest(readText(compiledFile)) !== canonicalDigest(board.intent))) {
+  throw new Error('cannot resume: compiled intent changed or its snapshot was edited');
+}
+const routing = createRouting(out, input, v, { rough, record: true,
+  ...(intended && { intent: { file: compiledFile, compiled: board.intent! } }), run: async (...args) => {
   const result = await runScript(...args);
   return args[0] === 'route.py' && !result.ok && 'hung' in result && result.hung
     ? { ...result, stderr: result.stderr + '\nTimeout (KiCad process)' } : result;
@@ -107,7 +114,7 @@ const settings = {
     weightedProfiles: plan.names.filter(plan.weighted) } : {}),
   ...(useShortlist ? { shortlist: strategy, compareShortlists: sample } : {}),
   ...(v.adaptive ? { routeSeconds } : {}),
-  ...(board.intent ? { intent: { digest: board.intent.digest, circuit: board.intent.circuit, version: board.intent.version, grouping: board.intent.grouping } } : {}),
+  ...(intent && { intent }),
   fast: routing.parameters(fastMode), full: routing.parameters(fullMode),
 };
 const pathOptions = new Set(['reference', 'rules', 'constraints', 'cache', 'intent', 'circuit']);
@@ -125,12 +132,8 @@ for (const arg of process.argv.slice(2)) {
   } else args.push(arg.startsWith('--') ? arg : basename(arg));
 }
 const run = openRun(out, { command: 'node scripts/route-score.ts', args, board, inputFiles, settings, resume: v.resume,
-  tools: { ...routing.tools, routingScripts: routing.scripts }, constraints: routing.constraints });
+  tools: { ...routing.tools, routingScripts: routing.scripts }, constraints: routing.constraints, intent });
 
-if (intended) for (const [file, data] of [['intent.json', readText(intended.intent)], ['intent.compiled.json', board.intent]] as const) {
-  run.protect(run.path(file));
-  writeJson(run.path(file), data);
-}
 const boardFile = (j: Job) => sources.get(j.name) ?? run.path(j.board);
 const targetFor = (j: Job, fast: boolean) => run.path(j.name + (fast ? '-fast' : '-routed') + '.kicad_pcb');
 const placementByName = new Map(run.placements.map(p => [p.name, p]));
@@ -246,6 +249,7 @@ async function adaptive(finalists: Job[]) {
 }
 
 try {
+  if (intended && !v.resume) writeIntentSnapshot(out, intended, board.intent!, Object.values(inputFiles));
   const pending = work.filter(j => !placementByName.has(j.name));
   const diagnostics = new Map<string, Placement[]>();
   let cursor = 0;
@@ -353,7 +357,7 @@ try {
       const rows = routed.flatMap(j => j.fast && !j.fast.failed ? [{ j, name: j.name, result: j.fast,
         poses: placementByName.get(j.name)!.poses, measures: measures(placementByName.get(j.name)!) }] : []);
       routed = interleave(profiles.map(name => rankProfile(name, rows, plan.weighted(name))))
-        .sort((a, b) => compareFaults(a.result, b.result)).map(({ j }) => j);
+        .sort((a, b) => compareRouteRequirements(a.result, b.result)).map(({ j }) => j);
     }
     const chosen = routed.slice(0, keep);
     full.push(...chosen);
@@ -394,18 +398,21 @@ try {
       ' score ' + r.score + ', ' + describeFaults(r) + ', ' + r.vias + ' vias' + (r.cached ? ' (cache)' : '')));
   }
 
+  const selectedRoutes = new Map<string, Job['result']>();
   async function exportLayout(j: Job, folder: string, routed: string, profile?: string) {
     for (const file of ['board.kicad_pcb', 'board.kicad_pro', 'board.kicad_dru', 'drc.json', 'poses.json', 'result.json', 'preview.svg']) {
       run.protect(run.path(folder + '/' + file));
     }
     const dest = saveBest(out, routed, run.path(j.name + '.json'), [], folder);
     writeJson(run.path(folder + '/result.json'), { name: j.name, ...(profile ? { profile } : {}), complete: isFaultFree(j.result!), ...j.result });
+    selectedRoutes.set(j.name, j.result);
     if (folder === 'best') {
       if (j.attempts || !existsSync(run.path('best/preview.svg'))) await preview(run.path('best/preview.svg'), ['Human', input], ['Best', dest]);
       run.setPreview();
       console.log((isFaultFree(j.result!) ? 'best: ' : 'best incomplete: ') + dest);
       const { poses } = placementByName.get(j.name)!;
-      for (const line of [...wishReport(board, compiled, poses), ...intentReport(board, poses)]) console.log(line);
+      for (const line of wishReport(board, compiled, poses)) console.log(line);
+      if (intended) printRoutedIntent(routedIntentReport(board, poses, j.result));
     }
   }
 
@@ -413,7 +420,7 @@ try {
     const human = run.results.find(j => j.name === 'human')!;
     const original = (human.attempts?.filter(a => !a.interrupted).map(a => a.result) ?? [human.result])
       .flatMap(r => r && !r.failed && !r.rejected ? [r] : [])
-      .sort((a, b) => compareFaults(a, b) || a.score - b.score)[0];
+      .sort((a, b) => compareRouteRequirements(a, b) || a.score - b.score)[0];
     const candidates = run.results.flatMap(j => {
       if (!j.variant) return [];
       const f = placementByName.get(j.name)!;
@@ -450,8 +457,11 @@ try {
       await exportLayout(best, 'best', attempt ? run.path(attempt.board) : targetFor(best, false));
     }
   }
-  if (board.intent) run.setIntent([{ name: 'human', poses: board.starts.human }, ...run.placements.filter(p => run.results.some(j => j.name === p.name))]
-    .map(({ name, poses }) => ({ name, rows: evaluateIntent(board, poses) })));
+  if (intended) {
+    run.setIntent(run.results.map(j => ({ name: j.name, ...routedIntentReport(board,
+      j.name === 'human' ? board.starts.human : placementByName.get(j.name)?.poses, selectedRoutes.get(j.name) ?? j.result) })));
+    if (!selectedRoutes.size) console.log('Intent unverified (no selected route)');
+  }
   console.log('Report: ' + run.path('report.html'));
   if (run.results.every(j => j.result!.failed)) throw new Error('all full routes failed');
   run.finish('completed');

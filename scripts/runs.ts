@@ -9,8 +9,9 @@ import { compareRoutes, faults, isFaultFree } from './ranking.ts';
 import { atomicWrite, digest, hash, protectInput, readJson, safeError, writeJson } from './routing.ts';
 import type { RoutingResult } from './routing.ts';
 import type { Placement } from './pool.ts';
-import { summarizeIntent } from '../src/engine/evaluate-intent.ts';
-import type { IntentMeasure } from '../src/engine/evaluate-intent.ts';
+import { verificationLine } from './routed-intent.ts';
+import type { routedIntentReport } from './routed-intent.ts';
+import type { intentMetadata } from './board.ts';
 import type { Criterion } from './rough.ts';
 import type { RouteAttempt } from './adaptive.ts';
 import { tradeoffTable } from './profiles.ts';
@@ -71,6 +72,7 @@ export interface Manifest {
   elapsedSeconds: number;
   hostCores: number;
   settingsHash: string;
+  intent?: ReturnType<typeof intentMetadata> & { placementAttempts?: { name: string; grouping: NonNullable<Placement['grouping']> }[] };
   error?: string;
 }
 
@@ -179,14 +181,22 @@ const escape = (value: unknown) => String(value ?? '—').replace(/[&<>"']/g, c 
 
 interface LayoutReport { rows: LayoutRow[]; notes: string[] }
 
-interface IntentLayout { name: string; rows: IntentMeasure[] }
+type IntentLayout = { name: string } & ReturnType<typeof routedIntentReport>;
 function intentSection(layouts: IntentLayout[], best?: string) {
-  const [human, chosen] = ['human', best].map(name => layouts.find(l => l.name === name)?.rows);
-  const mm = (r?: IntentMeasure) => r?.measuredMm?.toFixed(2);
-  return (human?.length ?? 0) && '<section><h2>Design intent</h2><p>Placement estimates. Unknown and unsupported are not a pass.</p><table><thead><tr>' +
-    ['Claim', 'Priority', 'Original (mm)', 'Best (mm)', 'Target (mm)', 'Status', 'Reason'].map(s => '<th>' + s + '</th>').join('') + '</tr></thead><tbody>' +
-    human!.map((before, i) => { const r = chosen?.[i] ?? before; return '<tr>' + [r.what, r.priority, mm(before), mm(chosen?.[i]), r.targetMm, r.status, r.reason]
-      .map(value => '<td>' + escape(value) + '</td>').join('') + '</tr>'; }).join('') + '</tbody></table></section>';
+  const details = (r: { status: string; measuredMm?: number; targetMm?: number } | null) => r &&
+    [r.status, r.measuredMm === undefined ? '' : r.measuredMm.toFixed(2) + ' mm', r.targetMm === undefined ? '' : 'target ' + r.targetMm + ' mm'].filter(Boolean).join(' · ');
+  const anchor = (name: string, claim: string) => name + ':' + claim;
+  const chosen = layouts.find(l => l.name === best);
+  return '<section><h2>Design intent</h2><p>' + escape(chosen ? verificationLine(chosen) : 'Intent unverified (no selected route)') + '</p>' +
+    layouts.map(l => '<details' + (l === chosen ? ' open' : '') + '><summary>' + escape(l.name + ' · ' + verificationLine(l)) +
+      '</summary><table><thead><tr>' + ['Claim', 'Affected parts or nets', 'Priority', 'Placement estimate', 'Routed measurement', 'Final status', 'Reason']
+        .map(s => '<th>' + s + '</th>').join('') + '</tr></thead><tbody>' +
+      l.rows.map(r => '<tr id="' + escape(anchor(l.name, r.claim)) + '"><td><a href="#' + encodeURIComponent(anchor(l.name, r.claim)) + '">' + escape(r.claim) +
+        '</a></td>' + [r.objects.join(', ') || r.what, r.priority, details(r.placement), details(r.routed), r.status]
+          .map(value => '<td>' + escape(value) + '</td>').join('') +
+        '<td>' + escape(r.reason) + (r.routed?.details?.length ? '<details><summary>Measurement details</summary><pre>' +
+          escape(JSON.stringify(r.routed.details, null, 2)) + '</pre></details>' : '') + '</td></tr>').join('') + '</tbody></table></details>').join('') +
+    '</section>';
 }
 
 function reportHtml(manifest: Manifest, data: ReturnType<typeof metrics>, screened: Job[], results: Job[], svg?: string, layouts?: LayoutReport, intent?: string) {
@@ -228,7 +238,7 @@ function reportHtml(manifest: Manifest, data: ReturnType<typeof metrics>, screen
 
 export function openRun(out: string, config: {
   command: string; args: string[]; board: Board; inputFiles: Record<string, string>;
-  tools: unknown; settings: unknown; resume?: boolean; constraints?: string;
+  tools: unknown; settings: unknown; resume?: boolean; constraints?: string; intent?: ReturnType<typeof intentMetadata>;
 }) {
   const path = (file: string) => join(out, file);
   const has = (file: string) => existsSync(path(file));
@@ -254,7 +264,7 @@ export function openRun(out: string, config: {
   const manifest: Manifest = existing ?? {
     status: 'running', stage: 'placement', command: config.command, arguments: config.args, board: inputs.board.file, inputs, tools: config.tools,
     git: { commit: git('rev-parse', 'HEAD'), dirty: dirty === null ? null : !!dirty },
-    start: now, end: null, elapsedSeconds: 0, hostCores: availableParallelism(), settingsHash,
+    start: now, end: null, elapsedSeconds: 0, hostCores: availableParallelism(), settingsHash, ...(config.intent && { intent: config.intent }),
   };
   const placements = load<PlacementRecord[]>('placements.json', []);
   const screened = load<Job[]>('screened.json', []);
@@ -269,6 +279,7 @@ export function openRun(out: string, config: {
   };
   const checkpoint = () => {
     manifest.elapsedSeconds = elapsed();
+    if (manifest.intent) manifest.intent.placementAttempts = placements.flatMap(({ name, grouping }) => grouping ? [{ name, grouping }] : []);
     writeJson(path('manifest.json'), manifest);
     const data = metrics(config.board, placements, screened, results, !!config.constraints, bestLayout);
     writeJson(path('metrics.json'), data);
@@ -309,7 +320,8 @@ export function openRun(out: string, config: {
     },
     setIntent(rows: IntentLayout[]) {
       protect(path('intent-report.json'));
-      writeJson(path('intent-report.json'), { layouts: rows.map(l => ({ ...l, summary: summarizeIntent(l.rows) })) });
+      const best = (bestLayout === undefined ? winner(results) : bestLayout)?.name ?? null;
+      writeJson(path('intent-report.json'), { best, verified: rows.find(l => l.name === best)?.verified ?? false, layouts: rows });
       intent = rows;
     },
     finish(status: 'completed' | 'failed', error?: unknown) {

@@ -5,6 +5,8 @@ import type { Claim, ClaimKind, CompiledIntent, Coverage, Intent, IntentDiagnost
 import { INTENT_VERSION } from './intent.ts';
 import type { Board } from './types.ts';
 
+export const INTENT_COMPILER_VERSION = 1;
+
 export interface CompileOptions {
   /** SHA-256 of the reviewed claims. The engine has no hash of its own. */
   digest?: string;

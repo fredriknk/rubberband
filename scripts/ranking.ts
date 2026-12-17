@@ -1,3 +1,6 @@
+import { compareRequiredIntent } from './routed-intent.ts';
+import type { RouteIntent } from './routed-intent.ts';
+
 export interface RouteFaults {
   failed?: boolean;
   rejected?: true;
@@ -6,7 +9,7 @@ export interface RouteFaults {
   unrouted?: number;
 }
 
-interface RankableRoute extends RouteFaults {
+interface RankableRoute extends RouteFaults, RouteIntent {
   critical_score?: number;
   score?: number;
 }
@@ -31,11 +34,14 @@ export function compareFaults(a: RouteFaults, b: RouteFaults): number {
 
 export function compareRoutes(a: RankableRoute, b: RankableRoute): number {
   const aScore = a.score ?? Infinity, bScore = b.score ?? Infinity;
-  return compareFaults(a, b)
+  return compareRouteRequirements(a, b)
     || (a.critical_score ?? aScore) - (b.critical_score ?? bScore)
     || aScore - bScore
     || 0;
 }
+
+export const compareRouteRequirements = (a: RouteFaults & RouteIntent, b: RouteFaults & RouteIntent) =>
+  compareFaults(a, b) || compareRequiredIntent(a, b);
 
 export function describeFaults(r: RouteFaults): string {
   const { hard, violations, unrouted } = faults(r);

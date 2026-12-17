@@ -4,7 +4,10 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Board, Pose, Pt } from '../src/engine/types.ts';
+import type { CompiledIntent } from '../src/engine/intent.ts';
 import type { CriticalRoute } from './critical.ts';
+import { effectiveChecks, scoreRoutedIntent } from './routed-intent.ts';
+import type { RouteIntent, RoutedMeasure } from './routed-intent.ts';
 import type { RouteFaults } from './ranking.ts';
 import { routeLimit, runKicad } from './pool.ts';
 
@@ -37,7 +40,7 @@ export interface RouteFault {
   blockers: { kind: string; parts: string[]; net: string; layers: string[]; ref: string }[];
 }
 
-export interface RouteScore extends CriticalRoute, RouteFaults {
+export interface RouteScore extends CriticalRoute, RouteFaults, RouteIntent {
   failed?: false;
   score: number;
   unrouted: number;
@@ -52,7 +55,7 @@ export interface RouteScore extends CriticalRoute, RouteFaults {
 }
 export type RoutingResult = (RouteScore | (RouteFaults & {
   failed: true; error: string; exit?: number | string; seconds?: number; log?: string; budgetExpired?: true;
-})) & {
+})) & RouteIntent & {
   preflight?: { faults: number; constraints?: unknown[] };
   cached?: boolean;
 };
@@ -70,6 +73,18 @@ export const runScript = (file: string, args: string[], seconds?: number, attemp
   runKicad(python(), ['-B', kicad(file), ...args], seconds, attempts);
 export const safeError = (message: string) => message
   .replace(/(?:[a-z]:[\\/]|\\\\)[^\r\n"'<>|]+|(?<![\w/])\/(?:[^/\s"'<>]+\/)+[^\s"'<>]*/gi, '[path]').slice(-2400);
+
+function routeJson<T>(stdout: string): T | undefined {
+  try { return JSON.parse(stdout.split(/\r?\n/).reverse().find(l => l.startsWith('{'))!); }
+  catch { return undefined; }
+}
+
+export async function checkRoutedIntent(board: string, intent: string, run = runScript, seconds?: number): Promise<RouteIntent> {
+  const result = await run('intent_check.py', [board, intent], seconds);
+  const data = result.ok && routeJson<{ rows: RoutedMeasure[] }>(result.stdout);
+  return data && Array.isArray(data.rows) ? { intent: data.rows } :
+    { intentError: safeError(result.stderr || 'The routed checker returned no measurements.') };
+}
 
 export function boardInputs(file: string) {
   return [file, sidecar(file, '.kicad_pro'), sidecar(file, '.kicad_dru')].filter(f => existsSync(f));
@@ -182,6 +197,7 @@ export function constraintsFile(source: string, flags: Pick<Flags, 'reference' |
 
 export function createRouting(out: string, source: string, flags: Flags, defaults: {
   zones?: string; rough?: string | null; record?: boolean; run?: typeof runScript; placementReference?: string;
+  intent?: { file: string; compiled: CompiledIntent };
 } = {}) {
   const tool = process.env.FREEROUTING;
   if (!tool) throw new Error('set FREEROUTING to the freerouting-cli executable');
@@ -203,6 +219,9 @@ export function createRouting(out: string, source: string, flags: Flags, default
   const scripts = defaults.record || flags.cache ? Object.fromEntries(readdirSync(dirname(kicad('route.py'))).filter(f => f.endsWith('.py')).sort().map(f => [f, hash(kicad(f))])) : undefined;
   const referenceCache = join(resolve(out), '.reference-cache', digest({ hashes: hashes.map(h => h.sha256), tools, scripts }));
   const cache = flags.cache && resolve(flags.cache);
+  const intent = defaults.intent;
+  const run = defaults.run ?? runScript;
+  const checked = intent && canonicalDigest({ version: intent.compiled.version, checks: effectiveChecks(intent.compiled) });
   const parameters = (mode: RouteMode) => ({
     fast: !!mode.fast, preflight: mode.preflight ?? 'report', widths: mode.widths ?? !!flags.widths, zones: zones ?? null,
     ground: flags['ground-net'] ?? [], fanout: mode.fanoutOverride ?? flags.fanout ?? mode.fanout ?? (mode.fast ? 'off' : 'on'),
@@ -243,41 +262,21 @@ export function createRouting(out: string, source: string, flags: Flags, default
     const p = parameters(mode);
     p.timeout = Math.min(p.timeout, deadlineTimeout ?? Infinity);
     const supplied = boardInputs(board);
-    for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru', '.drc.json']) protectInput(sidecar(target, ext), [...supplied, ...inputs]);
-    const key = cache && cacheKey([...supplied.map(f => ({ role: f === board ? 'placed' : f.slice(f.lastIndexOf('.')),
+    for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru', '.drc.json']) protectInput(sidecar(target, ext), [...supplied, ...inputs, ...intent ? [intent.file] : []]);
+    const keyInputs = cache ? [...supplied.map(f => ({ role: f === board ? 'placed' : f.slice(f.lastIndexOf('.')),
       sha256: f === board && mode.placed ? placedHash(f, [...supplied.slice(1), ...inputs]) : hash(f) })),
-      ...hashes.map(({ role, sha256 }) => ({ role, sha256 }))], {
+      ...hashes.map(({ role, sha256 }) => ({ role, sha256 }))] : [];
+    const keyParameters = {
       ...p, sameReference: resolve(board) === reference, ...(placementReference && { placementReference: true }),
-    }, tools, scripts);
-    const entry = cache && key ? join(cache, key) : undefined;
-    if (entry && existsSync(entry)) {
-      copyArtifacts(join(entry, 'board.kicad_pcb'), target);
-      return { ...readJson<RouteScore>(join(entry, 'result.json')), cached: true };
-    }
-    const args = [board, target, '--tool', tool!, '--reference', reference, '--json', '--reference-cache', referenceCache,
-      ...(placementReference ? ['--placement-reference', placementReference] : []),
-      '--threads', String(p.threads), '--timeout', String(p.timeout), '--fanout', p.fanout, '--passes', String(p.passes), '--preflight', p.preflight,
-      ...(p.zones ? ['--zones', p.zones] : []), ...p.ground.flatMap(net => ['--ground-net', net]),
-      ...(rules ? ['--rules', rules] : []), ...(constraints ? ['--constraints', constraints] : []),
-      ...(p.widths ? ['--widths'] : []), ...(p.widthMode ? ['--width-mode', p.widthMode] : []),
-      ...(p.fast ? ['--fast'] : []), ...(p.giveUp ? ['--give-up', String(p.giveUp)] : [])];
-    const limit = routeLimit(p.timeout);
-    if (mode.deadline !== undefined && performance.now() + limit * 1000 > mode.deadline) {
-      return { failed: true, budgetExpired: true, error: 'routing budget expired before launch' };
-    }
-    if (mode.deadline !== undefined) args.push('--finish-by', String(Date.now() / 1000 + limit - 1));
-    const process = await (defaults.run ?? runScript)('route.py', args, limit, mode.deadline === undefined ? undefined : 1);
-    const line = process.stdout.split(/\r?\n/).reverse().find(l => l.startsWith('{'));
-    let result: RoutingResult | undefined;
-    try { if (line) result = JSON.parse(line); } catch { /* Malformed output is a routing failure. */ }
-    if (result?.failed) {
-      const { log, work, ...clean } = result as typeof result & { work?: string };
-      return { ...clean, error: safeError(result.error ?? 'router failed') };
-    }
-    if (!process.ok || !result || ![result.score, result.unrouted, result.violations, result.vias, result.track_mm].every(Number.isFinite) || !existsSync(target)) {
-      return { failed: true, error: safeError(process.stderr || process.stdout || 'missing routing result') };
-    }
-    if (cache && entry && !result.rejected) {
+    };
+    // With both fanouts, the checks can change which board Python selects.
+    const raw = cache && (!intent || p.fanout !== 'both') ? join(cache, cacheKey(keyInputs, keyParameters, tools, scripts)) : undefined;
+    const entry = cache && intent ? join(cache, cacheKey(keyInputs, {
+      ...keyParameters, intent: checked, ...(p.fanout === 'both' && { required: intent.compiled.checks.filter(c => c.priority === 'required').map(c => c.id) }),
+    }, tools, scripts)) : raw;
+    const score = (r: RoutingResult) => intent ? scoreRoutedIntent(r, intent.compiled) : r;
+    const store = (entry: string | undefined, result: RouteScore) => {
+      if (!cache || !entry || existsSync(entry)) return;
       mkdirSync(cache, { recursive: true });
       const tmp = mkdtempSync(join(cache, '.writing-'));
       try {
@@ -285,8 +284,48 @@ export function createRouting(out: string, source: string, flags: Flags, default
         writeJson(join(tmp, 'result.json'), result);
         try { renameSync(tmp, entry); } catch (error) { if (!existsSync(entry)) throw error; }
       } finally { rmSync(tmp, { recursive: true, force: true }); }
+    };
+    if (entry && existsSync(entry)) {
+      copyArtifacts(join(entry, 'board.kicad_pcb'), target);
+      return score({ ...readJson<RouteScore>(join(entry, 'result.json')), cached: true });
     }
-    return result;
+    const args = [board, target, '--tool', tool!, '--reference', reference, '--json', '--reference-cache', referenceCache,
+      ...(placementReference ? ['--placement-reference', placementReference] : []),
+      '--threads', String(p.threads), '--timeout', String(p.timeout), '--fanout', p.fanout, '--passes', String(p.passes), '--preflight', p.preflight,
+      ...(p.zones ? ['--zones', p.zones] : []), ...p.ground.flatMap(net => ['--ground-net', net]),
+      ...(rules ? ['--rules', rules] : []), ...(constraints ? ['--constraints', constraints] : []),
+      ...(p.widths ? ['--widths'] : []), ...(p.widthMode ? ['--width-mode', p.widthMode] : []),
+      ...(p.fast ? ['--fast'] : []), ...(p.giveUp ? ['--give-up', String(p.giveUp)] : []),
+      ...(intent ? ['--intent', intent.file] : [])];
+    const limit = routeLimit(p.timeout);
+    if (mode.deadline !== undefined && performance.now() + limit * 1000 > mode.deadline) {
+      return { failed: true, budgetExpired: true, error: 'routing budget expired before launch' };
+    }
+    if (intent && raw && existsSync(raw)) {
+      copyArtifacts(join(raw, 'board.kicad_pcb'), target);
+      const result = { ...readJson<RouteScore>(join(raw, 'result.json')),
+        ...await checkRoutedIntent(target, intent.file, run, limit) };
+      if (result.intent) store(entry, result);
+      return score(result);
+    }
+    if (mode.deadline !== undefined) args.push('--finish-by', String(Date.now() / 1000 + limit - 1));
+    const process = await run('route.py', args, limit, mode.deadline === undefined ? undefined : 1);
+    const result = routeJson<RoutingResult>(process.stdout);
+    if (result?.failed) {
+      const { log, work, ...clean } = result as typeof result & { work?: string };
+      return { ...clean, error: safeError(result.error ?? 'router failed') };
+    }
+    if (!process.ok || !result || ![result.score, result.unrouted, result.violations, result.vias, result.track_mm].every(Number.isFinite) || !existsSync(target)) {
+      return { failed: true, error: safeError(process.stderr || process.stdout || 'missing routing result') };
+    }
+    if (!result.rejected) {
+      if (intent) {
+        const { intent: rows, intentError, ...routing } = result;
+        store(raw, routing);
+        if (Array.isArray(rows)) store(entry, result);
+      } else store(entry, result);
+    }
+    return score(result);
   }
   return { apply, route, hasWideNets, inputs: hashes.map(h => h.file), tools, scripts, constraints, parameters };
 }

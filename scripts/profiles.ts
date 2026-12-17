@@ -9,7 +9,8 @@ import type { Board, Pose } from '../src/engine/types.ts';
 import { mechanicalShortfalls } from '../src/engine/wishes.ts';
 import { simSettings } from './pool.ts';
 import type { PlaceJob } from './pool.ts';
-import { compareFaults, compareRoutes, faults, isFaultFree } from './ranking.ts';
+import { compareFaults, compareRouteRequirements, compareRoutes, faults, isFaultFree } from './ranking.ts';
+import { compareOptionalIntent } from './routed-intent.ts';
 import { DUPLICATE_DISTANCE, layoutDistance } from './rough.ts';
 import type { RouteScore, RoutingResult } from './routing.ts';
 
@@ -137,7 +138,7 @@ export const placementPreference = (name: ProfileName) => ({ area: byArea, wishe
 
 export function rankProfile<T extends Layout>(name: ProfileName, rows: T[], weighted: boolean, order = placementPreference(name)) {
   const preference = profiles[name].preference;
-  const faultKey = (r: RouteScore) => JSON.stringify([!!r.rejected, faults(r)]);
+  const faultKey = (r: RouteScore) => JSON.stringify([!!r.rejected, faults(r), r.intentRequired]);
   const shortest = new Map<string, number>();
   if (preference === 'vias') for (const { result } of rows) {
     if (result.failed) continue;
@@ -151,8 +152,9 @@ export function rankProfile<T extends Layout>(name: ProfileName, rows: T[], weig
   };
   return [...rows].sort((a, b) => {
     const x = a.result, y = b.result;
-    return compareFaults(x, y) || (x.failed || y.failed ? 0 :
-      (order?.(a.measures, b.measures) ?? 0)
+    return compareRouteRequirements(x, y) || (x.failed || y.failed ? 0 :
+      (preference === 'intent' ? compareOptionalIntent(x, y) : 0)
+      || (order?.(a.measures, b.measures) ?? 0)
       || (preference === 'vias' ? byVias(x, y) : 0)
       || (weighted ? compareRoutes(x, y) : x.score - y.score)) || a.name.localeCompare(b.name);
   });
@@ -163,7 +165,7 @@ export function selectLayouts<T extends Layout & { result: RouteScore }>(board: 
   const ranked = plan.names.flatMap(profile => {
     const ordered = rankProfile(profile, rows, plan.weighted(profile), profile === 'preserve' ? byDisplacement : undefined);
     const eligible = profile === 'preserve' ? ordered.filter(r => original &&
-      (compareFaults(r.result, original) || r.result.score - original.score) < 0 &&
+      (compareRouteRequirements(r.result, original) || r.result.score - original.score) < 0 &&
       compareFaults(r.result, ordered[0].result) === 0) : ordered;
     if (!eligible.length) unavailable.push(profile);
     return eligible.length ? [{ profile, rows: eligible }] : [];
@@ -200,7 +202,7 @@ export function tradeoffTable(rows: LayoutRow[]) {
   const columns: [string, (row: LayoutRow) => string | number | undefined][] = [
     ['Profile / layout', r => r.label], ['Track (mm)', r => r.track.toFixed(2)], ['Vias', r => r.vias],
     ['Critical (mm)', r => r.critical?.toFixed(2)], ['Area (mm²)', r => r.area.toFixed(2)], ['Unmet wishes', r => r.unmet],
-    ['Intent missed', r => r.intent?.missed], ['Worst intent deviation', r => r.intent?.worst.toFixed(2)], ['Intent unverified', r => r.intent?.unverified],
+    ['Placement intent missed', r => r.intent?.missed], ['Worst placement intent deviation', r => r.intent?.worst.toFixed(2)],
     ['Mean translation (mm)', r => r.meanMove.toFixed(2)], ['Max translation (mm)', r => r.maxMove.toFixed(2)],
     ['Mean displacement (mm)', r => r.meanDisplacement.toFixed(2)], ['Max displacement (mm)', r => r.maxDisplacement.toFixed(2)],
   ];

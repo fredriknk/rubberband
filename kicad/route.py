@@ -501,7 +501,10 @@ def score_layout(a, work):
         result["widths"] = widened
     if getattr(a, "intent", None):
         from intent_check import report
-        result["intent"] = report(routed, a.compiled_intent, b)["rows"]
+        try:
+            result["intent"] = report(routed, a.compiled_intent, b)["rows"]
+        except (OSError, ValueError, RuntimeError) as error:
+            result["intentError"] = f"The routed checker could not complete ({type(error).__name__})."
     a.out.parent.mkdir(parents=True, exist_ok=True)
     copy_rules(rules, a.out)
     shutil.copyfile(routed, a.out)
@@ -541,7 +544,16 @@ def better_of_both(a, work):
     routed = [x for x in attempts if not x[0].get("failed")]
     if not routed:
         return attempts[0][0]
-    result, out = min(routed, key=lambda x: tuple(x[0][key] for key in ("hard", "violations", "unrouted", "score")))
+    required = {c["id"] for c in a.compiled_intent["checks"] if c.get("priority") == "required"} if getattr(a, "intent", None) else set()
+
+    def rank(attempt):
+        result, _ = attempt
+        rows = [r for r in result.get("intent", []) if r["claim"] in required]
+        return (result["hard"], result["violations"], result["unrouted"],
+                len(required) - sum(r["status"] == "passed" for r in rows),
+                sum(r["status"] == "failed" for r in rows), result["score"])
+
+    result, out = min(routed, key=rank)
     a.out.parent.mkdir(parents=True, exist_ok=True)
     for ext in (".kicad_pro", ".kicad_dru", ".kicad_pcb", ".drc.json"):
         if out.with_suffix(ext).exists():

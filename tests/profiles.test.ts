@@ -55,6 +55,22 @@ test('faults outrank every preference', () => {
   }
 });
 
+test('routed required checks break fault ties in every profile and optional checks affect only intent rank', () => {
+  const failed = row('required miss', 1, route({ score: 10, track_mm: 10, vias: 0, intentRequired: { unverified: 1, failed: 1 } }), 10);
+  const passed = row('required pass', 5, route({ intentRequired: { unverified: 0, failed: 0 } }));
+  const open = row('open', 0, { ...passed.result, unrouted: 1 });
+  for (const name of Object.keys(profiles) as ProfileName[]) {
+    assert.deepEqual(rankProfile(name, [open, failed, passed], true).map(r => r.name), ['required pass', 'required miss', 'open']);
+  }
+  const wishes = [row('short', 0, route({ score: 10, intent: [
+    { claim: 'width', kind: 'power', priority: 'moderate', basis: 'routed', what: 'VCC', status: 'failed' },
+  ] })), row('wide', 0, route({ score: 20, intent: [
+    { claim: 'width', kind: 'power', priority: 'moderate', basis: 'routed', what: 'VCC', status: 'passed' },
+  ] }))];
+  assert.equal(rankProfile('intent', wishes, false)[0].name, 'wide');
+  assert.equal(rankProfile('balanced', wishes, false)[0].name, 'short');
+});
+
 test('profile variants share work and explicit flags override defaults', () => {
   const shared = profilePlan({ ...flags, profile: ['balanced', 'low-cost', 'compact'] });
   assert.equal(shared.count, 3);
