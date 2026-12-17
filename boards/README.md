@@ -2,7 +2,7 @@
 
 ## Open-source benchmark
 
-The [manifest](open-source.json) pins six upstream layouts and their hardware licenses. The three development projects have [schematic annotations](annotations) keyed by footprint UUID, pad and net. The `unclear` entries identify bypass capacitors whose individual owner terminal cannot be derived from the schematic. The three holdout projects come from separate project families. Counts use exported footprints with a body or pads. The KiCad mixer is a routed four-channel layout demo. Open LCC R2C is a routed prototype revision derived from earlier hardware.
+The [manifest](open-source.json) pins six upstream layouts and their hardware licenses. All six have [schematic annotations](annotations) keyed by footprint UUID, pad and net. The `unclear` entries identify bypass capacitors whose individual owner terminal cannot be derived from the schematic. The three holdout projects come from separate project families. Counts use exported footprints with a body or pads. The KiCad mixer is a routed four-channel layout demo. Open LCC R2C is a routed prototype revision derived from earlier hardware.
 
 From the repository root, with Node.js 24 and KiCad 10 installed, run:
 
