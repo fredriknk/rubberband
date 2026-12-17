@@ -158,10 +158,13 @@ class IntentCheckTests(unittest.TestCase):
         small_pads(board)
         track(board, "POWER", (3, 10), (13, 10))
         track(board, "SIGNAL", (3, 10.3), (4, 10.3))
-        widen(board, {"POWER": 800000})
+        widen(board, {"POWER": 800000}, reviewed={"POWER"})
         required = claim("power", net="POWER", purpose="supply", width=dict(minimumMm=0.5, preferredMm=0.8))
-        result, = self.saved(board, required)
+        escaped = deepcopy(required)
+        escaped["width"]["exceptions"] = [dict(partId=uuid(parts(board)[0]), radiusMm=2, minimumMm=0.2, reason="Pin escape")]
+        result, allowed = self.saved(board, required, escaped)
         self.assertEqual(result["status"], "failed")
+        self.assertEqual(allowed["status"], "passed")
         self.assertAlmostEqual(sum(t["lengthMm"] for t in details(result, "below-minimum")), 2)
         self.assertAlmostEqual(details(result, "preferred-width")[0]["fraction"], 0.8)
 
@@ -172,6 +175,8 @@ class IntentCheckTests(unittest.TestCase):
         result, = self.saved(board, width)
         self.assertEqual(result["status"], "unknown")
         self.assertEqual(details(result, "unconnected")[0]["pad"], "U3.1")
+        too_thin = {**width, "width": {"minimumMm": 0.7}}
+        self.assertEqual(self.saved(board, too_thin)[0]["status"], "failed")
         track(board, "VDD", (8, 8), (13, 8), 0.6)
         current = claim("power", net="VDD", purpose="supply", currentA=1)
         self.assertEqual([r["status"] for r in self.saved(board, width, current)], ["passed", "unknown"])

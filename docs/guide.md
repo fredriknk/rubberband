@@ -260,7 +260,11 @@ node scripts/blocks.ts board.json my.kicad_pcb blocks --tries 40 --most 16 --kee
 
 ## Power tracks
 
-Boards are routed with ordinary track widths. Add `--widths` to `route-score.ts`, `improve.ts`, `shrink.ts`, `blocks.ts` or `route.py` to widen the tracks afterwards. Every net grows towards its usual width on the reference board, and stays narrow only beside pins and other nets.
+Reviewed power widths guide Freerouting. It tries the preferred width if it fits the pads, or the reviewed minimum if there is one. Project width limits still apply. If the wider rule adds faults, the router can try ordinary widths within the same routing budget. The comparison favours fewer missing connections, then fewer hard faults and KiCad violations.
+
+Reviewed rails are automatically widened where there is room. The routed report lists the width requested for each net and shows narrow sections by position and length. A minimum fails anywhere outside a reviewed exception, and a preferred width reports the fraction of track length that reached it.
+
+Add `--widths` to `route-score.ts`, `improve.ts`, `shrink.ts`, `blocks.ts` or `route.py` to widen other nets towards their usual widths on the reference board.
 
 To widen a board that is already routed, and list how much of each net reached its width:
 

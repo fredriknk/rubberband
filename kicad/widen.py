@@ -69,10 +69,11 @@ class Obstacles:
         return list(seen.values())
 
 
-def fits(track, width, near):
+def fits(track, width, near, margin=0):
     track.SetWidth(width)
     shape, own = track.GetEffectiveShape(), track.GetOwnClearance(track.GetLayer())
-    return not any(other.Collide(shape, clearance if net is None else max(own, clearance)) for net, other, clearance in near)
+    return not any(other.Collide(shape, margin + (clearance if net is None else max(own, clearance)))
+                   for net, other, clearance in near)
 
 
 def split(board, track):
@@ -108,7 +109,7 @@ def join(board, pieces):
             last = piece
 
 
-def widen(board, wanted, isolation=()):
+def widen(board, wanted, isolation=(), *, reviewed=()):
     """Returns per net: wanted width, track length and the length that got there, mm."""
     obstacles = Obstacles(board)
     names = {net.GetNetCode(): net.GetNetname() for net in board.GetNetsByName().values()} if isolation else {}
@@ -120,20 +121,22 @@ def widen(board, wanted, isolation=()):
     for job in jobs:
         net, narrow = str(job.GetNetname()), job.GetWidth()
         goal, pieces = wanted[net], split(board, job)
+        # Rounded copper geometry can otherwise let a 1 nm change touch a different net.
+        margin, step = (2, 1) if net in reviewed else (0, STEP)
         for piece in pieces:
             near = obstacles.near(piece, goal + max(MM, reach))
             if isolation:
                 near = [(netcode, shape, max(clearance, int(isolation_distance(isolation, net, names[netcode]) * MM))
                          if netcode in names else clearance) for netcode, shape, clearance in near]
             best = narrow
-            if fits(piece, goal, near):
+            if fits(piece, goal, near, margin):
                 best = goal
             else:
-                low, high = 0, (goal - narrow) // STEP
+                low, high = 0, (goal - narrow) // step
                 while low < high:
                     middle = (low + high + 1) // 2
-                    low, high = (middle, high) if fits(piece, narrow + middle * STEP, near) else (low, middle - 1)
-                best = narrow + low * STEP
+                    low, high = (middle, high) if fits(piece, narrow + middle * step, near, margin) else (low, middle - 1)
+                best = narrow + low * step
             piece.SetWidth(best)
             row, length = report[net], piece.GetLength() / MM
             row[0] = goal / MM

@@ -12,6 +12,7 @@ import { INTENT_VERSION } from '../src/engine/intent.ts';
 import type { CompiledIntent, IntentDiagnostic, Intent } from '../src/engine/intent.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 import { canonicalDigest, protectInput, writeJson } from './routing.ts';
+import { reviewedPowerWidths } from './routed-intent.ts';
 
 export { formatProblems };
 
@@ -45,12 +46,14 @@ export function reviewedIntent(files: IntentFiles, snapshot?: string): IntentFil
 export function intentMetadata(files: IntentFiles, compiled: CompiledIntent, profiles: string[]) {
   const { raw, circuit } = files.reviewed!;
   const generator = (raw as Intent).generator;
+  const powerWidths = reviewedPowerWidths(compiled);
   const identifier = (value?: string) => value === undefined || /^(?:[\\/]|[\w+.-]+:\/\/|[a-z]:[\\/])|\s[\\/]|\s[a-z]:[\\/]/i.test(value)
     ? undefined : value;
   return { digest: canonicalDigest(raw), circuit: circuit.digest, facts: circuit.facts,
     schemaVersion: INTENT_VERSION, compilerVersion: INTENT_COMPILER_VERSION,
     ...(generator && { generator: { provider: identifier(generator.provider), model: identifier(generator.model), prompt: identifier(generator.prompt) } }),
     grouping: compiled.grouping, profiles,
+    ...(powerWidths.length > 0 && { powerWidths }),
     unsupportedChecks: compiled.coverage.filter(c => c.check === 'unsupported' || !compiled.checks.some(check => check.id === c.claim))
       .map(c => ({ claim: c.claim, kind: c.kind, priority: c.priority })) };
 }

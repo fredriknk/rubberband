@@ -188,6 +188,8 @@ Implement each capability independently. Accepting an interface classification s
 
 Add these measurements after zone fill and widening in [route.py](../kicad/route.py). Keep estimation, measured geometry and electrical verification distinct in the report. A matching cross-section alone cannot establish end-to-end signal integrity. If a backend cannot construct a requested geometry, report that limitation and evaluate the finished result wherever a checker exists.
 
+Reviewed power widths now guide Freerouting and widening. The routed check measures every final segment and applies the reviewed escape limits.
+
 **Exit test** — An ordinary routing success can still fail a reviewed mandatory width. A missing impedance input never yields a pass. A differentially classified pair receives no credit for matching when either endpoint is disconnected.
 
 ### 7. Model real mechanical access

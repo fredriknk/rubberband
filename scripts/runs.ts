@@ -9,7 +9,7 @@ import { compareRoutes, faults, isFaultFree } from './ranking.ts';
 import { atomicWrite, digest, hash, protectInput, readJson, safeError, writeJson } from './routing.ts';
 import type { RoutingResult } from './routing.ts';
 import type { Placement } from './pool.ts';
-import { verificationLine } from './routed-intent.ts';
+import { verificationLine, widthRoutingLine } from './routed-intent.ts';
 import type { routedIntentReport } from './routed-intent.ts';
 import type { intentMetadata } from './board.ts';
 import type { Criterion } from './rough.ts';
@@ -72,7 +72,8 @@ export interface Manifest {
   elapsedSeconds: number;
   hostCores: number;
   settingsHash: string;
-  intent?: ReturnType<typeof intentMetadata> & { placementAttempts?: { name: string; grouping: NonNullable<Placement['grouping']> }[] };
+  intent?: ReturnType<typeof intentMetadata> & { placementAttempts?: { name: string; grouping: NonNullable<Placement['grouping']> }[];
+    widthRouting?: { name: string; width: NonNullable<IntentLayout['widthRouting']> }[] };
   error?: string;
 }
 
@@ -189,7 +190,8 @@ function intentSection(layouts: IntentLayout[], best?: string) {
   const chosen = layouts.find(l => l.name === best);
   return '<section><h2>Design intent</h2><p>' + escape(chosen ? verificationLine(chosen) : 'Intent unverified (no selected route)') + '</p>' +
     layouts.map(l => '<details' + (l === chosen ? ' open' : '') + '><summary>' + escape(l.name + ' · ' + verificationLine(l)) +
-      '</summary><table><thead><tr>' + ['Claim', 'Affected parts or nets', 'Priority', 'Placement estimate', 'Routed measurement', 'Final status', 'Reason']
+      '</summary>' + (l.widthRouting ? '<p>' + escape(widthRoutingLine(l.widthRouting)) + '</p>' : '') +
+      '<table><thead><tr>' + ['Claim', 'Affected parts or nets', 'Priority', 'Placement estimate', 'Routed measurement', 'Final status', 'Reason']
         .map(s => '<th>' + s + '</th>').join('') + '</tr></thead><tbody>' +
       l.rows.map(r => '<tr id="' + escape(anchor(l.name, r.claim)) + '"><td><a href="#' + encodeURIComponent(anchor(l.name, r.claim)) + '">' + escape(r.claim) +
         '</a></td>' + [r.objects.join(', ') || r.what, r.priority, details(r.placement), details(r.routed), r.status]
@@ -279,7 +281,11 @@ export function openRun(out: string, config: {
   };
   const checkpoint = () => {
     manifest.elapsedSeconds = elapsed();
-    if (manifest.intent) manifest.intent.placementAttempts = placements.flatMap(({ name, grouping }) => grouping ? [{ name, grouping }] : []);
+    if (manifest.intent) {
+      manifest.intent.placementAttempts = placements.flatMap(({ name, grouping }) => grouping ? [{ name, grouping }] : []);
+      const widths = results.flatMap(({ name, result }) => result?.widthRouting ? [{ name, width: result.widthRouting }] : []);
+      if (widths.length) manifest.intent.widthRouting = widths;
+    }
     writeJson(path('manifest.json'), manifest);
     const data = metrics(config.board, placements, screened, results, !!config.constraints, bestLayout);
     writeJson(path('metrics.json'), data);
