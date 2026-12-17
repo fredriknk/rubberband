@@ -32,7 +32,13 @@ function capacitance(value: string): number {
   return Infinity;
 }
 
+type CapacitorPin = PadRef & { target: PadRef | null };
+
 export function partRoles(board: Board, overrides = roleOverrides(board)): PartRole[] {
+  return detectRoles(board, overrides);
+}
+
+function detectRoles(board: Board, overrides: Record<number, string>, capacitors?: CapacitorPin[]): PartRole[] {
   const { parts } = board, net = netPads(parts), human = board.starts.human;
   const roles: PartRole[] = parts.map((p, i) => {
     if (overrides[i]) return { role: overrides[i], reason: 'constraints override' };
@@ -140,6 +146,7 @@ export function partRoles(board: Board, overrides = roleOverrides(board)): PartR
     const pins = on(name).filter(q => chip(parts[q.part]) && overrides[q.part] !== 'none' && !rejected.has([i, pad, q.part, q.pad].join(':')));
     const preferred = hint ? pins.filter(q => q.part === hint.owner && (hint.ownerPin === undefined || q.pad === hint.ownerPin)) : [];
     const target = choose(i, pad, preferred.length ? preferred : pins, load);
+    capacitors?.push({ part: i, pad, target: target ?? null });
     if (!target) continue;
     const key = target.part + ':' + target.pad, count = load.get(key) ?? 0;
     load.set(key, count + 1);
@@ -159,10 +166,19 @@ export function roleOverrides(board: Board): Record<number, string> {
   return overrides;
 }
 
-export function capacitorDistances(board: Board, poses: Pose[]): number[] {
-  return partRoles(board).flatMap((r, i) => r.role === 'decoupling' ? (r.pins ?? []).map(({ pad, target }) => {
-    const a = board.parts[i].pads[pad], b = board.parts[target.part].pads[target.pad];
-    const p = toWorld(poses[i], a.x, a.y), q = toWorld(poses[target.part], b.x, b.y);
-    return Math.hypot(p.x - q.x, p.y - q.y);
-  }) : []);
+export function resolveCapacitorPins(board: Board, poses: Pose[]) {
+  const pins: CapacitorPin[] = [];
+  detectRoles(board, roleOverrides(board), pins);
+  const world = ({ part, pad }: PadRef) => {
+    const p = board.parts[part].pads[pad];
+    return toWorld(poses[part], p.x, p.y);
+  };
+  let assigned = 0;
+  const capacitors = pins.map(pin => {
+    if (!pin.target) return { ...pin, target: null, distance: null };
+    const p = world(pin), q = world(pin.target);
+    assigned++;
+    return { ...pin, target: pin.target, distance: Math.hypot(p.x - q.x, p.y - q.y) };
+  });
+  return { capacitors, eligible: pins.length, assigned, unresolved: pins.length - assigned };
 }

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { partsInMargin } from '../src/engine/antenna.ts';
 import { checkConstraints, compileConstraints } from '../src/engine/constraints.ts';
 import { groupingPressure, localFill } from '../src/engine/grouping.ts';
-import { capacitorDistances, partRoles } from '../src/engine/roles.ts';
+import { partRoles, resolveCapacitorPins } from '../src/engine/roles.ts';
 import { Sim } from '../src/engine/sim.ts';
 import type { Board, Pad, Part, Pose } from '../src/engine/types.ts';
 import { place } from '../scripts/place-worker.ts';
@@ -29,7 +29,9 @@ test('decoupling uses supply pads, spreads assignments, and honors schematic pin
   b.schematic = { owners: [{ part: 1, pin: 0, owner: 0, ownerPin: 1 }], near: [], sheets: [] };
   r = partRoles(b);
   assert.equal(r[1].pins?.[0].target.pad, 1);
-  assert.equal(capacitorDistances(b, b.starts.human)[0], Math.hypot(4, 0.5));
+  const moved = b.starts.human.map((p, i) => i === 1 ? at(10, 15) : p);
+  assert.deepEqual(resolveCapacitorPins(b, moved).capacitors[0],
+    { part: 1, pad: 0, target: { part: 0, pad: 1 }, distance: Math.hypot(5, 0.5) });
   b.constraints = { roles: { C1: 'none' } };
   assert.equal(partRoles(b)[1].role, 'none');
   const sim = new Sim(b, b.starts.human);
@@ -38,6 +40,15 @@ test('decoupling uses supply pads, spreads assignments, and honors schematic pin
   sim.restart();
   assert.ok(sim.bands().some(q => q.kind === 'decap' && q.a.part === 2));
   assert.ok(!sim.bands().some(q => q.kind === 'decap' && q.a.part === 1));
+});
+
+test('capacitor resolution counts eligible parts without a supply pin target', () => {
+  const b = board([chip('U1', 'VDD', 'GND', 'S', 'T'),
+    part('C1', '100n', [pad('VDD'), pad('GND', 1)]), part('C2', '1u', [pad('VCC'), pad('GND', 1)]),
+    part('C3', '10u', [pad('SIGNAL'), pad('GND', 1)])]);
+  const { capacitors, eligible, assigned, unresolved } = resolveCapacitorPins(b, b.starts.human);
+  assert.deepEqual([eligible, assigned, unresolved], [2, 1, 1]);
+  assert.deepEqual(capacitors[1], { part: 2, pad: 0, target: null, distance: null });
 });
 
 test('crystal and its grounded load capacitors link to the same chip oscillator pins', () => {

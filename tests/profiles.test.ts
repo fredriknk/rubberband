@@ -23,7 +23,9 @@ const route = (extra: Partial<RouteScore> = {}): RouteScore => ({
 });
 const movement = (mm: number) => board.starts.human.map((p, i) => i === 0 ? { ...p, x: p.x + mm } : p);
 const row = (name: string, mm: number, result = route(), area = 100) => ({
-  name, poses: movement(mm), result, measures: { area, meanMove: mm / board.parts.length, maxMove: mm },
+  name, poses: movement(mm), result, measures: {
+    area, meanMove: mm / board.parts.length, maxMove: mm, meanDisplacement: mm / board.parts.length, maxDisplacement: mm,
+  },
 });
 
 test('implicit balanced keeps the original search defaults and rank order', () => {
@@ -72,7 +74,7 @@ test('profile variants share work and explicit flags override defaults', () => {
   assert.throws(() => profilePlan({ ...flags, weight: ['USB*=2'], 'no-critical': true }), /conflicts/);
 });
 
-test('low-cost tolerates some extra track, and preserve requires an improved original score', () => {
+test('low-cost tolerates some extra track, and preserve requires a lower score at equal fault rank', () => {
   const rows = [row('long', 0.5, route({ track_mm: 130, vias: 0, score: 130 })),
     row('short', 4), row('fewer-vias', 2, route({ track_mm: 109, vias: 2, score: 119 }))];
   assert.deepEqual(rankProfile('low-cost', rows, false).map(r => r.name), ['fewer-vias', 'short', 'long']);
@@ -81,6 +83,29 @@ test('low-cost tolerates some extra track, and preserve requires an improved ori
   assert.equal(choices.layouts[0].row.name, 'fewer-vias');
   assert.deepEqual(selectLayouts(board, rows, preserve, route({ score: 100 })).unavailable, ['preserve']);
   assert.deepEqual(selectLayouts(board, rows, preserve).layouts, []);
+});
+
+test('preserve accepts better fault rank regardless of routing score', () => {
+  const preserve = profilePlan({ ...flags, profile: ['preserve'] });
+  const repaired = row('repaired', 3, route({ score: 150 }));
+  const open = row('open', 1, route({ score: 90, unrouted: 1 }));
+  const original = route({ score: 100, unrouted: 1 });
+  assert.equal(selectLayouts(board, [open, repaired], preserve, original).layouts[0].row, repaired);
+  assert.deepEqual(selectLayouts(board, [open], preserve, route({ score: 100 })).unavailable, ['preserve']);
+});
+
+test('preserve final selection counts the body center and corner travel from rotation', () => {
+  const body = { x0: -1, y0: -1, x1: 3, y1: 1 };
+  const offset = { ...board, parts: [{ ...board.parts[0], body }, ...board.parts.slice(1)] };
+  const measure = layoutMeasures(offset, compiled);
+  const rows = [row('translated', 1), row('rotated', 0)];
+  rows[1].poses = rows[1].poses.map((p, i) => i === 0 ? { ...p, rot: p.rot + 270 } : p);
+  for (const r of rows) r.measures = { ...r.measures, ...measure(r.poses) };
+  assert.equal(rows[1].measures.maxMove, 0);
+  assert.ok(Math.abs(rows[1].measures.maxDisplacement - (Math.SQRT2 + Math.PI / 2 * Math.sqrt(5))) < 1e-9);
+  const preserve = profilePlan({ ...flags, profile: ['preserve'] });
+  assert.equal(rankProfile('preserve', rows, false)[0].name, 'rotated');
+  assert.equal(selectLayouts(offset, rows, preserve, route({ score: 120 })).layouts[0].row.name, 'translated');
 });
 
 test('alternatives give each profile a turn and exclude near duplicates and worse faults', () => {
@@ -104,6 +129,8 @@ test('occupied area follows a quarter turn and the table omits absent metrics', 
   const { headers } = tradeoffTable([{ label: 'balanced', file: 'best/board.kicad_pcb', ...original, unmet: undefined, track: 100, vias: 3 }]);
   assert.ok(!headers.includes('Critical (mm)'));
   assert.ok(!headers.includes('Unmet wishes'));
+  assert.ok(headers.includes('Mean translation (mm)'));
+  assert.ok(headers.includes('Mean displacement (mm)'));
 });
 
 test('profile results appear in the run report and profile changes prevent resume', t => {

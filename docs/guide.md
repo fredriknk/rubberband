@@ -63,6 +63,10 @@ node scripts/route-score.ts board.json my.kicad_pcb scores --pin H --start rando
 
 Open `scores/report.html` for the run status, metrics, route results and a preview. The winning placement is in `scores/best/board.kicad_pcb`, with its project, any custom rules, DRC and SVG. `placements.json` records every placement try, `screened.json` records quick routes and preflight rejects, and `results.json` records full routes. Leave out `scores` to create a new folder under `runs/<date>-<board>-NNN`.
 
+The full-routing success rate, time to first fault-free route and median score describe generated layouts. The report summarizes the original and any comparison boards separately. Failed attempts include quick and full routes, including adaptive retries. Timeouts also count as failures.
+
+For the winning placement, the report counts eligible, assigned and unresolved bypass capacitors. It measures the mean, median, 95th percentile and longest distance to the exact supply pins chosen during placement and names the pair with the longest distance.
+
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--tries N` | 8 | Placements per variant |
@@ -97,11 +101,11 @@ Pass `--profile compact --profile low-cost` to compare two objectives in one run
 | `low-cost` | Fewer vias, then score, among routes within 10% of the shortest track length for those faults |
 | `signal` | Weighted critical-net score, then plain score |
 | `mechanical` | Fewer unmet connector, alignment and symmetry wishes, then smaller total shortfall in mm and lower score. Edge, opposite-edge and region rules remain hard constraints |
-| `preserve` | Moves a part only when that shortens the connections enough. Connectors and parts that already overlap stay where they are. Among layouts that lower the routed original's score without worsening its fault rank, favors the smallest mean footprint translation, then the smallest maximum translation |
+| `preserve` | Moves a part only when that shortens the connections enough. Connectors and parts that already overlap stay where they are. Accepts layouts with a better fault rank than the routed original, or a lower score at equal fault rank. Final selection favors the smallest mean displacement, then the smallest maximum displacement |
 
 Explicit `--start`, `--gaps` and variant settings override profile defaults. Choose `--gaps` or `--variant` for a run. Use `--no-critical` to turn off signal weighting.
 
-The first profile with an eligible result supplies `best/`. The report and terminal list up to `--alternatives N` distinct layouts from the profiles in the order requested. Extra boards must be fault-free and pass the same distance test as the shortlist. They appear in `alternative-2/` and subsequent folders beside `best/`. The table reports movement as translation in mm from the original footprint positions. If the preserve profile finds no qualifying improvement, it supplies no layout.
+The first profile with an eligible result supplies `best/`. The report and terminal list up to `--alternatives N` distinct layouts from the profiles in the order requested. Extra boards must be fault-free and pass the same distance test as the shortlist. They appear in `alternative-2/` and subsequent folders beside `best/`. The table shows footprint translation in mm from the original positions. Displacement uses the same measure as the preserve search, adding body center travel to the arc a corner sweeps through the shortest turn. If the preserve profile finds no qualifying improvement, it supplies no layout.
 
 ### Compare shortlists
 

@@ -2,10 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { basename, join } from 'node:path';
-import { toWorld } from '../src/engine/geometry.ts';
+import { resolveCapacitorPins } from '../src/engine/roles.ts';
 import { boardArea } from '../src/engine/shrink.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
-import { compareRoutes, isFaultFree } from './ranking.ts';
+import { compareRoutes, faults, isFaultFree } from './ranking.ts';
 import { atomicWrite, digest, hash, protectInput, readJson, safeError, writeJson } from './routing.ts';
 import type { RoutingResult } from './routing.ts';
 import type { Criterion } from './rough.ts';
@@ -85,37 +85,40 @@ const median = (values: number[]) => {
 const rate = (n: number, total: number) => total ? n / total : null;
 const extent = ({ x0, x1, y0, y1 }: Board['parts'][number]['body']) => (x1 - x0) * (y1 - y0);
 
-function capacitorDistance(board: Board, poses: Pose[]) {
-  const distances = (board.schematic?.owners ?? []).flatMap(({ part, pin, owner }) => {
-    const pad = board.parts[part]?.pads[pin], chip = board.parts[owner];
-    if (!/^C\d/i.test(board.parts[part]?.ref ?? '') || !pad?.net || !chip || !poses[part] || !poses[owner]) return [];
-    const { x, y } = toWorld(poses[part], pad.x, pad.y);
-    const matching = chip.pads.filter(p => p.net === pad.net).map(p => {
-      const point = toWorld(poses[owner], p.x, p.y);
-      return Math.hypot(x - point.x, y - point.y);
-    });
-    return matching.length ? [Math.min(...matching)] : [];
-  });
-  return distances.length ? distances.reduce((a, b) => a + b, 0) / distances.length : null;
-}
-
 export const byFast = (a: Job, b: Job) => compareRoutes((a.fast ?? a.rejection)!, (b.fast ?? b.rejection)!) || a.name.localeCompare(b.name);
 export const byFull = (a: Job, b: Job) => compareRoutes(a.result!, b.result!) || a.name.localeCompare(b.name);
 export const winner = (jobs: Job[]) => jobs.filter(j => j.variant !== undefined && j.result && !j.result.failed).sort(byFull)[0];
 
 export function metrics(board: Board, placements: PlacementRecord[], screened: Job[], results: Job[], hasConstraints = true,
   bestLayout: Job | null = winner(results) ?? null) {
-  const routed = results.filter(j => j.result), scored = routed.flatMap(j => j.result && !j.result.failed ? [j.result] : []);
+  const routed = results.filter(j => j.result);
+  const generated = routed.filter(j => j.variant !== undefined);
+  const scored = generated.flatMap(j => j.result && !j.result.failed ? [j.result] : []);
+  const references = routed.filter(j => j.variant === undefined).map(j => {
+    const r = j.result!, { hard, violations, unrouted } = faults(r);
+    return j.name + (r.failed ? ' (failed: ' + r.error + ')' :
+      ` (score ${r.score}, ${hard} hard, ${violations} violations, ${unrouted} open, ${isFaultFree(r) ? 'fault-free' : 'faults present'})`);
+  });
+  const attempts = [
+    ...screened.filter(j => j.variant !== undefined).map(j => j.fast),
+    ...results.filter(j => j.variant !== undefined).flatMap(j => j.attempts?.length
+      ? j.attempts.filter(a => !a.interrupted).map(a => a.result) : [j.result]),
+  ];
+  const failed = attempts.filter(r => r?.failed && !r.rejected && !r.budgetExpired);
   const best = bestLayout, bestRoute = best?.result;
-  const clean = routed.filter(j => isFaultFree(j.result!));
-  const cleanTimes = clean.flatMap(j => j.attempts
-    ? j.attempts.flatMap(a => a.result && isFaultFree(a.result) && a.finishedSeconds !== undefined ? [a.finishedSeconds] : [])
+  const clean = generated.filter(j => isFaultFree(j.result!));
+  const cleanTimes = clean.flatMap(j => j.attempts?.length
+    ? j.attempts.flatMap(a => !a.interrupted && a.result && isFaultFree(a.result) && a.finishedSeconds !== undefined ? [a.finishedSeconds] : [])
     : j.finishedSeconds === undefined ? [] : [j.finishedSeconds]);
   const quickWinner = screened.filter(j => j.fast && !j.fast.failed && j.override !== 'audit').sort(byFast)[0];
   const comparisonWinner = (mode: 'rough' | 'diverse') =>
     routed.filter(j => j.compared?.[mode] && !j.result?.failed).sort(byFull)[0]?.compared?.[mode] ?? null;
   const human = routed.find(j => j.name === 'human')?.result;
   const bestPoses = placements.find(p => p.name === best?.name)?.poses;
+  const capacitors = bestPoses && resolveCapacitorPins(board, bestPoses);
+  const pairs = capacitors?.capacitors.filter(p => p.distance !== null).sort((a, b) => a.distance - b.distance) ?? [];
+  const worst = pairs.at(-1);
+  const padName = ({ part, pad }: { part: number; pad: number }) => board.parts[part].ref + '.' + board.parts[part].pads[pad].num;
   const rejected = screened.filter(j => j.rejection);
   const audited = rejected.filter(j => j.audited && j.fast);
   const quickMedian = median(screened.flatMap(j => j.fast?.seconds !== undefined ? [j.fast.seconds] : []));
@@ -126,15 +129,25 @@ export function metrics(board: Board, placements: PlacementRecord[], screened: J
     sum + (part.side === side ? extent(part.body) : (part.through ?? []).reduce((total, box) => total + extent(box), 0)), 0) / area : null;
   return {
     legalPlacementRate: rate(placements.filter(p => p.legal).length, placements.length),
-    faultFreeFullRoutingRate: rate(clean.length, routed.length),
+    faultFreeFullRoutingRate: rate(clean.length, generated.length),
     timeToFirstFaultFreeSeconds: cleanTimes.length ? Math.min(...cleanTimes) : null,
     bestScore: bestRoute && !bestRoute.failed ? bestRoute.score : null,
     medianScore: median(scored.map(r => r.score)),
+    referenceRoutes: references.join('; ') || null,
+    failedRouteAttempts: failed.length,
+    timedOutRouteAttempts: failed.filter(r => r?.failed && (r.exit === 'timeout' || /^timeout\b|\btimed out\b/im.test(r.error))).length,
     criticalNetLengthMm: bestRoute && !bestRoute.failed ? bestRoute.critical ?? null : null,
     criticalNetVias: bestRoute && !bestRoute.failed && bestRoute.critical !== undefined
       ? Object.entries(bestRoute.net_vias ?? {}).reduce((total, [net, n]) => total + (board.weights && Object.hasOwn(board.weights, net) ? n : 0), 0) : null,
     criticalScore: bestRoute && !bestRoute.failed ? bestRoute.critical_score ?? null : null,
-    capacitorPadDistanceMm: bestPoses ? capacitorDistance(board, bestPoses) : null,
+    capacitorPadDistanceMm: pairs.length ? pairs.reduce((sum, p) => sum + p.distance, 0) / pairs.length : null,
+    capacitorPadDistanceMedianMm: median(pairs.map(p => p.distance)),
+    capacitorPadDistanceP95Mm: pairs[Math.ceil(pairs.length * 0.95) - 1]?.distance ?? null,
+    capacitorPadDistanceMaxMm: worst?.distance ?? null,
+    eligibleCapacitors: capacitors?.eligible ?? null,
+    assignedCapacitors: capacitors?.assigned ?? null,
+    unresolvedCapacitors: capacitors?.unresolved ?? null,
+    worstCapacitorPair: worst ? padName(worst) + ' to ' + padName(worst.target) : null,
     constraintViolations: hasConstraints && bestRoute && !bestRoute.failed ? bestRoute.constraints?.length ?? null : null,
     roughRankOfQuickWinner: quickWinner?.roughRank ?? null,
     roughRankOfFullWinner: best?.roughRank ?? null,

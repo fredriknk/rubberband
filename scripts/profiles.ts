@@ -1,6 +1,6 @@
 import { angleError, bounds } from '../src/engine/constraint-geometry.ts';
 import type { CompiledConstraints } from '../src/engine/constraints.ts';
-import { boxCorners } from '../src/engine/geometry.ts';
+import { boxCorners, toWorld } from '../src/engine/geometry.ts';
 import { connectorRails, edgeRuns, railDistance, railPose } from '../src/engine/rails.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
@@ -78,11 +78,17 @@ export interface LayoutMeasures {
   shortfall?: number;
   meanMove: number;
   maxMove: number;
+  meanDisplacement: number;
+  maxDisplacement: number;
 }
 
 export function layoutMeasures(board: Board, compiled: CompiledConstraints) {
   const rules = compiled.soft.filter(w => w.rule === 'align' || w.rule === 'symmetric');
   const edges = edgeRuns(board.outline);
+  const bodies = board.parts.map(({ body: { x0, y0, x1, y1 } }, i) => {
+    const x = (x0 + x1) / 2, y = (y0 + y1) / 2, home = board.starts.human[i];
+    return { x, y, home, center: toWorld(home, x, y), radius: Math.hypot((x1 - x0) / 2, (y1 - y0) / 2) };
+  });
   const connectors = board.parts.flatMap((part, i) => {
     if (!part.connector || compiled.detected[i]?.role === 'none' || compiled.parts[i].edges || compiled.opposites.some(pair => pair.includes(i))) return [];
     const rails = connectorRails(edges, part).filter(r => (compiled.parts[i].angles ?? []).every(set => set.some(a => angleError(a, r.rot) <= 0.01)));
@@ -91,6 +97,11 @@ export function layoutMeasures(board: Board, compiled: CompiledConstraints) {
   return (poses: Pose[]): LayoutMeasures => {
     const corners = board.parts.map((part, i) => boxCorners(poses[i], part.body));
     const movement = poses.map((p, i) => Math.hypot(p.x - board.starts.human[i].x, p.y - board.starts.human[i].y));
+    const displacement = poses.map((p, i) => {
+      const { x, y, home, center, radius } = bodies[i], at = toWorld(p, x, y);
+      // Match the stay cost in sim.ts: body center travel plus the arc swept by a corner.
+      return Math.hypot(at.x - center.x, at.y - center.y) + angleError(p.rot, home.rot) * (Math.PI / 180) * radius;
+    });
     const shortfalls = mechanicalShortfalls(board, rules, poses);
     for (const { i, rails, body } of connectors) {
       const p = poses[i];
@@ -101,8 +112,9 @@ export function layoutMeasures(board: Board, compiled: CompiledConstraints) {
       if (distance > 0.15) shortfalls.push(distance);
     }
     const box = bounds(corners.flat());
-    return { area: (box.x1 - box.x0) * (box.y1 - box.y0), meanMove: movement.reduce((a, b) => a + b, 0) / Math.max(1, movement.length),
-      maxMove: Math.max(0, ...movement), ...(rules.length || connectors.length ? {
+    const mean = (values: number[]) => values.reduce((a, b) => a + b, 0) / Math.max(1, values.length);
+    return { area: (box.x1 - box.x0) * (box.y1 - box.y0), meanMove: mean(movement), maxMove: Math.max(0, ...movement),
+      meanDisplacement: mean(displacement), maxDisplacement: Math.max(0, ...displacement), ...(rules.length || connectors.length ? {
         unmet: shortfalls.length, shortfall: shortfalls.reduce((a, b) => a + b, 0),
       } : {}) };
   };
@@ -112,10 +124,12 @@ interface Layout { name: string; poses: Pose[]; measures: LayoutMeasures; result
 const byArea = (a: LayoutMeasures, b: LayoutMeasures) => a.area - b.area;
 const byWishes = (a: LayoutMeasures, b: LayoutMeasures) => (a.unmet ?? 0) - (b.unmet ?? 0) || (a.shortfall ?? 0) - (b.shortfall ?? 0);
 const byMovement = (a: LayoutMeasures, b: LayoutMeasures) => a.meanMove - b.meanMove || a.maxMove - b.maxMove;
+const byDisplacement = (a: LayoutMeasures, b: LayoutMeasures) =>
+  a.meanDisplacement - b.meanDisplacement || a.maxDisplacement - b.maxDisplacement;
 export const placementPreference = (name: ProfileName) => ({ area: byArea, wishes: byWishes, movement: byMovement,
   score: undefined, vias: undefined })[profiles[name].preference];
 
-export function rankProfile<T extends Layout>(name: ProfileName, rows: T[], weighted: boolean) {
+export function rankProfile<T extends Layout>(name: ProfileName, rows: T[], weighted: boolean, order = placementPreference(name)) {
   const preference = profiles[name].preference;
   const faultKey = (r: RouteScore) => JSON.stringify([!!r.rejected, faults(r)]);
   const shortest = new Map<string, number>();
@@ -129,7 +143,6 @@ export function rankProfile<T extends Layout>(name: ProfileName, rows: T[], weig
     const x = tooLong(a), y = tooLong(b);
     return Number(x) - Number(y) || (x ? 0 : a.vias - b.vias);
   };
-  const order = placementPreference(name);
   return [...rows].sort((a, b) => {
     const x = a.result, y = b.result;
     return compareFaults(x, y) || (x.failed || y.failed ? 0 :
@@ -142,9 +155,10 @@ export function rankProfile<T extends Layout>(name: ProfileName, rows: T[], weig
 export function selectLayouts<T extends Layout & { result: RouteScore }>(board: Board, rows: T[], plan: ReturnType<typeof profilePlan>, original?: RouteScore) {
   const unavailable: ProfileName[] = [];
   const ranked = plan.names.flatMap(profile => {
-    const ordered = rankProfile(profile, rows, plan.weighted(profile));
-    const eligible = profile === 'preserve' ? ordered.filter(r => original && r.result.score < original.score &&
-      compareFaults(r.result, original) <= 0 && compareFaults(r.result, ordered[0].result) === 0) : ordered;
+    const ordered = rankProfile(profile, rows, plan.weighted(profile), profile === 'preserve' ? byDisplacement : undefined);
+    const eligible = profile === 'preserve' ? ordered.filter(r => original &&
+      (compareFaults(r.result, original) || r.result.score - original.score) < 0 &&
+      compareFaults(r.result, ordered[0].result) === 0) : ordered;
     if (!eligible.length) unavailable.push(profile);
     return eligible.length ? [{ profile, rows: eligible }] : [];
   });
@@ -180,7 +194,8 @@ export function tradeoffTable(rows: LayoutRow[]) {
   const columns: [string, (row: LayoutRow) => string | number | undefined][] = [
     ['Profile / layout', r => r.label], ['Track (mm)', r => r.track.toFixed(2)], ['Vias', r => r.vias],
     ['Critical (mm)', r => r.critical?.toFixed(2)], ['Area (mm²)', r => r.area.toFixed(2)], ['Unmet wishes', r => r.unmet],
-    ['Mean move (mm)', r => r.meanMove.toFixed(2)], ['Max move (mm)', r => r.maxMove.toFixed(2)],
+    ['Mean translation (mm)', r => r.meanMove.toFixed(2)], ['Max translation (mm)', r => r.maxMove.toFixed(2)],
+    ['Mean displacement (mm)', r => r.meanDisplacement.toFixed(2)], ['Max displacement (mm)', r => r.maxDisplacement.toFixed(2)],
   ];
   const shown = columns.filter(([, value]) => rows.some(r => value(r) !== undefined));
   return { headers: shown.map(([header]) => header), cells: rows.map(r => shown.map(([, value]) => value(r) ?? '')) };
