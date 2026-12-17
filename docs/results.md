@@ -6,36 +6,41 @@ Most figures are the best of many random tries on a handful of boards. Treat sma
 
 ## Against human placements
 
-Best layout found for each board, with long searches:
+Every board got 60 random starts at each of three gaps, full routes for the best few, and then up to ten minutes of [local repair](#local-repair). No board had a constraints file. Copper pours and module keepouts were kept as the designer drew them.
 
-| Board | Human | Rubberband | Change |
-| --- | --- | --- | --- |
-| AI pin | 1159 | **879** | −24% |
-| Private: small WiFi relay board | 1060 | **772** | −27% |
-| Private: small WiFi analog board | 769 | **522** | −32% |
-| Private: small WiFi digital board | 1282 | **985** | −23% |
-| Private: relay multiplexer | 1839 | **1484** | −19%, but its mounting holes may have moved |
-| Private: motion controller | 1997 | **1671** | −16%, but its antenna was badly placed |
-| Private: high-voltage detector | 2130 | **1825** | −14%, routed without its ground pour |
-| ESP32 minimal | **140** | 157 | +12% |
-| E-paper | **1141** | 1573 | +38% |
-| Private: very full relay board | **791** | 2189 | 6 connections missing |
+| Board | Human | Rubberband | Change | Missing connections, human → Rubberband |
+| --- | ---: | ---: | ---: | --- |
+| Private: small WiFi digital board | 2102 | **1303** | −38% | 6 → 1 |
+| Private: small WiFi analog board | 800 | **518** | −35% | 1 → 0 |
+| Private: relay multiplexer | 1839 | **1536** | −16% | 0 → 0 |
+| Private: motion controller | 1966 | **1779** | −10% | 0 → 0 |
+| Private: small WiFi relay board | 777 | **704** | −9% | 0 → 0 |
+| ESP32 minimal | 171 | **167** | −2% | 0 → 0 |
+| Private: high-voltage detector | **1692** | 1766 | +4% | 0 → 0 |
+| E-paper | **1751** | 2233 | +27% | 4 → 4 |
+| AI pin | **953** | 1396 | +47% | 1 → 2 |
+| Private: very full relay board | **703** | 1500 | +114% | 0 → 2 |
 
-Rubberband won on seven of ten boards by score. A better score does not mean a better board.
+Rubberband won on six of ten boards by score, and no final layout had a rule violation. Repair improved six of the ten searches. On the small WiFi relay board it turned a layout 28% worse than the human one into the 9% win.
+
+Earlier versions of this page reported other scores, including a 24% win on the AI pin. Those runs often replaced the designer's pours with a single ground pour and let parts enter a module's keepout, so the two sets cannot be compared.
+
+On the boards Rubberband loses, [start from the original](#preserving-the-original) instead.
 
 ## What the score missed
 
-A later, shorter run on the seven private boards was also checked by eye and by measurement. Four scored better than the human placement. None was ready to order:
+A better score does not mean a better board. These layouts were also checked by eye and partly by measurement:
 
-- **Antennas.** On one board the module moved and left its copper-free area behind. On two others, ground copper filled the strips beside the antenna.
-- **High voltage.** High-voltage nets ended up 0.15 mm from ground and logic, against at least 1.7 mm on the original. KiCad had no rule against it.
-- **Connectors.** Two connectors that belong on opposite ends of the board landed on the same edge.
-- **Order.** Rows of identical parts were scattered.
-- **Full boards.** None of the 120 tries on the fullest board gave a legal layout.
+- **High voltage.** On the detector, high-voltage nets run 0.17 mm from a processor signal. Nothing told Rubberband or KiCad to keep them apart. Autorouting the human placement also left only 0.40 mm, so this needs an [`isolation` rule](constraints.md) either way.
+- **Connectors.** They stay on a board edge, but not always on the same one. On the relay multiplexer, two connectors from opposite ends landed in the same corner. Use `edges` or `oppositeEdges` to hold them.
+- **Order.** Solder jumpers in two neat columns were scattered, and a straight row of relays was broken up.
+- **Power supplies.** On the motion controller, the converter's parts ended up further apart than on the original.
+
+An earlier run also left antenna keepouts behind when their module moved. Keepouts now follow the module, and parts stay out of them.
 
 ## Board size
 
-The smallest board that still routed with no faults, compared with the original area:
+The smallest board that still routed with no faults, compared with the original area. These four were measured before pours and module keepouts were enforced:
 
 | Board | Change in area |
 | --- | --- |
@@ -184,14 +189,20 @@ Each entry is one run, and repeated runs of the same start have differed by thre
 
 ## Preserving the original
 
-`--profile preserve` with 24 tries for each of two gaps, against the original placement through the same autorouter:
+`--profile preserve` with 24 tries for each of two gaps, against the original placement through the same autorouter. The last four are the boards Rubberband lost from random starts:
 
-| Board | Original | Preserve | Mean move | Largest move |
-| --- | --- | --- | ---: | ---: |
-| Small WiFi relay board | 776.8 | 772.3 | 0.25 mm | 3.4 mm |
-| Small WiFi analog board | 800.0, 1 connection missing | **529.5**, all connected | 0.12 mm | 2.0 mm |
+| Board | Original | Preserve | Change | Mean move | Largest move |
+| --- | --- | --- | ---: | ---: | ---: |
+| Small WiFi relay board | 777 | **772** | −1% | 0.25 mm | 3.4 mm |
+| Small WiFi analog board | 800, 1 missing | **530**, all connected | −34% | 0.12 mm | 2.0 mm |
+| AI pin | 953, 1 missing | **725**, all connected | −24% | 0.38 mm | 4.1 mm |
+| E-paper | 1751, 4 missing | **1157**, 1 missing | −34% | 0.31 mm | 1.5 mm |
+| High-voltage detector | 1692 | **1602** | −5% | 0.21 mm | 3.9 mm |
+| Very full relay board | **703** | no improvement found | | | |
 
-Eight near-identical layouts get a full route and the best one wins, so part of the gain is luck in the router.
+The four new runs took 106 to 341 seconds each. The profile picks the layout that moves least among those that improve, so its score is not always the lowest: e-paper also had one at 1019.
+
+Eight near-identical layouts get a full route, so part of the gain is luck in the router.
 
 ## Copper pours following placement
 

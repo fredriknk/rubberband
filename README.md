@@ -6,11 +6,11 @@ Rubberband places the parts on a circuit board. It treats the connections betwee
 
 ![The same board placed by a person and by Rubberband](docs/example.png)
 
-*Left: the original board as its designer routed it. Right: placed by Rubberband and autorouted. When both placements go through the same autorouter, the original scores 1159 and Rubberband 879 (lower is better), with 2 and 1 connections left open. The board comes from [atoplace's examples](boards/README.md).*
+*Left: the original placement. Right: placed by Rubberband from a random start. Both went through the same autorouter and are fully connected. The original scores 171 and Rubberband 167 (lower is better). The board comes from [atoplace's examples](boards/README.md).*
 
 ## Status
 
-This is an experiment, not a finished tool. It often beats a human placement on track length, vias and missing connections, but that score is blind to much of what makes a good board. **Have someone check every layout before you order it**, especially:
+This is an experiment, not a finished tool. Starting from scattered parts, it beat the human placement on six of ten test boards, counting track length, vias and missing connections. On crowded boards it can do much worse, and nudging the original with `--profile preserve` works better. The score is also blind to much of what makes a good board. **Have someone check every layout before you order it**, especially:
 
 - **Antennas.** The antenna's matching network and feed are placed like any other parts.
 - **High voltage.** Spacing is only kept if your KiCad rules or a [constraints file](docs/constraints.md) ask for it.

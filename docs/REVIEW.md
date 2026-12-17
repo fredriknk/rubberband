@@ -2,7 +2,7 @@
 
 Reviewed 16 December 2026 at commit `546e13b`. This document covers the placement engine, routing pipeline, KiCad integration, optimization experiments and browser demo. The recommendations describe proposed work.
 
-The recommendations in phases 1 to 4 have since been implemented, except two-sided placement and the items in [section 7](#7-work-to-defer). [Results](results.md) has the measurements.
+The recommendations in phases 1 to 4 have since been implemented, except two-sided placement and the items in [section 7](#7-work-to-defer). [Results](results.md) has the measurements. The scores quoted below are from before that work. The results page has since been measured again.
 
 **Prioritize electrical correctness, constraint handling and routing reliability.** Rubberband beat the human placement on routing score for seven of ten boards. In a later, shorter evaluation of the seven private boards, none was ready to order. The next milestone should be a connected, constraint-compliant layout that requires less manual correction.
 
