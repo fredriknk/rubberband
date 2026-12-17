@@ -124,10 +124,11 @@ export function intentPanel(actions: { apply(review: IntentReview): void; draw()
     detail.append(readout);
     measure = boardView?.measurement(c);
     const evidence = element('details'), sources = element('ul');
-    evidence.append(element('summary', 'Evidence (' + c.evidence.length + ')'), sources);
-    for (const e of c.evidence) sources.append(element('li', [title(e.source),
-      e.partId && (boardView?.parts.get(e.partId)?.ref ?? e.partId), e.instance,
-      e.wire, e.net, e.document, e.page && 'p. ' + e.page, e.reason].filter(Boolean).join(' · ')));
+    // Sheet and wire IDs stay in the file. They say nothing to a reader.
+    const lines = new Set(c.evidence.map(e => [title(e.source), e.partId && (boardView?.parts.get(e.partId)?.ref ?? 'missing part'),
+      e.net, e.document, e.page && 'p. ' + e.page, e.reason].filter(Boolean).join(' · ')));
+    evidence.append(element('summary', 'Evidence (' + lines.size + ')'), sources);
+    for (const line of lines) sources.append(element('li', line));
     detail.append(evidence);
     const decisions = element('div');
     decisions.className = 'tools';

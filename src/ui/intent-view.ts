@@ -1,6 +1,7 @@
 import { accessPoints, resolveAccess } from '../engine/access.ts';
 import { compileIntent, intentErrors } from '../engine/compile-intent.ts';
-import { evaluateIntent, formatMeasure } from '../engine/evaluate-intent.ts';
+import { evaluateIntent } from '../engine/evaluate-intent.ts';
+import type { IntentMeasure } from '../engine/evaluate-intent.ts';
 import { toWorld } from '../engine/geometry.ts';
 import type { PadRef } from '../engine/geometry.ts';
 import type { Claim, Terminal } from '../engine/intent.ts';
@@ -121,11 +122,18 @@ export function intentView(board: Board, { circuit, intent }: IntentReview) {
     return (poses: Pose[]) => {
       if (errors.length) return issue ?? '';
       const measure = evaluateIntent(preview, poses).find(m => m.claim === c.id);
-      return measure ? (c.decision === 'accepted' ? '' : 'Preview · ') + formatMeasure(measure) : issue ?? '';
+      return measure ? (c.decision === 'accepted' ? '' : 'Preview · ') + describe(measure) : issue ?? '';
     };
   }
 
   return { ownerChoices, highlight, measurement, parts };
+}
+
+export function describe({ kind, what, measuredMm, targetMm, status, reason = '' }: IntentMeasure) {
+  if (kind === 'access') return status === 'passed' ? 'The access space is clear.' : reason;
+  if (measuredMm === undefined) return reason;
+  return what + ': ' + measuredMm.toFixed(2) + ' mm. ' + (targetMm === undefined || status !== 'passed' && status !== 'failed' ? reason :
+    (status === 'passed' ? 'Meets' : 'Misses') + ' the ' + targetMm + ' mm target.');
 }
 
 export function ownerAt(board: Board, poses: Pose[], choices: { terminal: Terminal; ref: PadRef }[], point: Pt, slop: number) {

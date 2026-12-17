@@ -147,8 +147,8 @@ test('editor decisions and terminal review produce the same intent above and bel
   assert.deepEqual(ownerAt(source, source.starts.human, choices, targetPoint, 0), target);
   const shown = view.highlight([selected.id])(source.starts.human, choices);
   assert.deepEqual(shown.paths[0][1], targetPoint);
-  assert.match(view.measurement(selected)(source.starts.human), /failed.*10.31 mm.*target 2 mm/);
-  assert.match(view.measurement(selected)(source.starts.human.map((p, i) => i === 3 ? { ...targetPoint, rot: 0 } : p)), /passed.*0.00 mm/);
+  assert.match(view.measurement(selected)(source.starts.human), /10\.31 mm\. Misses the 2 mm target/);
+  assert.match(view.measurement(selected)(source.starts.human.map((p, i) => i === 3 ? { ...targetPoint, rot: 0 } : p)), /0\.00 mm\. Meets/);
 });
 
 test('editor attributes board mismatches and rechecks previous decisions against changed facts', () => {
