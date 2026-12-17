@@ -209,6 +209,24 @@ node scripts/route-score.ts board.json my.kicad_pcb scores --pin H --start rando
 
 Schematic neighbours pull moderately and sheet groups pull weakly. Crowding weakens those pulls while preserving the electrical ones. Grouping reduces capacitor pad distance, and band lengths vary by board. See [Results](results.md#schematic-grouping).
 
+## Analyze and review design intent
+
+Analyze a `circuit.json` exported alongside the board, then review the suggestions before compiling them for placement.
+
+```powershell
+node scripts/intent.ts analyze circuit.json --provider none --out intent.proposed.json
+node scripts/intent.ts review intent.proposed.json --circuit circuit.json --out myboard.intent.json
+node scripts/intent.ts check board.json circuit.json myboard.intent.json
+```
+
+The terminal shows the affected parts and pads, evidence, confidence, and what each open question prevents you from verifying. You can accept, edit as JSON, reject, defer or skip a claim. For scripts, use `--accept ID`, `--reject ID`, `--defer ID`, or `--answer 'ID=TEXT'`. Quote selectors containing `*` to match several IDs. `--accept-all --min-confidence 0.8` accepts eligible suggestions above or at the threshold and leaves conflicting alternatives for explicit review.
+
+Use `--owner C7=U2.14` to assign a capacitor to a specific supply pin. References must be unique. Use a footprint UUID in place of a repeated reference. For repeated pad numbers, append `@PAD_UUID`, as in `U2.14@PAD_UUID`. You can also specify the capacitor pad explicitly, as in `C7.1=U2.14`.
+
+Use the same reviewed output file on subsequent runs. Existing decisions carry forward by relationship, and an edited owner carries forward for that capacitor. A rejected assignment leaves a different supply pin available for review. When circuit facts change, review keeps decisions that still compile and defers invalid decisions with an explanation. Pass `--reviewed myboard.intent.json` to analysis to hide suggestions covered by saved decisions.
+
+The model is optional. Use `--provider local --model NAME` for an OpenAI-compatible endpoint at `http://127.0.0.1:11434/v1` or set `--url`. Non-loopback endpoints require `--allow-upload`. Analysis prints the destination and counts of parts, nets and text before it sends circuit data. Put any API key in `RUBBERBAND_AI_KEY`. `--record FILE` saves responses for `--provider replay --replay FILE`. The replay file has a `responses` object keyed by neighbourhood ID and may include a shared `fallback`. On a model failure, analysis keeps the circuit-based suggestions and flags the affected neighbourhoods. Reviewed intent compiles offline.
+
 ## Repeated sheets
 
 When a schematic uses the same sheet several times, `blocks.ts` lays out one copy, repeats it in a grid and places everything else around it. The exporter finds repeated sheets by itself. Lock connectors and mounting holes first, because the grid is fitted around locked parts.

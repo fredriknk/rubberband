@@ -1,13 +1,29 @@
 // Prepare and check design intent. See docs/guide.md.
 import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { formatIntentDiagnostic } from '../src/engine/compile-intent.ts';
 import type { Coverage } from '../src/engine/intent.ts';
 import type { Board } from '../src/engine/types.ts';
-import { readIntent, readText } from './board.ts';
+import { readCircuit, readIntent, readText } from './board.ts';
+import { analyzeIntent, checkedIntent, printable } from './intent-analyze.ts';
+import { localProvider, noneProvider, readReplay, replayProvider } from './intent-providers.ts';
+import { applyReview, interactiveReview, mergeReview, recheckReview, reviewDiff } from './intent-review.ts';
+import type { ReviewOptions } from './intent-review.ts';
 import { protectInput, writeJson } from './routing.ts';
 
-const usage = `usage: intent.ts check BOARD.json CIRCUIT.json INTENT.json [--constraints FILE] [--out COMPILED.json]`;
+const usage = `usage: intent.ts check BOARD.json CIRCUIT.json INTENT.json [--constraints FILE] [--out COMPILED.json]
+       intent.ts analyze CIRCUIT.json --out PROPOSED.json [--provider none|replay|local] [--reviewed INTENT.json]
+                         [--replay FILE] [--url URL] [--model NAME] [--allow-upload] [--record FILE]
+       intent.ts review PROPOSED.json --circuit CIRCUIT.json --out INTENT.json [--accept ID] [--reject ID]
+                        [--defer ID] [--accept-all [--min-confidence X]] [--owner C7=U2.14] [--answer ID=TEXT]`;
+
+const warn = (s: string) => console.warn('warning  ' + printable(s));
+const samePath = (a: string, b: string) => process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b);
+const protect = (file: string, inputs: string[]) => {
+  if (inputs.some(p => samePath(p, file))) throw new Error('Output would overwrite an input.');
+  protectInput(resolve(file), inputs.map(p => resolve(p)));
+};
 
 function check(args: string[]) {
   const { values: v, positionals: [json, circuit, intent, extra] } = parseArgs({ args, allowPositionals: true, options: {
@@ -33,6 +49,71 @@ function check(args: string[]) {
   if (errors) process.exitCode = 1;
 }
 
+async function analyze(args: string[]) {
+  const { values: v, positionals: [file, extra] } = parseArgs({ args, allowPositionals: true, options: {
+    out: { type: 'string' }, provider: { type: 'string', default: 'none' }, reviewed: { type: 'string' },
+    replay: { type: 'string' }, url: { type: 'string' }, model: { type: 'string' }, 'allow-upload': { type: 'boolean' }, record: { type: 'string' },
+  } });
+  if (!file || extra || !v.out || !['none', 'replay', 'local'].includes(v.provider))
+    throw new Error(usage);
+  if ((v.provider === 'replay') !== !!v.replay) throw new Error('Replay requires --provider replay and --replay FILE.');
+  if (v.provider !== 'local' && (v.url || v.model || v['allow-upload'])) throw new Error('Model options require --provider local.');
+  const inputs = [file, ...v.reviewed ? [v.reviewed] : [], ...v.replay ? [v.replay] : []];
+  protect(v.out, inputs);
+  if (v.record) protect(v.record, [...inputs, v.out]);
+  const circuit = readCircuit(file), reviewed = v.reviewed ? recheckReview(checkedIntent(readText(v.reviewed)), circuit) : undefined;
+  const provider = v.provider === 'local' ? localProvider({ url: v.url, model: v.model, allowUpload: v['allow-upload'] })
+    : v.replay ? replayProvider(readReplay(v.replay)) : noneProvider;
+  const { proposal, record } = await analyzeIntent(circuit, provider, warn, console.log, reviewed?.claims);
+  const result = reviewed ? mergeReview(proposal, circuit, reviewed, true) : proposal;
+  writeJson(v.out, checkedIntent(result));
+  if (v.record) writeJson(v.record, record);
+  console.log(result.claims.length + ' proposals, ' + (result.questions?.length ?? 0) + ' questions.');
+}
+
+async function review(args: string[]) {
+  const { values: v, positionals: [file, extra], tokens } = parseArgs({ args, allowPositionals: true, tokens: true, options: {
+    out: { type: 'string' }, circuit: { type: 'string' },
+    accept: { type: 'string', multiple: true }, reject: { type: 'string', multiple: true }, defer: { type: 'string', multiple: true },
+    'accept-all': { type: 'boolean' }, 'min-confidence': { type: 'string' },
+    owner: { type: 'string', multiple: true }, answer: { type: 'string', multiple: true },
+  } });
+  if (!file || extra || !v.out || !v.circuit) throw new Error(usage);
+  const decisions = { accept: 'accepted', reject: 'rejected', defer: 'deferred' } as const;
+  const options: ReviewOptions = { changes: [], acceptAll: v['accept-all'] };
+  if (v['min-confidence'] !== undefined) {
+    const confidence = Number(v['min-confidence']);
+    if (!v['accept-all'] || !v['min-confidence'].trim() || !(confidence >= 0 && confidence <= 1))
+      throw new Error('--min-confidence needs --accept-all and a number from 0 to 1.');
+    options.minConfidence = confidence;
+  }
+  for (const t of tokens) if (t.kind === 'option' && t.value !== undefined) {
+    if (t.name === 'owner') options.changes.push({ owner: t.value });
+    if (t.name === 'answer') options.changes.push({ answer: t.value });
+    if (t.name === 'accept' || t.name === 'reject' || t.name === 'defer')
+      options.changes.push({ decision: decisions[t.name], pattern: t.value });
+  }
+  protect(v.out, [file, v.circuit]);
+  const raw = existsSync(v.out) ? readFileSync(v.out, 'utf8') : undefined;
+  const previous = raw === undefined ? undefined : checkedIntent(JSON.parse(raw.trimStart()));
+  const circuit = readCircuit(v.circuit), result = mergeReview(checkedIntent(readText(file)), circuit, previous);
+  if (options.changes.length || options.acceptAll) applyReview(result, circuit, options, warn);
+  else await interactiveReview(result, circuit);
+  checkedIntent(result);
+  if ((existsSync(v.out) ? readFileSync(v.out, 'utf8') : undefined) !== raw)
+    throw new Error('The reviewed file changed during this session. Run review again to keep the latest decisions.');
+  writeJson(v.out, result);
+  for (const line of reviewDiff(previous, result)) console.log(line);
+}
+
 const [command, ...args] = process.argv.slice(2);
-if (command === 'check') check(args);
-else throw new Error(usage);
+try {
+  if (command === 'check') check(args);
+  else if (command === 'analyze') await analyze(args);
+  else if (command === 'review') await review(args);
+  else throw new Error(usage);
+} catch (error) {
+  const message = (error as Error).message;
+  console.error(message === usage ? usage : printable(message));
+  process.exitCode = 1;
+}
