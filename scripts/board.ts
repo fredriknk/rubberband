@@ -6,7 +6,7 @@ import { formatProblems, prepareBoard } from '../src/engine/board.ts';
 import { compileIntent, formatIntentDiagnostic, INTENT_COMPILER_VERSION, intentErrors } from '../src/engine/compile-intent.ts';
 import { evaluateIntent, formatMeasure } from '../src/engine/evaluate-intent.ts';
 import type { Circuit } from '../src/engine/circuit.ts';
-import { CIRCUIT_FORMAT, CIRCUIT_VERSION } from '../src/engine/circuit.ts';
+import { checkedCircuit } from '../src/engine/circuit-schema.ts';
 import { validateIntent } from '../src/engine/intent-schema.ts';
 import { INTENT_VERSION } from '../src/engine/intent.ts';
 import type { CompiledIntent, IntentDiagnostic, Intent } from '../src/engine/intent.ts';
@@ -64,9 +64,8 @@ export function writeIntentSnapshot(out: string, files: IntentFiles, compiled: C
 }
 
 export function readCircuit(file: string): Circuit {
-  const circuit = readText(file) as Circuit;
-  if (circuit?.format !== CIRCUIT_FORMAT || circuit.version !== CIRCUIT_VERSION) throw new Error(file + ' is not a version ' + CIRCUIT_VERSION + ' circuit file');
-  return circuit;
+  try { return checkedCircuit(readText(file)); }
+  catch (error) { throw new Error(file + ' · ' + (error as Error).message); }
 }
 
 /** Compile without throwing, so a check can show every problem. The board must already carry its final constraints. */

@@ -1,7 +1,11 @@
-import { prepareBoard } from '../engine/board.ts';
+import { CIRCUIT_FORMAT } from '../engine/circuit.ts';
+import { checkedCircuit } from '../engine/circuit-schema.ts';
+import { bounds } from '../engine/constraint-geometry.ts';
 import { glob } from '../engine/constraint-schema.ts';
 import { boxCorners, quadOverlap } from '../engine/geometry.ts';
+import { INTENT_FORMAT } from '../engine/intent.ts';
 import { netWeights } from '../engine/nets.ts';
+import { checkedIntent } from '../engine/review-intent.ts';
 import type { Board, Box, Pt } from '../engine/types.ts';
 import { drawBoard, drawOrder, fitBounds, hit, pointerWorld, rectangle, theme } from './board-view.ts';
 import type { Camera } from './board-view.ts';
@@ -9,6 +13,9 @@ import { comparison, writeMetrics } from './compare.ts';
 import { commit, editRules, historyFor, poseExport, redo, undo } from './editor-state.ts';
 import type { History, Layout } from './editor-state.ts';
 import { control, inspector, keepouts } from './inspector.ts';
+import { intentPanel } from './intent-panel.ts';
+import { decisionSnapshot, hasDecisions, importReview, prepareLayout } from './intent-state.ts';
+import type { IntentReview } from './intent-state.ts';
 import { bandSource, congestion, inspect, makeSimulation, parseBoard } from './placement.ts';
 import type { Prepared } from './placement.ts';
 
@@ -44,6 +51,7 @@ const boxButton = control<HTMLButtonElement>('box-select');
 const keepoutButton = control<HTMLButtonElement>('draw-keepout');
 const boardFile = control<HTMLInputElement>('board-file');
 const rulesFile = control<HTMLInputElement>('rules-file');
+const intentFile = control<HTMLInputElement>('intent-file');
 
 interface Editor {
   source: Board;
@@ -76,6 +84,7 @@ const state = {
 
 let frame = 0, checkTimer = 0;
 let openRequest = 0;
+let boardValue = '', savedReview = decisionSnapshot();
 let touchTap: { time: number; part: number } | undefined;
 let lastTouch = -Infinity;
 const current = () => state.history.current;
@@ -102,6 +111,18 @@ const inspectorView = inspector({
   highlight(area) { state.activeKeepout = area; requestDraw(); },
 });
 const compare = comparison(requestDraw);
+const reviewPanel = intentPanel({
+  apply(review) {
+    if (state.run || state.gesture) throw new Error('Finish the current move before editing design intent.');
+    change({ ...current(), review });
+  },
+  draw: requestDraw,
+  pick() {
+    updateCursor();
+    view.focus({ preventScroll: true });
+    view.scrollIntoView({ block: 'nearest' });
+  },
+});
 
 function message(text = '') {
   status.textContent = text;
@@ -132,7 +153,7 @@ function setMode(mode: Mode) {
 
 function updateCursor() {
   view.style.cursor = state.gesture?.simulation ? 'grabbing' :
-    state.mode !== 'select' ? 'crosshair' : state.hovered >= 0 ? 'grab' : '';
+    reviewPanel.picking || state.mode !== 'select' ? 'crosshair' : state.hovered >= 0 ? 'grab' : '';
 }
 
 function syncControls() {
@@ -176,12 +197,25 @@ function syncLayout() {
   inspectorView.renderSelection(state.prepared, layout, state.selection);
   inspectorView.renderKeepouts(layout);
   compare.update(layout, state.prepared);
+  syncReview();
   scheduleChecks();
   requestDraw();
 }
 
-function prepare(source: Board, rules: unknown) {
-  return prepareBoard(source, rules, rules !== source.constraints);
+function dirtyReview() {
+  return !!current().review && decisionSnapshot(current().review?.intent) !== savedReview;
+}
+
+function warnOnUnload(event: BeforeUnloadEvent) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+
+function syncReview() {
+  const dirty = dirtyReview();
+  if (dirty) window.addEventListener('beforeunload', warnOnUnload);
+  else window.removeEventListener('beforeunload', warnOnUnload);
+  reviewPanel.sync(current().review, state.prepared.board, dirty);
 }
 
 function applyHistory(history: History) {
@@ -190,7 +224,8 @@ function applyHistory(history: History) {
     requestDraw();
     return;
   }
-  const prepared = history.current.rules === current().rules ? state.prepared : prepare(state.source, history.current.rules);
+  const { rules, review } = history.current;
+  const prepared = rules === current().rules && review === current().review ? state.prepared : prepareLayout(state.source, rules, review);
   state.history = history;
   state.prepared = prepared;
   syncLayout();
@@ -201,13 +236,14 @@ function change(layout: Layout) {
   applyHistory(commit(state.history, layout));
 }
 
-function openBoard(source: Board) {
+function openBoard(source: Board, review?: IntentReview, saved = decisionSnapshot(review?.intent)) {
   const rules = source.constraints === undefined ? {} : source.constraints;
-  const prepared = prepare(source, rules);
-  const layout = { poses: source.starts.human, rules, pins: [] };
+  const prepared = prepareLayout(source, rules, review);
+  const layout = { poses: source.starts.human, rules, pins: [], review };
   cancelGesture();
   state.run = undefined;
   state.source = source;
+  savedReview = saved;
   state.prepared = prepared;
   state.history = historyFor(layout);
   state.bands = bandSource(source);
@@ -217,6 +253,7 @@ function openBoard(source: Board) {
   state.hovered = -1;
   state.violations = new Set();
   touchTap = undefined;
+  reviewPanel.reset();
   scope.value = 'board';
   setMode('select');
   inspectorView.selectKeepout();
@@ -246,8 +283,14 @@ function draw() {
   if (!compare.draw(state.colors)) {
     const layout = current(), shown = poses();
     const working = !!(state.run || state.gesture?.simulation);
+    const intent = reviewPanel.overlay(shown);
+    const access = reviewPanel.overlay(layout.poses)?.areas.flatMap(a => a.points);
+    const { x0, x1, y0, y1 } = state.frame;
+    reviewPanel.updateReadout(shown);
+    updateCursor();
     state.camera = drawBoard(view, {
-      prepared: state.prepared, poses: shown, bands: state.bands(shown), frame: state.frame,
+      prepared: state.prepared, poses: shown, bands: state.bands(shown),
+      frame: access?.length ? bounds([{ x: x0, y: y0 }, { x: x1, y: y1 }, ...access]) : state.frame, intent,
       order: state.order, colors: state.colors, selected: state.selection, hovered: state.hovered,
       pins: new Set([...layout.pins, ...state.prepared.pinned.flatMap((pin, i) => pin ? [i] : [])]),
       violations: working ? undefined : state.violations, heat: working ? undefined : state.heatmap,
@@ -371,6 +414,11 @@ function partAt(at: Pt) { return hit(state.source, current().poses, state.order,
 view.addEventListener('pointerdown', event => {
   if (!event.isPrimary || event.button !== 0 || state.gesture || state.run) return;
   const at = point(event), part = partAt(at);
+  if (reviewPanel.picking) {
+    event.preventDefault();
+    reviewPanel.pickAt(state.source, current().poses, at, 3 / state.camera.scale);
+    return;
+  }
   if (event.pointerType === 'touch') lastTouch = event.timeStamp;
   const extend = event.shiftKey;
   const mode = state.mode === 'select' && part < 0 ? 'box' : state.mode;
@@ -467,12 +515,16 @@ for (const name of ['pointercancel', 'lostpointercapture']) {
 }
 view.addEventListener('pointerleave', () => { state.hovered = -1; updateCursor(); requestDraw(); });
 view.addEventListener('dblclick', event => {
-  if (event.timeStamp - lastTouch < 450 || state.mode !== 'select' || state.run) return;
+  if (event.timeStamp - lastTouch < 450 || state.mode !== 'select' || state.run || reviewPanel.picking) return;
   const part = partAt(point(event));
   if (part >= 0) { select(new Set([part])); rotate(); }
 });
 
 view.addEventListener('keydown', event => {
+  if (reviewPanel.picking) {
+    if (event.key === 'Escape') { reviewPanel.stopPicking(); event.preventDefault(); }
+    return;
+  }
   if (state.run || state.gesture || event.ctrlKey || event.metaKey) return;
   const sequence = state.order;
   const last = [...state.selection].at(-1);
@@ -534,27 +586,72 @@ function download(name: string, value: unknown) {
 }
 const fileStem = () => state.source.name.trim().replace(/[^a-z0-9_.-]+/gi, '-') || 'board';
 
-async function readFile(file: File | undefined, kind?: 'board' | 'rules') {
-  if (!file) return;
+function allowReplace() {
+  return !dirtyReview() || window.confirm('This will replace unsaved design-intent decisions. Export the reviewed file first to keep them. Discard them?');
+}
+
+async function readFiles(files: File[], kind?: 'board' | 'rules' | 'intent') {
+  if (!files.length) return;
   const request = ++openRequest;
   try {
-    const data: unknown = JSON.parse((await file.text()).trimStart());
+    const inputs = [];
+    for (const file of files) {
+      try { inputs.push({ name: file.name, data: JSON.parse((await file.text()).trimStart()) as unknown }); }
+      catch (error) { throw new Error(file.name + ' · ' + errorText(error)); }
+    }
     if (request !== openRequest) return;
-    if (kind === 'board' || kind !== 'rules' && data && typeof data === 'object' && 'parts' in data) {
-      const board = parseBoard(data);
-      openBoard(board);
+    const format = (data: unknown) => {
+      if (!data || typeof data !== 'object') return;
+      if ('format' in data && (data.format === CIRCUIT_FORMAT || data.format === INTENT_FORMAT)) return data.format;
+      if ('facts' in data && 'sources' in data) return CIRCUIT_FORMAT;
+      if ('claims' in data && 'circuit' in data) return INTENT_FORMAT;
+    };
+    const circuits = inputs.filter(f => format(f.data) === CIRCUIT_FORMAT);
+    const intents = inputs.filter(f => format(f.data) === INTENT_FORMAT);
+    const ordinary = inputs.filter(f => !circuits.includes(f) && !intents.includes(f));
+    if (kind !== 'rules' && (ordinary.length > 1 || circuits.length > 1 || intents.length > 1))
+      throw new Error('Choose one board, one circuit file and one proposals or reviewed intent file.');
+    const boardFile = ordinary[0];
+    const withIntent = kind !== 'rules' && (kind === 'intent' || circuits.length > 0 || intents.length > 0);
+    const source = kind !== 'rules' && boardFile && (withIntent || kind === 'board' ||
+      boardFile.data && typeof boardFile.data === 'object' && 'parts' in boardFile.data) ? parseBoard(boardFile.data) : undefined;
+    let review: IntentReview | undefined, notice = '', saved: string | undefined;
+    if (withIntent) {
+      if (!intents.length) throw new Error('Choose a proposals or reviewed intent JSON file with the circuit file.');
+      const previous = source ? undefined : current().review;
+      if (!circuits.length && !previous) throw new Error('Choose the circuit JSON alongside the intent file.');
+      const circuit = circuits[0] ? checkedCircuit(circuits[0].data) : previous!.circuit;
+      const input = checkedIntent(intents[0].data);
+      ({ review, notice } = importReview(source ?? state.source, circuit, input, previous));
+      if (source || hasDecisions(input)) {
+        if (!allowReplace()) return;
+        saved = decisionSnapshot(input);
+      }
+    }
+    if (source) {
+      if (!withIntent && !allowReplace()) return;
+      openBoard(source, review, saved);
       boardSelect.querySelector('[value=local]')?.remove();
-      boardSelect.add(new Option(board.name, 'local'));
-      boardSelect.value = 'local';
-    } else {
+      boardSelect.add(new Option(source.name, 'local'));
+      boardSelect.value = boardValue = 'local';
+    } else if (review) {
       if (state.run) finishRun();
       cancelGesture();
-      change({ ...current(), rules: data });
+      change({ ...current(), review });
+      if (saved !== undefined) savedReview = saved;
+      syncReview();
+    } else if (boardFile) {
+      if (state.run) finishRun();
+      cancelGesture();
+      change({ ...current(), rules: boardFile.data });
       inspectorView.selectKeepout();
-      message('Loaded ' + file.name);
+      notice = 'Loaded ' + boardFile.name;
+    } else {
+      throw new Error('Choose a board or constraints JSON file.');
     }
+    message(notice);
   } catch (error) {
-    if (request === openRequest) message(file.name + ' · ' + errorText(error));
+    if (request === openRequest) message(files.map(f => f.name).join(', ') + ' · ' + errorText(error));
   }
 }
 
@@ -563,24 +660,40 @@ control('open-rules').addEventListener('click', () => {
   rulesFile.click();
   control<HTMLDetailsElement>('files').open = false;
 });
-boardFile.addEventListener('change', () => { void readFile(boardFile.files?.[0], 'board'); boardFile.value = ''; });
-rulesFile.addEventListener('change', () => { void readFile(rulesFile.files?.[0], 'rules'); rulesFile.value = ''; });
+control('open-intent').addEventListener('click', () => {
+  intentFile.click();
+  control<HTMLDetailsElement>('files').open = false;
+});
+for (const [input, kind] of [[boardFile, 'board'], [rulesFile, 'rules'], [intentFile, 'intent']] as const) {
+  input.addEventListener('change', () => { void readFiles([...input.files ?? []], kind); input.value = ''; });
+}
+control('save-intent').addEventListener('click', () => {
+  const review = current().review;
+  if (!review) return;
+  download(fileStem() + '.intent.json', review.intent);
+  savedReview = decisionSnapshot(review.intent);
+  syncReview();
+  message('Reviewed intent exported.');
+});
 control('save-rules').addEventListener('click', () => download(fileStem() + '.rubberband.json', current().rules));
 control('save-poses').addEventListener('click', () => download(fileStem() + '-poses.json', poseExport(state.source, current().poses)));
 window.addEventListener('dragover', event => {
   if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
 });
 window.addEventListener('drop', event => {
-  const file = event.dataTransfer?.files[0];
-  if (file) { event.preventDefault(); void readFile(file); }
+  const files = [...event.dataTransfer?.files ?? []];
+  if (files.length) { event.preventDefault(); void readFiles(files); }
 });
 
 boardSelect.replaceChildren(...BOARDS.map((board, i) => new Option(board.name, String(i))));
 boardSelect.addEventListener('change', () => {
   openRequest++;
   const source = BOARDS[Number(boardSelect.value)];
-  if (source) openBoard(source);
+  if (source && allowReplace()) {
+    openBoard(source);
+    boardValue = boardSelect.value;
+  } else boardSelect.value = boardValue;
 });
 const initial = BOARDS.findIndex(board => board.parts.length === Math.max(...BOARDS.map(b => b.parts.length)));
-boardSelect.value = String(initial);
+boardSelect.value = boardValue = String(initial);
 openBoard(BOARDS[initial]);

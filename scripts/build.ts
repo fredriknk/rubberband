@@ -2,8 +2,9 @@ import { build } from 'esbuild';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 
 const files = (await readdir('boards')).filter(file => file.endsWith('.json')).sort();
-const boards = await Promise.all(files.map(async file =>
-  JSON.parse(await readFile('boards/' + file, 'utf8'))));
+const inputs = await Promise.all(files.map(async file => JSON.parse(await readFile('boards/' + file, 'utf8'))));
+const boards = inputs.filter(board => Array.isArray(board?.parts));
+if (!boards.length) throw new Error('No placement boards found in boards/.');
 const { outputFiles } = await build({
   entryPoints: ['src/ui/main.ts'], bundle: true, write: false, minify: true,
   target: 'es2022', define: { BOARDS: JSON.stringify(boards) },

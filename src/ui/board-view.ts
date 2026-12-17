@@ -4,6 +4,7 @@ import { boxCorners, octLength, octPath, toWorld } from '../engine/geometry.ts';
 import type { Band, Board, Box, Pose, Pt } from '../engine/types.ts';
 import type { Prepared } from './placement.ts';
 import { AccessLayout, accessPoints } from '../engine/access.ts';
+import type { IntentOverlay } from './intent-view.ts';
 
 export function theme() {
   const style = getComputedStyle(document.documentElement);
@@ -67,6 +68,7 @@ interface View {
   overlay?: { box: Box; keepout: boolean };
   activeKeepout?: Keepout;
   hovered?: number;
+  intent?: IntentOverlay;
 }
 
 export function drawBoard(canvas: HTMLCanvasElement, view: View): Camera {
@@ -136,13 +138,16 @@ export function drawBoard(canvas: HTMLCanvasElement, view: View): Camera {
   for (const { part, strips } of compiled.antennas) {
     for (const strip of strips) area(boxCorners(poses[part], strip.box), colors.warm, strip.hard ? 0.16 : 0.08, !strip.hard);
   }
-  const accessBlockers = new Set<number>();
+  const accessBlockers = new Set<number>(), drawnAccess = new Set<string>();
   if (board.intent?.access?.length) {
-    for (const { points, edge, blockers } of new AccessLayout(board).findings(i => poses[i])) {
-      area(points, edge || blockers.length ? colors.hot : colors.accent, 0.16);
+    for (const { rule, points, edge, blockers } of new AccessLayout(board).findings(i => poses[i])) {
+      const active = view.intent?.areas.some(a => a.id === rule.claim);
+      area(points, edge || blockers.length ? colors.hot : colors.accent, active ? 0.28 : 0.16, !active);
+      drawnAccess.add(rule.claim);
       for (const b of blockers) if (b.part !== undefined) accessBlockers.add(b.part);
     }
   }
+  for (const { id, points } of view.intent?.areas ?? []) if (!drawnAccess.has(id) && points.length) area(points, colors.accent, 0.23);
 
   for (const i of order) {
     const part = board.parts[i], pose = poses[i];
@@ -174,19 +179,33 @@ export function drawBoard(canvas: HTMLCanvasElement, view: View): Camera {
   }
   ctx.globalAlpha = 1;
 
+  if (view.intent) {
+    ctx.strokeStyle = colors.accent;
+    ctx.lineWidth = 2.25 / scale;
+    ctx.setLineDash([5 / scale, 3 / scale]);
+    for (const path of view.intent.paths) if (path.length > 1) { line(path); ctx.stroke(); }
+    ctx.setLineDash([]);
+    for (const [points, radius, color] of [[view.intent.pads, 6, colors.accent], [view.intent.choices, 4, colors.warm]] as const) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.8 / scale;
+      for (const p of points) { ctx.beginPath(); ctx.arc(p.x, p.y, radius / scale, 0, 2 * Math.PI); ctx.stroke(); }
+    }
+  }
+
   for (const i of order) {
     const part = board.parts[i], pose = poses[i];
     const selected = view.selected?.has(i), violated = view.violations?.has(i) || accessBlockers.has(i), pinned = view.pins?.has(i);
-    if (selected || violated || pinned || i === view.hovered) {
+    const related = view.intent?.parts.has(i);
+    if (selected || violated || pinned || related || i === view.hovered) {
       const points = boxCorners(pose, part.body);
       line(points);
       ctx.closePath();
-      ctx.strokeStyle = violated ? colors.hot : selected || i === view.hovered ? colors.accent : colors.pad;
-      ctx.lineWidth = (selected || violated ? 2.2 : 1.25) / scale;
-      if (pinned && !violated && !selected) ctx.setLineDash([3 / scale, 2 / scale]);
+      ctx.strokeStyle = violated ? colors.hot : selected || related || i === view.hovered ? colors.accent : colors.pad;
+      ctx.lineWidth = (selected || violated || related ? 2.2 : 1.25) / scale;
+      if (pinned && !violated && !selected && !related) ctx.setLineDash([3 / scale, 2 / scale]);
       ctx.stroke();
       ctx.setLineDash([]);
-      if (selected && violated) {
+      if ((selected || related) && violated) {
         ctx.strokeStyle = colors.accent;
         ctx.setLineDash([3 / scale, 4 / scale]);
         ctx.stroke();
