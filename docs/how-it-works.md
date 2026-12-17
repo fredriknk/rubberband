@@ -29,6 +29,16 @@ Other forces and rules can be added on top:
 
 A layout is *legal* when no parts overlap and nothing leaves the board that should not. Only legal layouts are routed.
 
+### Moving related parts together
+
+Set `--variant flexible:groupMoves=0.04` in `route-score.ts` to spend 4% of settle proposals on groups. The default is zero. The separate `grouping` setting controls the strength of placement hints.
+
+The solver first uses reviewed groups, including their anchors and nested groups. It then looks for parts that serve the same chip or power stage, repeated sheet instances and schematic sheets. Among the remaining parts, a short signal net can suggest a group. Schematic proximity can break a tie. Shared supplies and ground do not create groups, but an explicit capacitor assignment still links its two pads.
+
+A proposal can slide a group, turn it about its anchor or centre, exchange places with another group, or squeeze the spacing along one axis and spread it along the other. Tight groups change shape less. Only positions and angles change. Pinned parts stay put, locked sets move as one and edge connectors stay on allowed rails. Other parts can sit in the gaps. The solver checks each body and scores all affected connections together. `Sim.groupMoves` and the placement worker report proposals, acceptances and cost-reducing acceptances by kind.
+
+During repair, `move group` preserves the current arrangement. `flex group` starts with a group shift and lets the members and up to six nearby parts settle. Both are judged against their parent layout. Moving a missing connection to different pins on the same net still counts as a failure if the number of missing connections stays the same.
+
 ## Choosing the best layout
 
 Short bands alone do not make a board that routes: the tightest layouts often fail. So layouts pass through finer and slower sieves:

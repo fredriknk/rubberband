@@ -1,4 +1,5 @@
-import { allowedAngles, ordinaryAngles } from '../src/engine/constraints.ts';
+import { moveGroups } from '../src/engine/move-groups.ts';
+import { allowedAngles, ordinaryAngles, composeGroups } from '../src/engine/constraints.ts';
 import type { CompiledConstraints } from '../src/engine/constraints.ts';
 import { toWorld } from '../src/engine/geometry.ts';
 import type { SimParams } from '../src/engine/sim.ts';
@@ -6,7 +7,7 @@ import type { Board, Pose, Pt } from '../src/engine/types.ts';
 import { place } from './place-worker.ts';
 import type { RouteFault, RouteScore } from './routing.ts';
 
-export type Strategy = 'clear corridor' | 'face pins' | 'bring closer' | 'move group' | 'spread parts' | 'polish';
+export type Strategy = 'clear corridor' | 'face pins' | 'bring closer' | 'move group' | 'flex group' | 'spread parts' | 'polish';
 export interface Attempt {
   seed: number;
   parent: string;
@@ -86,18 +87,11 @@ export function clearedFault(fault: RouteFault, before: RouteScore, after: Route
 }
 
 function functionalGroups(board: Board, compiled: CompiledConstraints, fixed: boolean[]) {
-  const groups = new Map<number, number[]>();
-  const locked = new Set(compiled.lockedGroups.flat());
-  for (const [i, role] of compiled.detected.entries()) {
-    const owner = role.group ?? role.pins?.[0]?.target.part;
-    if (owner !== undefined && owner !== i && !fixed[owner] && !locked.has(owner)) {
-      const members = groups.get(owner) ?? [owner];
-      members.push(i);
-      groups.set(owner, members);
-    }
-  }
-  return [...groups.values()].map(g => g.filter(i => !fixed[i] && !locked.has(i) && !board.parts[i].connector))
-    .filter(g => g.length > 1 && g.every(i => board.parts[i].side === board.parts[g[0]].side));
+  const projection = composeGroups(board, compiled);
+  return moveGroups(projection, compiled.detected)
+    .map(g => g.parts.filter(i => !projection.members[i].some(j => fixed[j])))
+    .filter(parts => parts.length > 1)
+    .map(parts => parts.flatMap(i => projection.members[i]));
 }
 
 export function repairProposer(board: Board, compiled: CompiledConstraints, pinned: boolean[], params: Partial<SimParams>,
@@ -154,7 +148,10 @@ export function repairProposer(board: Board, compiled: CompiledConstraints, pinn
     if (distance(a, b) && obstacles.length) available.push('clear corridor');
     if (distance(a, b) && oriented.length) available.push('face pins');
     if (distance(a, b) > 2 && movableEnds.length) available.push('bring closer');
-    if (group) available.push('move group');
+    if (group) {
+      if (group.every(i => !locked.has(i) && board.parts[i].side === board.parts[group[0]].side)) available.push('move group');
+      available.push('flex group');
+    }
     if (near.length || movableEnds.length) available.push(fault ? 'spread parts' : 'polish');
     if (!available.length) return;
     const strategy = chooseStrategy(available, attempts);
@@ -189,15 +186,19 @@ export function repairProposer(board: Board, compiled: CompiledConstraints, pinn
       const at = fault?.endpoints.find(e => e.part === board.parts[i].id);
       const target = at === a ? b : a;
       move(i, delta(at ?? poses[i], target, Math.min(step, distance(a, b) / 3)));
-    } else if (strategy === 'move group' && group) {
+    } else if ((strategy === 'move group' || strategy === 'flex group') && group) {
       const anchor = poses[group[0]];
       const target = group.some(i => obstacles.includes(i)) ? anchor : distance(a, anchor) > distance(b, anchor) ? a : b;
       const angle = seed * 2.39996;
       const d = target === anchor || distance(target, anchor) < 1
         ? { x: step * Math.cos(angle), y: step * Math.sin(angle) } : delta(anchor, target, step);
-      const members = new Set(group);
-      repairBoard = { ...board, starts: { ...board.starts, human: board.starts.human.map((p, i) => members.has(i) ? poses[i] : p) } };
-      rules = { ...compiled, lockedGroups: [...compiled.lockedGroups, group] };
+      if (strategy === 'flex group') {
+        for (const i of near) select(i);
+      } else {
+        const members = new Set(group);
+        repairBoard = { ...board, starts: { ...board.starts, human: board.starts.human.map((p, i) => members.has(i) ? poses[i] : p) } };
+        rules = { ...compiled, lockedGroups: [...compiled.lockedGroups, group] };
+      }
       for (const i of group) move(i, d);
     } else {
       const focus = movableEnds[0] === undefined ? center : poses[movableEnds[0]];
@@ -208,7 +209,9 @@ export function repairProposer(board: Board, compiled: CompiledConstraints, pinn
           ? { x: step * Math.cos(angle), y: step * Math.sin(angle) } : delta(focus, p, step));
       }
     }
-    const placed = place({ board: repairBoard, start, seed, settings: { layers: board.layers ?? 2, ...params },
+    const settings = { layers: board.layers ?? 2, ...params };
+    if (strategy === 'flex group') settings.groupMoves ??= 0.04;
+    const placed = place({ board: repairBoard, start, seed, settings,
       pinned: fixed.map((pin, i) => pin || !selected.has(i)),
       refine: { ticks: 180, heat: shake ? 0.65 : 0.25, hot: [a, b], hotRadius: shake ? 9 : 6 } }, rules);
     if (!placed.legal) return;

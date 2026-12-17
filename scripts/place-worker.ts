@@ -54,7 +54,8 @@ export function place({ board, start, seed, settings, pinned, refine, compiled: 
     diagnosis.unresolved = diagnosis.unresolved.map(c => ({ ...c, part: original(c.part),
       blockers: c.blockers.map(b => ({ ...b, part: original(b.part) })) }));
   }
-  return { ...(diagnosis ? { diagnosis } : {}), grouping: { forces: sim.groupingForces, attempts }, poses, legal: sim.legal, length, crossings, cost: length + 1.5 * crossings + wishCost(board, compiled, poses) };
+  return { ...(diagnosis ? { diagnosis } : {}), groupMoves: sim.groupMoves, grouping: { forces: sim.groupingForces, attempts },
+    poses, legal: sim.legal, length, crossings, cost: length + 1.5 * crossings + wishCost(board, compiled, poses) };
 }
 
 parentPort?.on('message', (job: PlaceJob) => parentPort!.postMessage(place(job)));

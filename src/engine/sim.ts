@@ -1,3 +1,4 @@
+import { moveCounts, moveGroups, type MoveGroup, type MoveKind } from './move-groups.ts';
 import type { Band, Board, Box, Pose, Pt } from './types.ts';
 import { MAX_SIGNAL_PADS, OCT, boxCorners, edgeBox, inside, mst, netPads, octLength, quadInside, quadOverlap, segmentsCross, withinFrame } from './geometry.ts';
 import type { PadRef } from './geometry.ts';
@@ -24,6 +25,8 @@ export interface SimParams {
   priority: number;
   /** Strength of role and schematic hints, 0..1. */
   grouping: number;
+  /** Fraction of settle proposals spent on coordinated moves, 0..1. */
+  groupMoves: number;
   /** Allow automatic mounting-hole placement. Explicit locks still apply. */
   moveMountingHoles?: boolean;
   /** Strength of the 45-degree rotation notches, 0..3, default 1. */
@@ -85,7 +88,7 @@ const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi 
 const smooth = (v: number) => { const t = clamp(v, 0, 1); return t * t * (3 - 2 * t); };
 const antennaBox = (pose: Pose, box: Box) => pose.rot || pose.x || pose.y ? bounds(boxCorners(pose, box)) : box;
 
-export const DEFAULT_PARAMS: Readonly<SimParams> = { tension: 1, priority: 0, grouping: 0, moveMountingHoles: false,
+export const DEFAULT_PARAMS: Readonly<SimParams> = { tension: 1, priority: 0, grouping: 0, groupMoves: 0, moveMountingHoles: false,
   detent: 1, gap: 0, shake: 1, crossCost: 1.5, halo: 0, congestion: 0, layers: 2, rails: true };
 
 export class Sim {
@@ -104,6 +107,10 @@ export class Sim {
   /** Settled without overlaps or parts outside the board. */
   legal = false;
 
+  groupMoves = moveCounts();
+  private readonly buildGroups: () => MoveGroup[];
+  private groups?: MoveGroup[];
+  private readonly frame: Box;
   private b: Body[];
   private rails?: (Rail[] | undefined)[];
   private railAngles?: number[];
@@ -124,6 +131,7 @@ export class Sim {
   private settlePriority = 0;
   private settleGrouping = 0;
   private schematicGrouping?: SchematicGrouping;
+  private trialGrouping?: SchematicGrouping;
   private readonly hard?: ConstraintFit;
   private readonly wishes?: WishEnergy;
   private readonly mounting: boolean[];
@@ -152,6 +160,8 @@ export class Sim {
       compiled = result.compiled;
     }
     const projection = composition ?? composeGroups(board, compiled);
+    this.buildGroups = () => moveGroups(projection, compiled.detected);
+    this.frame = bounds(board.outline);
     this.mounting = projection.members.map(g => g.some(i => compiled.detected[i]?.role === 'mounting-hole'));
     this.roleLinks = roleLinks(projection.source, compiled.detected, composition);
     this.rolesOff = new Set(projection.members.flatMap((g, i) => g.every(j => compiled.detected[j]?.role === 'none') ? [i] : []));
@@ -235,6 +245,7 @@ export class Sim {
   /** Restart ghost-to-solid from the current poses. */
   restart(start?: Pose[], seed = 1): void {
     if (start) this.poses = start.map(p => ({ ...p }));
+    this.groupMoves = moveCounts();
     this.pinMountingHoles();
     this.hard?.fixed.forEach((fixed, i) => {
       if (fixed) { this.pinned[i] = true; this.poses[i] = { ...this.board.starts.human[i] }; }
@@ -1021,7 +1032,7 @@ export class Sim {
     return ROUTING_SPACE_COST * cost;
   }
   /** Cost of everything attached to the given nets and parts. */
-  private local(nets: number[], parts: number[]): number {
+  private local(nets: number[], parts: number[], recenter = false): number {
     let c = 0;
     const mine = new Set(nets);
     for (const i of nets) {
@@ -1046,7 +1057,14 @@ export class Sim {
       const a = this.pad(l.a), b = this.pad(l.b); c += (DECAP_WEIGHT * (l.strength ?? 1) * this.weight(l.net)) * octLength(a.x - b.x, a.y - b.y);
     }
     for (const i of parts) if (this.b[i].rot % 90 && !this.availableRails(i)) c += 0.3 * this.params.detent; // 45s are fine, 90s are nicer
-    if (this.settleGrouping && this.schematicGrouping) c += this.settleGrouping * this.schematicGrouping.local(parts);
+    if (this.settleGrouping && this.schematicGrouping) {
+      // Price stationary sheet members too, without changing the current sweep's centres on rejection.
+      if (recenter) {
+        const trial = this.trialGrouping ??= new SchematicGrouping(this.board.schematic!, this.b);
+        trial.recenter(this.fill);
+        c += this.settleGrouping * trial.local(this.b.map((_, i) => i));
+      } else c += this.settleGrouping * this.schematicGrouping.local(parts);
+    }
     if (this.routingMargins) c += this.routingSpace(parts, this.routingMargins);
     const stay = this.refineRun?.stay;
     if (stay) for (const i of parts) {
@@ -1090,6 +1108,121 @@ export class Sim {
     });
   }
 
+  private proposeGroup(groups: MoveGroup[], reach: number, temp: number, grid: CongestionGrid | null, hot: number[]) {
+    const pick = () => groups[Math.floor(this.rnd() * groups.length)];
+    const group = pick(), r = this.rnd();
+    const kind: MoveKind = r < 0.45 ? 'translate' : r < 0.65 ? 'rotate' : r < 0.75 && groups.length > 1 ? 'swap' : 'flex';
+    this.groupMoves[kind].proposed++;
+    const other = kind === 'swap' ? pick() : undefined;
+    if (other && other.parts.some(i => group.parts.includes(i))) return;
+    const parts = group.parts.filter(i => !this.pinned[i]);
+    const split = parts.length;
+    if (other) parts.push(...other.parts.filter(i => !this.pinned[i]));
+    if (!split || other && split === parts.length) return;
+
+    const pivot = ({ anchor, member, parts }: MoveGroup) => {
+      if (member !== undefined && this.hard) {
+        const { x, y } = this.hard.pose(member);
+        return { cx: x, cy: y };
+      }
+      if (anchor !== undefined) return this.b[anchor];
+      let cx = 0, cy = 0;
+      for (const i of parts) { cx += this.b[i].cx; cy += this.b[i].cy; }
+      return { cx: cx / parts.length, cy: cy / parts.length };
+    };
+    const { cx, cy } = pivot(group);
+    let dx = 0, dy = 0, turn = 0, stretch = 0, shear = 0;
+    if (other) {
+      const target = pivot(other);
+      dx = target.cx - cx; dy = target.cy - cy;
+    } else if (kind === 'translate') {
+      const d = Math.max(GRID, reach * this.rnd() ** 2), a = this.rnd() * Math.PI * 2;
+      dx = d * Math.cos(a); dy = d * Math.sin(a);
+    } else if (kind === 'rotate') {
+      const k = parts.find(i => this.hard?.rotations[i]?.length);
+      const angles = k === undefined ? [90, 180, 270, 45, -45] :
+        this.hard!.rotations[k]!.map(a => angle(a - this.b[k].rot)).filter(a => a > 0.01);
+      if (!angles.length) return;
+      turn = angles[Math.floor(this.rnd() * angles.length)];
+    } else {
+      const scale = group.cohesion === 'tight' ? 0.12 : group.cohesion === 'loose' ? 0.4 : 0.25;
+      // Also try diagonal axes so a straight row can tilt without turning the parts.
+      const amount = (2 * this.rnd() - 1) * scale;
+      if (this.rnd() < 0.7) stretch = amount;
+      else shear = amount;
+    }
+    const c = Math.cos(turn * D2R), s = Math.sin(turn * D2R);
+    const save = parts.map(k => ({ cx: this.b[k].cx, cy: this.b[k].cy, rot: this.b[k].rot }));
+    const restore = () => parts.forEach((k, q) => Object.assign(this.b[k], save[q]));
+    let changed = false;
+    for (const [n, i] of parts.entries()) {
+      const b = this.b[i], x = b.cx - cx, y = b.cy - cy, sign = n < split ? 1 : -1;
+      b.cx += sign * dx + x * (c - 1 + stretch) + y * (s + shear);
+      b.cy += sign * dy + y * (c - 1 - stretch) + x * (shear - s);
+      if (turn) b.rot = angle(b.rot + turn);
+      const allowed = this.hard?.rotations[i];
+      if (turn && allowed && !allowed.some(a => angleError(a, b.rot) < 0.01)) return restore();
+      const rails = this.availableRails(i);
+      if (rails) {
+        const target = nearestRail(rails.filter(r => angleError(r.rot, b.rot) < 0.01), this.toPose(b, b), GRID);
+        if (!target) return restore();
+        this.load(i, target.pose);
+      } else this.snap(b);
+      changed ||= b.cx !== save[n].cx || b.cy !== save[n].cy || b.rot !== save[n].rot;
+    }
+    // Reject against the frame only. Other parts may occupy gaps in the group.
+    const frame = this.frame;
+    if (!changed || parts.some(i => !this.availableRails(i) && this.edgeQuad(this.b[i]).some(p =>
+      p.x < frame.x0 - 0.01 || p.x > frame.x1 + 0.01 || p.y < frame.y0 - 0.01 || p.y > frame.y1 + 0.01))) return restore();
+    this.tryMove(parts, save, temp, grid, hot, kind);
+  }
+
+  private tryMove(parts: number[], save: Position[], temp: number, grid: CongestionGrid | null, hot: number[], kind?: MoveKind) {
+    const refine = this.refineRun;
+    let relief = 0;
+    if (this.jammed) {
+      // Something still overlaps: allow any move that does not make the jam worse.
+      const at = parts.map(k => ({ cx: this.b[k].cx, cy: this.b[k].cy, rot: this.b[k].rot })), after = this.trouble(parts);
+      parts.forEach((k, q) => Object.assign(this.b[k], save[q]));
+      relief = this.trouble(parts) - after;
+      parts.forEach((k, q) => Object.assign(this.b[k], at[q]));
+      if (relief < 0) { parts.forEach((k, q) => Object.assign(this.b[k], save[q])); return 0; }
+    } else if (!parts.every(k => this.fits(k))) { parts.forEach((k, q) => Object.assign(this.b[k], save[q])); return 0; }
+    const nets = parts.length === 1 ? this.partNets[parts[0]] : parts.length === 2
+      ? [...new Set([...this.partNets[parts[0]], ...this.partNets[parts[1]]])] : [...new Set(parts.flatMap(i => this.partNets[i]))];
+    const now = parts.map(k => ({ cx: this.b[k].cx, cy: this.b[k].cy, rot: this.b[k].rot }));
+    parts.forEach((k, q) => Object.assign(this.b[k], save[q]));
+    const before = this.local(nets, parts, !!kind), oldSeg = nets.map(k => this.segs[k]), oldLen = nets.map(k => this.netLen[k]);
+    parts.forEach((k, q) => Object.assign(this.b[k], now[q]));
+    nets.forEach(k => this.measure(k));
+    let delta = this.local(nets, parts, !!kind) - before - JAM_COST * relief;
+    let congestionDelta = 0;
+    if (grid) {
+      for (const k of parts) grid.setPart(k, this.toPose(this.b[k], this.b[k]));
+      for (const k of nets) grid.setNet(k, this.segs[k]);
+      congestionDelta = grid.delta();
+      delta += this.params.congestion * congestionDelta;
+    }
+    const accept = delta <= 0 || this.rnd() < Math.exp(-delta / temp);
+    if (grid) grid.finish(accept, congestionDelta);
+    if (accept) {
+      if (refine?.hot.length) for (const k of parts) {
+        const at = hot.indexOf(k), near = this.nearHotSpot(k, refine);
+        if (near && at < 0) hot.push(k);
+        if (!near && at >= 0) hot.splice(at, 1);
+      }
+      if (kind) {
+        if (this.settleGrouping) this.schematicGrouping?.recenter();
+        this.groupMoves[kind].accepted++;
+        if (delta < 0) this.groupMoves[kind].improving++;
+      }
+      return delta;
+    }
+    parts.forEach((k, q) => Object.assign(this.b[k], save[q]));
+    nets.forEach((k, q) => { this.segs[k] = oldSeg[q]; this.netLen[k] = oldLen[q]; });
+    return 0;
+  }
+
   private settle(p: number) {
     const free = this.b.map((_, i) => i).filter(i => !this.pinned[i]);
     if (!free.length) return;
@@ -1113,7 +1246,12 @@ export class Sim {
     this.jammed = !this.b.every((_, i) => this.fits(i));
     if (refine && !this.best && !this.jammed) this.rememberBest(grid);
     const hot = refine?.hot.length ? free.filter(i => this.nearHotSpot(i, refine)) : [];
+    const groups = this.params.groupMoves > 0 ? (this.groups ??= this.buildGroups()).filter(g => g.parts.some(i => !this.pinned[i])) : undefined;
     for (let m = 0; m < MOVES_PER_TICK; m++) {
+      if (groups?.length && this.rnd() < this.params.groupMoves) {
+        this.proposeGroup(groups, reach, temp, grid, hot);
+        continue;
+      }
       const pool = hot.length && this.rnd() < 0.7 ? hot : free;
       const i = pool[(this.rnd() * pool.length) | 0], b = this.b[i], kind = this.rnd();
       const spans = this.availableRails(i);
@@ -1166,41 +1304,7 @@ export class Sim {
         const r = Math.max(GRID, reach * this.rnd() ** 2), ang = (this.rnd() < 0.6 ? Math.round(this.rnd() * 8) * 45 : this.rnd() * 360) * D2R;
         b.cx += r * Math.cos(ang); b.cy += r * Math.sin(ang); this.snap(b);
       }
-      let relief = 0;
-      if (this.jammed) {
-        // Something still overlaps: allow any move that does not make the jam worse.
-        const at = parts.map(k => ({ cx: this.b[k].cx, cy: this.b[k].cy, rot: this.b[k].rot })), after = this.trouble(parts);
-        parts.forEach((k, q) => Object.assign(this.b[k], save[q]));
-        relief = this.trouble(parts) - after;
-        parts.forEach((k, q) => Object.assign(this.b[k], at[q]));
-        if (relief < 0) { parts.forEach((k, q) => Object.assign(this.b[k], save[q])); continue; }
-      } else if (!parts.every(k => this.fits(k))) { parts.forEach((k, q) => Object.assign(this.b[k], save[q])); continue; }
-      const nets = j < 0 ? this.partNets[i] : [...new Set([...this.partNets[i], ...this.partNets[j]])];
-      const now = parts.map(k => ({ cx: this.b[k].cx, cy: this.b[k].cy, rot: this.b[k].rot }));
-      parts.forEach((k, q) => Object.assign(this.b[k], save[q]));
-      const before = this.local(nets, parts), oldSeg = nets.map(k => this.segs[k]), oldLen = nets.map(k => this.netLen[k]);
-      parts.forEach((k, q) => Object.assign(this.b[k], now[q]));
-      nets.forEach(k => this.measure(k));
-      let delta = this.local(nets, parts) - before - JAM_COST * relief;
-      let congestionDelta = 0;
-      if (grid) {
-        for (const k of parts) grid.setPart(k, this.toPose(this.b[k], this.b[k]));
-        for (const k of nets) grid.setNet(k, this.segs[k]);
-        congestionDelta = grid.delta();
-        delta += this.params.congestion * congestionDelta;
-      }
-      const accept = delta <= 0 || this.rnd() < Math.exp(-delta / temp);
-      if (grid) grid.finish(accept, congestionDelta);
-      if (accept) {
-        if (refine?.hot.length) for (const k of parts) {
-          const at = hot.indexOf(k), near = this.nearHotSpot(k, refine);
-          if (near && at < 0) hot.push(k);
-          if (!near && at >= 0) hot.splice(at, 1);
-        }
-        continue;
-      }
-      parts.forEach((k, q) => Object.assign(this.b[k], save[q]));
-      nets.forEach((k, q) => { this.segs[k] = oldSeg[q]; this.netLen[k] = oldLen[q]; });
+      this.tryMove(parts, save, temp, grid, hot);
     }
     if (this.tick % 10 === 0) {
       this.links = [];
