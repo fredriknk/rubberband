@@ -26,7 +26,7 @@ from antenna import add_rule_areas, findings as antenna_findings, reference_usag
 from ground import ground_nets
 from preflight import (cached_reference, drc, drc_file, fault_key, fault_points, placement_report,
                        reference_counts, sort_points)
-from router_rules import edit_design, isolation_groups, power_claims, power_widths
+from router_rules import custom_floors, edit_design, isolation_groups, power_claims, power_widths, raise_classes, router_project
 from route_faults import describe_faults
 from zones import compare_zones, design_zones, fill_separately, inventory, prepare_zones
 
@@ -340,6 +340,9 @@ def freerouting(a, src, dst, work):
     if guard_cutouts(b):
         router_board = work / "router.kicad_pcb"
         save(b, router_board)
+    project = src.with_suffix(".kicad_pro")
+    floors = custom_floors(project)
+    raise_classes(b, floors)
     if not pcbnew.ExportSpecctraDSN(b, str(dsn)):
         raise ValueError("KiCad could not export the board for Freerouting")
     isolation = getattr(a, "limits", {}).get("isolation", [])
@@ -350,7 +353,9 @@ def freerouting(a, src, dst, work):
         default_width = b.GetDesignSettings().m_NetSettings.GetDefaultNetclass().GetTrackWidth()
         edit_design(dsn, isolation, widths, default_width if width_mode == "thin" else None, reviewed=reviewed)
     # KiCad's export leaves out edge, hole and zone rules; Freerouting reads them from the KiCad files.
-    design = "+".join(str(x) for x in (dsn, src.with_suffix(".kicad_pro"), router_board) if x.exists())
+    if project.is_file():
+        project = router_project(project, floors, work / "router.kicad_pro")
+    design = "+".join(str(x) for x in (dsn, project, router_board) if x.exists())
     cmd = [a.tool, "-de", design, "-do", ses, f"--router.autorouter.max_passes={a.passes}",
            f"--router.max_threads={a.threads}", *PRIVATE]
     if getattr(a, "fast", False):

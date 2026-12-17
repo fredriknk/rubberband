@@ -12,7 +12,7 @@ from unittest.mock import patch
 import pcbnew
 
 import route
-from router_rules import edit_design, power_widths
+from router_rules import custom_floors, edit_design, power_widths, raise_classes, router_project
 
 
 def bridge_board():
@@ -50,6 +50,57 @@ def bridge_board():
 
 
 class RouterRulesTests(unittest.TestCase):
+    def test_custom_floors_keep_rules_for_ordinary_tracks_only(self):
+        with TemporaryDirectory() as directory:
+            project = Path(directory) / "board.kicad_pro"
+            self.assertEqual(custom_floors(project), {})
+            project.with_suffix(".kicad_dru").write_text("""(version 1)
+(rule "outer" (constraint track_width (min 5mil)) (condition "A.Type == 'track'"))
+(rule "inner" (constraint track_width (min 3.5mil)) (condition "A.Type == 'track'"))
+(rule "spacing" (constraint clearance (min 0.2mm)) (condition "A.Type == 'track' && B.Type == A.Type"))
+(rule "one net" (constraint clearance (min 2mm)) (condition "A.NetName == 'HV'"))
+(rule "warning only" (severity ignore) (constraint hole_to_hole (min 3mm)))
+#(rule "old" (constraint via_diameter (min 9mm)))
+(rule "drill" (constraint hole_size (min 0.2mm) (max 6mm)))
+(rule "holes" (constraint hole_clearance (min 0.33mm)) (condition "A.isPlated() && B.Type == 'track'"))
+""", encoding="utf-8")
+            self.assertEqual(custom_floors(project), {"track_width": 127000, "clearance": 200000,
+                                                      "hole_size": 200000, "hole_clearance": 330000})
+
+    def test_net_classes_below_the_board_minimums_are_raised(self):
+        board = pcbnew.BOARD()
+        settings = board.GetDesignSettings()
+        settings.m_TrackMinWidth = pcbnew.FromMM(0.3)
+        settings.m_MinClearance = pcbnew.FromMM(0.3)
+        settings.m_ViasMinSize = pcbnew.FromMM(1.5)
+        settings.m_MinThroughDrill = pcbnew.FromMM(0.8)
+        settings.m_ViasMinAnnularWidth = pcbnew.FromMM(0.1)
+        default = settings.m_NetSettings.GetDefaultNetclass()
+        for change, amount in ((default.SetTrackWidth, 0.5), (default.SetClearance, 0.2),
+                               (default.SetViaDiameter, 0.6), (default.SetViaDrill, 0.3)):
+            change(pcbnew.FromMM(amount))
+
+        def values():
+            return [pcbnew.ToMM(x()) for x in (default.GetTrackWidth, default.GetClearance,
+                                                default.GetViaDiameter, default.GetViaDrill)]
+        raise_classes(board, {})
+        self.assertEqual(values(), [0.5, 0.3, 1.5, 0.8])
+        raise_classes(board, {"clearance": pcbnew.FromMM(0.4), "hole_size": pcbnew.FromMM(1.5)})
+        self.assertEqual(values(), [0.5, 0.4, 1.7, 1.5])
+
+    def test_router_project_raises_limits_without_changing_the_users_file(self):
+        with TemporaryDirectory() as directory:
+            project, target = Path(directory) / "board.kicad_pro", Path(directory) / "router.kicad_pro"
+            source = json.dumps({"board": {"design_settings": {"rules": {
+                "min_track_width": 0.01, "min_hole_clearance": 0.5, "min_clearance": 0.1}}}})
+            project.write_text(source, encoding="utf-8")
+            self.assertEqual(router_project(project, {}, target), project)
+            self.assertFalse(target.exists())
+            self.assertEqual(router_project(project, {"track_width": 127000, "hole_clearance": 330000}, target), target)
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["board"]["design_settings"]["rules"],
+                             {"min_track_width": 0.127, "min_hole_clearance": 0.5, "min_clearance": 0.1})
+            self.assertEqual(project.read_text(encoding="utf-8"), source)
+
     def test_reviewed_width_uses_preference_when_pads_fit_and_preserves_clearance(self):
         fixture = Path(__file__).parent / "fixtures" / "two-chips" / "two-chips.kicad_pcb"
         board = route.load(fixture)
