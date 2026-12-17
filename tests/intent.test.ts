@@ -14,6 +14,8 @@ import { place } from '../scripts/place-worker.ts';
 import { applyReview } from '../scripts/intent-review.ts';
 import { layoutMeasures, rankProfile } from '../scripts/profiles.ts';
 import { compileConstraints } from '../src/engine/constraints.ts';
+import { effectiveChecks, routedIntentReport, scoreRoutedIntent } from '../scripts/routed-intent.ts';
+import type { RouteIntent } from '../scripts/routed-intent.ts';
 
 const at = (x: number, y: number, rot = 0): Pose => ({ x, y, rot });
 const pad = (num: string, net: string, x = 0): Pad => ({ num, net, x, y: 0, w: 0.3, h: 0.3 });
@@ -40,6 +42,40 @@ const owns = (capacitor: string, chip: string, pad = '1', more: Partial<Decoupli
 const intent = (...claims: Claim[]): Intent => ({ format: 'rubberband-intent', version: 1, circuit: { name: 'x', digest: 'd1', facts: 'f1' }, claims });
 const codes = (b: Board, ...claims: Claim[]) => intentErrors(compileIntent(b, circuitOf(b), intent(...claims))).map(d => d.code);
 const ownerRefs = (b: Board) => partRoles(b).flatMap((r, i) => (r.pins ?? []).map(p => b.parts[i].id + ' ' + b.parts[p.target.part].id + '.' + b.parts[p.target.part].pads[p.target.pad].num)).sort();
+
+test('placement and saved-board distance checks share target and tolerance cases', () => {
+  const cases = JSON.parse(readFileSync(new URL('./fixtures/intent-distance.json', import.meta.url), 'utf8'));
+  for (const { kind, relation, measuredMm, targetMm, toleranceMm, status, overTolerance } of cases) {
+    const b = design();
+    const claim: Claim = kind === 'decoupling' ? owns('c1', 'u1', '1', { targetMm, toleranceMm, priority: 'required' }) :
+      { id: 'r', kind, relation, purpose: 'test', a: { partId: 'c1', pad: '1' }, b: { partId: 'u1', pad: '1' },
+        evidence, decision: 'accepted', priority: 'required', targetMm, toleranceMm };
+    b.intent = compileIntent(b, circuitOf(b), intent(claim));
+    const poses = b.starts.human.map((p, i) => i === 0 ? at(0, 0) : i === 2 ? at(measuredMm, 0) : p);
+    const [row] = evaluateIntent(b, poses);
+    assert.equal(row.measuredMm, measuredMm);
+    assert.equal(row.status, status);
+    assert.ok(Math.abs(row.penalty! - overTolerance ** 2) < 1e-12);
+  }
+});
+
+test('routed owner and relationship checks affect verification and cache keys', () => {
+  const b = design(), circuit = circuitOf(b);
+  const owner = owns('c1', 'u1', '1', { targetMm: 4, priority: 'required' });
+  const link: Claim = { id: 'link', kind: 'relationship', relation: 'near', purpose: 'test', a: owner.capacitor, b: owner.target,
+    evidence, decision: 'accepted', priority: 'required', targetMm: 4 };
+  const compiled = (...claims: Claim[]) => compileIntent(b, circuit, intent(...claims));
+  const initial = b.intent = compiled(owner, link);
+  const keys = (...claims: Claim[]) => effectiveChecks(compiled(...claims));
+  assert.deepEqual(keys({ ...owner, note: 'reviewed', label: 'bypass' }, { ...link, label: 'placement' }), effectiveChecks(initial));
+  assert.notDeepEqual(keys({ ...owner, target: { ...owner.target, pad: '4' } }, link), effectiveChecks(initial));
+  assert.notDeepEqual(keys(owner, { ...link, targetMm: 3 }), effectiveChecks(initial));
+  assert.equal(routedIntentReport(b, b.starts.human, {}).verified, false);
+  const routed = scoreRoutedIntent<RouteIntent>({ intent: initial.checks.map(c => ({ claim: c.id, kind: c.kind, basis: 'routed',
+    what: c.id, priority: 'moderate', status: 'passed' })) }, initial);
+  assert.deepEqual(routed.intentRequired, { failed: 0, unverified: 0 });
+  assert.equal(routedIntentReport(b, b.starts.human, routed).verified, true);
+});
 
 test('an accepted owner replaces the nearest chip, survives reordering and duplicate references', () => {
   const b = design(), claims = [owns('c2', 'u2', '4'), owns('c3', 'u1')];

@@ -1,0 +1,9 @@
+[
+  {"kind":"decoupling","measuredMm":3,"targetMm":3,"status":"passed","overTolerance":0},
+  {"kind":"relationship","relation":"near","measuredMm":4.01,"targetMm":4,"toleranceMm":0.5,"status":"passed","overTolerance":0.02},
+  {"kind":"decoupling","measuredMm":4.011,"targetMm":4,"toleranceMm":0.5,"status":"failed","overTolerance":0.022},
+  {"kind":"relationship","relation":"apart","measuredMm":3.99,"targetMm":4,"toleranceMm":0.25,"status":"passed","overTolerance":0.04},
+  {"kind":"relationship","relation":"apart","measuredMm":3.5,"targetMm":4,"status":"failed","overTolerance":0.3333333333333333},
+  {"kind":"decoupling","measuredMm":4.5,"status":"unknown","overTolerance":1},
+  {"kind":"relationship","relation":"near","measuredMm":3.5,"status":"unknown","overTolerance":1}
+]

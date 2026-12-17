@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Circuit } from '../src/engine/circuit.ts';
-import type { Intent, PowerClaim } from '../src/engine/intent.ts';
+import type { CompiledIntent, Intent, PowerClaim } from '../src/engine/intent.ts';
 import { test } from 'node:test';
 import type { Board } from '../src/engine/types.ts';
 import { alternatives, attemptDone, bestAttempt, budgetSpent, competitive, ordinaryBudget, recoverAttempts } from '../scripts/adaptive.ts';
@@ -76,7 +76,8 @@ test('route-score replays the reviewed snapshot, rechecks changed widths, and re
       if (basename(file) !== 'intent.compiled.json') throw new Error('expected the run snapshot');
       return json(file).checks.map(c => ({
         claim: c.id, kind: c.kind, priority: c.priority, basis: 'routed', what: c.net,
-        targetMm: c.width.minimumMm, measuredMm, status: measuredMm >= c.width.minimumMm ? 'passed' : 'failed',
+        targetMm: c.width?.minimumMm ?? c.targetMm, measuredMm,
+        status: c.kind !== 'power' ? 'unknown' : measuredMm >= c.width.minimumMm ? 'passed' : 'failed',
         reason: 'Measured fake copper', details: [{ layer: 'F.Cu', net: c.net }]
       }));
     }
@@ -165,7 +166,7 @@ test('route-score replays the reviewed snapshot, rechecks changed widths, and re
   const selected = report('unchecked').layouts.find(l => l.name === result('unchecked').name)!;
   assert.equal(selected.verified, false);
   assert.equal(selected.rows[1].placement?.status, 'passed');
-  assert.equal(selected.rows[1].status, 'unsupported');
+  assert.equal(selected.rows[1].status, 'unknown');
   assert.deepEqual(selected.rows[1].objects, ['C1', 'U1']);
 
   const plain = invoke('plain', []);
@@ -363,7 +364,7 @@ test('routing cache restores artifacts, includes tool inputs and options, and sk
     calls++;
     if (fails) return { ok: false, stdout: JSON.stringify({ failed: true, exit: 'timeout', error: 'timeout' }), stderr: '' };
     for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru', '.drc.json']) writeFileSync(sidecar(args[1], ext), ext);
-    return { ok: true, stdout: JSON.stringify(success(17)), stderr: '' };
+    return { ok: true, stdout: JSON.stringify({ ...success(17), ...(args.includes('--intent') && { intent: [] }) }), stderr: '' };
   };
   const flags = { cache, constraints, zones: 'rebuild', 'ground-net': ['GND', '0V'] };
   const routing = createRouting(out, reference, flags, { run: router });
@@ -402,4 +403,24 @@ test('routing cache restores artifacts, includes tool inputs and options, and sk
   assert.equal(calls, 10);
   await rejected.apply(reference, join(out, 'poses.json'), file(14), board, poses, [true, false]);
   assert.equal(calls, 11);
+
+  const check: CompiledIntent['checks'][number] = { id: 'owner', kind: 'decoupling', decision: 'accepted', evidence: [{ source: 'designer' }],
+    capacitor: { partId: 'C1', pad: '1' }, target: { partId: 'U1', pad: '14' }, net: 'VCC', targetMm: 3 };
+  const compiled: CompiledIntent = { version: 1, digest: '', circuit: '', grouping: false, coverage: [], checks: [check],
+    diagnostics: [], owners: [], rejectedOwners: [], groups: [], rejectedGroups: [], relations: [] };
+  const intentFile = join(out, 'intent.compiled.json');
+  const both = (n: number) => {
+    writeJson(intentFile, compiled);
+    return createRouting(out, reference, { ...flags, fanout: 'both' }, { run: router, intent: { compiled, file: intentFile } })
+      .route(placed, file(n), mode);
+  };
+  await both(17);
+  check.note = 'reviewed';
+  assert.equal((await both(18)).cached, true);
+  check.targetMm = 4;
+  assert.equal((await both(19)).cached, undefined);
+  check.priority = 'required';
+  assert.equal((await both(20)).cached, undefined);
+  assert.equal((await both(21)).cached, true);
+  assert.equal(calls, 14);
 });

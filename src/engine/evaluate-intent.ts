@@ -48,7 +48,7 @@ export function evaluateIntent(board: Board, poses: Pose[]): IntentMeasure[] {
     const over = Math.max(0, sign * (measuredMm - (targetMm ?? fallback)) / toleranceMm);
     return { ...base, basis: 'placement', measuredMm, penalty: WEIGHT[base.priority] * over ** 2,
       ...(targetMm === undefined ? { status: 'unknown', reason: 'No target distance given.' } :
-        { targetMm, status: sign * (measuredMm - targetMm) <= 0.01 ? 'passed' : 'failed' }) };
+        { targetMm, status: sign * measuredMm <= sign * targetMm + 0.01 ? 'passed' : 'failed' }) };
   };
   return [
     ...intent.owners.map(o => {
@@ -70,9 +70,9 @@ export function evaluateIntent(board: Board, poses: Pose[]): IntentMeasure[] {
       return { claim: g.claim, kind: 'group', what: g.name + ' spread', priority: g.priority, basis: 'placement',
         measuredMm: Math.max(...centers.map(c => Math.hypot(c.x - x, c.y - y))), status: 'unsupported', reason: 'Group spread is reported, not judged.' };
     }),
-    ...intent.checks.map((c): IntentMeasure => ({ claim: c.id, kind: c.kind, priority: c.priority ?? 'moderate', basis: 'placement', status: 'unsupported',
+    ...intent.checks.flatMap((c): IntentMeasure[] => c.kind === 'decoupling' || c.kind === 'relationship' ? [] : [{ claim: c.id, kind: c.kind, priority: c.priority ?? 'moderate', basis: 'placement', status: 'unsupported',
       what: c.kind === 'power' ? c.net : c.kind === 'interface' ? c.name : c.kind === 'isolation' ? c.nets.join(', ') : parts.find(p => p.id === c.partId)?.ref ?? c.partId,
-      reason: intent.coverage.find(v => v.claim === c.id)?.reason })),
+      reason: intent.coverage.find(v => v.claim === c.id)?.reason }]),
   ];
 }
 

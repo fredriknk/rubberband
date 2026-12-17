@@ -17,7 +17,7 @@ def terminal(copper, spec, net=None):
     part = copper.parts.get(spec["partId"])
     if part is None:
         return []
-    pads = [p for p in part.Pads() if (uuid(p) == spec["padId"] if "padId" in spec else p.GetNumber() == spec["pad"])]
+    pads = [p for p in part.Pads() if p.GetNumber() == spec["pad"] and ("padId" not in spec or uuid(p) == spec["padId"])]
     if len(pads) > 1 and not spec.get("equivalent"):
         return []
     return [p for p in pads if net is None or p.GetNetname() == net]
