@@ -33,6 +33,17 @@ function design(parts = chips()): Circuit {
     unknown: ['stackup.epsilonR'], diagnostics: [] };
 }
 
+function wired(parts: CircuitPart[]): Circuit {
+  const wires = new Map<string, Circuit['wires'][number]>();
+  for (const p of parts) for (const q of p.pads) if (q.wire) {
+    const w = wires.get(q.wire) ?? { id: q.wire, sheet: '/root', nets: [], labels: [], pins: [] };
+    if (!w.nets.includes(q.net)) w.nets.push(q.net);
+    w.pins.push({ part: p.id, pad: q.num });
+    wires.set(q.wire, w);
+  }
+  return { ...design(parts), wires: [...wires.values()] };
+}
+
 const alias = (kind: string, id: string) => stableId(kind, id);
 const ownerOf = (intent: Intent, cap: string) => intent.claims.filter(c => c.kind === 'decoupling').find(c => c.capacitor.partId === cap);
 const evidence = [{ source: 'model', reason: 'These pads share the named circuit net.' }];
@@ -64,6 +75,74 @@ test('ownership ranks schematic wire, same sheet and distance, and exact net tie
   circuit.parts[2].symbols[0].sheet = circuit.parts[2].sheet = '/separate';
   circuit.parts[1].symbols[0].sheet = circuit.parts[1].sheet = '/separate';
   assert.equal(ownerOf(proposeIntent(circuit), 'c7')!.target.partId, 'u2');
+});
+
+test('ferrites and small series resistors keep the owner on the capacitor net', () => {
+  for (const [id, value, library] of [['fb1', '600R', 'Device:FerriteBead'], ['r1', '4R7', 'Device:R']]) {
+    const filter = part(id, [pin('1', 'VDD', { wire: 'filter-in' }), pin('2', 'analog-bias', { wire: 'filter-out' })], 12, '/root', library);
+    filter.value = value;
+    const circuit = wired([
+      filter,
+      part('u1', [pin('1', 'VDD', { type: 'power_in' }), pin('2', 'analog-bias', { name: 'VDDA', type: 'power_in', wire: 'filter-out' })], 2),
+      part('c1', [pin('1', 'VDD', { wire: 'filter-in' }), pin('2', 'GND')], 1),
+      part('c2', [pin('1', 'analog-bias', { wire: 'filter-out' }), pin('2', 'GND')], 13),
+    ]);
+    const proposed = proposeIntent(circuit);
+    const before = ownerOf(proposed, 'c1')!, after = ownerOf(proposed, 'c2')!;
+    assert.deepEqual(before.target, { partId: id, pad: '1' });
+    assert.ok(before.confidence! >= 0.8);
+    assert.ok(before.evidence.some(e => e.partId === 'u1' && e.net === 'analog-bias'));
+    assert.deepEqual(after.target, { partId: 'u1', pad: '2' });
+    assert.deepEqual([before.net, after.net], ['VDD', 'analog-bias']);
+  }
+});
+
+test('series tracing follows more than one part and excludes ordinary pull-up resistors', () => {
+  const bead = part('fb1', [pin('1', 'VDD', { wire: 'start' }), pin('2', 'middle', { wire: 'next' })]);
+  const series = part('r1', [pin('1', 'middle', { wire: 'next' }), pin('2', 'isolated', { wire: 'last' })]);
+  const cap = part('c1', [pin('1', 'VDD', { wire: 'start' }), pin('2', 'GND')]);
+  const chip = part('u1', [pin('1', 'isolated', { name: 'VDDA', type: 'power_in', wire: 'last' })]);
+  series.value = '0';
+  const circuit = wired([bead, series, cap, chip]);
+  const result = ownerOf(proposeIntent(circuit), 'c1')!;
+  assert.deepEqual(result.target, { partId: 'fb1', pad: '1' });
+  assert.ok(result.evidence.some(e => e.partId === 'u1'));
+  series.value = '10k';
+  assert.equal(ownerOf(proposeIntent(circuit), 'c1'), undefined);
+});
+
+test('regulator input, duplicated output and internal bypass pins can own capacitors', () => {
+  const regulator = part('vr1', [
+    pin('1', 'VDD', { name: 'VI', type: 'power_in', wire: 'input' }),
+    pin('2', 'rail', { name: 'VO', type: 'power_out', wire: 'output' }),
+    pin('2', 'rail', { name: 'VO', type: 'power_out', wire: 'output' }),
+  ], 10, '/root', 'Custom:LinearSupply');
+  const chip = part('u1', [pin('1', 'VDD', { type: 'power_in' }), pin('2', 'rail', { type: 'power_in' }),
+    pin('3', 'internal', { name: 'VCAP', type: 'power_out', wire: 'core' })]);
+  const circuit = wired([regulator, chip,
+    part('c1', [pin('1', 'VDD', { wire: 'input' }), pin('2', 'GND')]),
+    part('c2', [pin('1', 'rail', { wire: 'output' }), pin('2', 'GND')]),
+    part('c3', [pin('1', 'internal', { wire: 'core' }), pin('2', 'GND')]),
+  ]);
+  const proposed = proposeIntent(circuit);
+  assert.deepEqual(ownerOf(proposed, 'c1')?.target, { partId: 'vr1', pad: '1' });
+  assert.deepEqual(ownerOf(proposed, 'c2')?.target, { partId: 'vr1', pad: '2', equivalent: true });
+  assert.deepEqual(ownerOf(proposed, 'c3')?.target, { partId: 'u1', pad: '3' });
+});
+
+test('ambiguous capacitors spread across supply pins and stay out of bulk acceptance', () => {
+  const circuit = wired([
+    part('u1', [pin('3', 'VDD', { type: 'power_in', wire: 'local' }), pin('4', 'VDD', { type: 'power_in', wire: 'local' })]),
+    ...['c1', 'c2', 'c3'].map(id => part(id, [pin('1', 'VDD', { wire: 'local' }), pin('2', 'GND')])),
+  ]);
+  const proposed = proposeIntent(circuit);
+  const owners = ['c1', 'c2', 'c3'].map(id => ownerOf(proposed, id)!);
+  assert.deepEqual(owners.map(c => c.target.pad), ['3', '4', '3']);
+  assert.ok(owners.every(c => c.confidence! < 0.5));
+  applyReview(proposed, circuit, { changes: [], acceptAll: true }, assert.fail);
+  assert.ok(['c1', 'c2', 'c3'].every(id => ownerOf(proposed, id)?.decision === 'proposed'));
+  applyReview(proposed, circuit, { changes: [], acceptAll: true, minConfidence: 0 }, assert.fail);
+  assert.ok(['c1', 'c2', 'c3'].every(id => ownerOf(proposed, id)?.decision === 'accepted'));
 });
 
 test('circuit facts propose crystal loads, switching stages, flexible sheet groups, USB and access', async () => {
