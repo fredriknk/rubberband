@@ -107,6 +107,11 @@ export interface Circuit {
   sources: Record<string, string>;
   /** SHA-256 over the sorted `sources`. Intent files name this to say what they were reviewed against. */
   digest: string;
+  /**
+   * SHA-256 over what a review depends on: parts, symbols, pins, nets, net classes, repeated sheets, rules and
+   * stackup. Moving parts or redrawing wires leaves it unchanged, so a review survives them.
+   */
+  facts: string;
   parts: CircuitPart[];
   nets: CircuitNet[];
   wires: CircuitWire[];

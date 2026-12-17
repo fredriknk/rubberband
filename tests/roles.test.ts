@@ -108,5 +108,7 @@ test('crowding reduces schematic and row pressure while electrical role pulls ke
   assert.equal(groupingPressure('strong', crowded), groupingPressure('strong', open));
   const b = board([part('R1'), part('R2')]);
   const placeWith = (grouping: number) => place({ board: b, start: b.starts.human, seed: 5, settings: { grouping }, pinned: [false, false] });
-  assert.deepEqual(placeWith(0), placeWith(1));
+  const [off, on] = [placeWith(0), placeWith(1)];
+  assert.deepEqual(on.grouping?.forces, { links: 0, wishes: 0, near: 0, sheets: 0 });
+  assert.deepEqual({ ...off, grouping: undefined }, { ...on, grouping: undefined });
 });

@@ -143,8 +143,8 @@ export interface Question {
 export interface Intent {
   format: typeof INTENT_FORMAT;
   version: typeof INTENT_VERSION;
-  /** `Circuit.digest` this was reviewed against, with its sources to say what changed. */
-  circuit: { name: string; digest: string; sources?: Record<string, string> };
+  /** The circuit this was reviewed against. `facts` decides whether the review still holds, `sources` says which file changed. */
+  circuit: { name: string; digest: string; facts?: string; sources?: Record<string, string> };
   generator?: { provider: string; model?: string; prompt?: string };
   claims: Claim[];
   questions?: Question[];
@@ -185,6 +185,8 @@ export interface CompiledIntent {
   owners: { claim: string; part: number; pad: number; targets: PadRef[]; priority: Priority; targetMm?: number; toleranceMm?: number }[];
   /** Assignments the designer rejected. Heuristics must not bring them back. */
   rejectedOwners: { claim: string; part: number; pad: number; targets: PadRef[] }[];
+  /** Groups the designer rejected, so heuristics do not pull the same parts together. */
+  rejectedGroups: { claim: string; parts: number[] }[];
   groups: { claim: string; name: string; parts: number[]; anchor?: number; parent?: string; cohesion: 'tight' | 'normal' | 'loose'; rigid: boolean; priority: Priority }[];
   relations: { claim: string; relation: 'near' | 'apart'; a: { part: number; pad?: number }; b: { part: number; pad?: number }; priority: Priority; targetMm?: number; toleranceMm?: number }[];
   /** Accepted claims of kinds that only checks and reports read, unchanged. */

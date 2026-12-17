@@ -13,6 +13,11 @@ export const sidecar = (board: string, ext: string) => board.replace(/\.[^.\\/]+
 export const hash = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
 export const digest = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 
+/** Ignores the order of keys, so reformatting a file changes nothing. */
+export const canonicalDigest = (data: unknown) => digest(sorted(data));
+const sorted = (x: unknown): unknown => Array.isArray(x) ? x.map(sorted) : x && typeof x === 'object'
+  ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => [k, sorted(v)])) : x;
+
 export function atomicWrite(file: string, data: string) {
   const tmp = file + '.' + randomUUID() + '.tmp';
   try {

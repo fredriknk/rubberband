@@ -62,6 +62,7 @@ const SOLID = 0.5;              // progress at which parts are full size
 const GRID = 0.1;               // mm, final placement grid
 const MOVES_PER_TICK = 300;     // local moves tried per settle tick
 const DECAP_WEIGHT = 0.6;
+const REVIEWED_PULL = 0.55;      // default grouping strength, and the least a reviewed link keeps when grouping is relaxed
 const JAM_COST = 40;            // mm of band length worth giving up per mm of overlap removed
 const ROUTING_SPACE_COST = 18;   // mm of band length worth giving up per mm of routing space
 const D2R = Math.PI / 180;
@@ -78,7 +79,7 @@ interface Body {
 }
 type Position = Pick<Body, 'cx' | 'cy' | 'rot'>;
 type Spot = Position & { cost: number; quad: Pt[]; pins?: Pt[][] };
-interface Link { net: string; a: PadRef; b: PadRef; kind: 'signal' | 'decap'; strength?: number }
+interface Link { net: string; a: PadRef; b: PadRef; kind: 'signal' | 'decap'; strength?: number; reviewed?: boolean }
 interface Seg { net: string; a: Pt; b: Pt }
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
@@ -131,6 +132,7 @@ export class Sim {
   private readonly roleLinks: Link[];
   private readonly rolesOff: Set<number>;
   private readonly roleWishes: boolean;
+  private readonly softWishes: number;
   private readonly antennaRails: Set<number>;
   private fill: number[] = [];
   private owners = new Map<string, NonNullable<Board['schematic']>['owners'][number]>();
@@ -154,8 +156,9 @@ export class Sim {
     this.mounting = projection.members.map(g => g.some(i => compiled.detected[i]?.role === 'mounting-hole'));
     this.roleLinks = roleLinks(projection.source, compiled.detected, composition);
     this.rolesOff = new Set(projection.members.flatMap((g, i) => g.every(j => compiled.detected[j]?.role === 'none') ? [i] : []));
-    this.roleWishes = compiled.soft.some(r => r.strength);
-    if (this.roleLinks.length || this.roleWishes) this.params.grouping = 0.55;
+    this.softWishes = compiled.soft.filter(r => r.strength).length;
+    this.roleWishes = this.softWishes > 0;
+    if (this.roleLinks.length || this.roleWishes || board.intent?.grouping) this.params.grouping = REVIEWED_PULL;
     this.antennaRails = new Set(compiled.antennas.filter(a => compiled.parts[a.part].rails?.some(r => a.rails.includes(r)))
       .map(a => projection.map[a.part]));
     if (compiled.active) {
@@ -223,6 +226,11 @@ export class Sim {
     this.rnd = Math.random;
     this.poses = [];
     this.restart(start, seed);
+  }
+
+  /** What the grouping strength acts on. All zero means it has no effect. */
+  get groupingForces() {
+    return { links: this.roleLinks.length, wishes: this.softWishes, near: this.board.schematic?.near.length ?? 0, sheets: this.board.schematic?.sheets.length ?? 0 };
   }
 
   /** Restart ghost-to-solid from the current poses. */
@@ -518,10 +526,11 @@ export class Sim {
     const grouping = this.owners.size ? this.groupingStrength() : 0;
     const roleStrength = this.groupingStrength();
     const rolePins = new Set<string>();
-    if (roleStrength) for (const link of this.roleLinks) {
-      const key = link.a.part + ':' + link.a.pad;
-      rolePins.add(key);
-      this.decaps.push({ ...link, strength: roleStrength * link.strength! });
+    for (const link of this.roleLinks) {
+      const strength = link.reviewed ? Math.max(roleStrength, REVIEWED_PULL) : roleStrength;
+      if (!strength) continue;
+      rolePins.add(link.a.part + ':' + link.a.pad);
+      this.decaps.push({ ...link, strength: strength * link.strength! });
     }
     const preference = this.diag * grouping / Math.max(0.000001, 1 - grouping);
     const big = [...netPads(parts)].filter(([net, p]) => p.length > MAX_SIGNAL_PADS && !isGround(net));

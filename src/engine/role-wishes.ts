@@ -3,6 +3,7 @@ import type { WishRule } from './constraints.ts';
 import type { PadRef } from './geometry.ts';
 import type { Board } from './types.ts';
 import type { PartRole } from './roles.ts';
+import type { CompiledIntent, Priority } from './intent.ts';
 
 export function roleLinks(source: Board, roles: PartRole[], composition?: GroupComposition) {
   const offsets = source.parts.map(() => 0);
@@ -13,19 +14,38 @@ export function roleLinks(source: Board, roles: PartRole[], composition?: GroupC
   const mapped = (part: number, pad: number): PadRef => ({ part: composition?.map[part] ?? part, pad: pad + offsets[part] });
   return roles.flatMap((r, i) => (r.pins ?? []).flatMap(({ pad, target }) => {
     const a = mapped(i, pad), b = mapped(target.part, target.pad);
-    return a.part === b.part ? [] : [{ net: source.parts[i].pads[pad].net, a, b, kind: 'decap' as const, strength: r.strength ?? 1.8 }];
+    return a.part === b.part ? [] : [{ net: source.parts[i].pads[pad].net, a, b, kind: 'decap' as const, strength: r.strength ?? 1.8, reviewed: !!r.claim }];
+  })).concat((source.intent?.relations ?? []).flatMap(r => {
+    // Two pads on one net pull like any other band. Everything else becomes a wish between bodies.
+    if (!padLink(source, r)) return [];
+    const a = mapped(r.a.part, r.a.pad!), b = mapped(r.b.part, r.b.pad!);
+    return a.part === b.part ? [] : [{ net: source.parts[r.a.part].pads[r.a.pad!].net, a, b, kind: 'decap' as const, strength: pull[r.priority], reviewed: true }];
   }));
 }
 
+const pull: Record<Priority, number> = { required: 1.8, strong: 1.8, moderate: 1.4, weak: 0.65 };
+const wishStrength = (p: Priority) => p === 'required' ? 'strong' : p;
+const padLink = (board: Board, { relation, a, b }: CompiledIntent['relations'][number]) => relation === 'near' &&
+  a.pad !== undefined && b.pad !== undefined && board.parts[a.part].pads[a.pad].net === board.parts[b.part].pads[b.pad].net;
+
 export function roleWishes(board: Board, roles: PartRole[]): WishRule[] {
-  const wishes: WishRule[] = [], groups = new Map<number, number[]>(), rows = new Map<string, number[]>();
+  const wishes: WishRule[] = [], { intent } = board;
+  const grouped = new Set(intent?.groups.flatMap(g => g.parts)), groups = new Map<number, number[]>(), rows = new Map<string, number[]>();
   roles.forEach(({ role, group }, i) => {
     if (group !== undefined) groups.set(group, [...groups.get(group) ?? [], i]);
     if (role !== 'led' && role !== 'button') return;
     const p = board.parts[i], key = [role, p.side, p.footprint ?? p.value].join(':');
     rows.set(key, [...rows.get(key) ?? [], i]);
   });
-  for (const parts of groups.values()) if (parts.length > 1) wishes.push({ rule: 'groups', parts, compact: true, strength: 'strong' });
+  for (const found of groups.values()) {
+    const parts = found.filter(i => !grouped.has(i));
+    if (parts.length > 1 && !intent?.rejectedGroups.some(g => parts.every(i => g.parts.includes(i))))
+      wishes.push({ rule: 'groups', parts, compact: true, strength: 'strong' });
+  }
+  for (const g of intent?.groups ?? []) wishes.push({ rule: 'groups', name: g.name, parts: g.parts, compact: g.cohesion === 'tight',
+    strength: g.cohesion === 'loose' ? 'weak' : wishStrength(g.priority) });
+  for (const r of intent?.relations ?? []) if (!padLink(board, r))
+    wishes.push({ rule: r.relation, parts: [r.a.part, r.b.part], distance: r.targetMm ?? 1, strength: wishStrength(r.priority) });
   for (const indices of rows.values()) {
     if (indices.length < 2) continue;
     const poses = board.starts.human;

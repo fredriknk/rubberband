@@ -3,13 +3,16 @@ import { execFile } from 'node:child_process';
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { DEFAULT_PARAMS } from '../src/engine/sim.ts';
-import type { RefineOptions, SimParams } from '../src/engine/sim.ts';
+import type { RefineOptions, Sim, SimParams } from '../src/engine/sim.ts';
 import type { Diagnosis } from '../src/engine/diagnosis.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 import type { CompiledConstraints } from '../src/engine/constraints.ts';
 
 export interface PlaceJob { board: Board; start: Pose[]; seed: number; settings: Partial<SimParams>; pinned: boolean[]; compiled?: CompiledConstraints; refine?: Omit<RefineOptions, 'seed' | 'routingMargins'> }
-export interface Placement { diagnosis?: Diagnosis; poses: Pose[]; legal: boolean; length: number; crossings: number; cost: number }
+export interface Placement {
+  /** What the grouping strength acted on, and every attempt in order. The last one counts; strength 0 after a higher one is a fallback. */
+  grouping?: { forces: Sim['groupingForces']; attempts: { strength: number; antennaMargins: boolean; legal: boolean }[] };
+  diagnosis?: Diagnosis; poses: Pose[]; legal: boolean; length: number; crossings: number; cost: number }
 
 export function simSettings(list: string): Partial<SimParams> {
   return Object.fromEntries(list.split(',').filter(Boolean).map(setting => {

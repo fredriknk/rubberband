@@ -10,6 +10,8 @@ export interface PartRole {
   pins?: { pad: number; target: PadRef }[];
   group?: number;
   strength?: number;
+  /** The reviewed claim that decided the pins. */
+  claim?: string;
 }
 
 const cap = (p: Part) => /^C\d/i.test(p.ref) && p.pads.length === 2;
@@ -121,14 +123,21 @@ export function partRoles(board: Board, overrides = roleOverrides(board)): PartR
 
   const load = new Map<string, number>();
   const hints = new Map(board.schematic?.owners.map(h => [h.part + ':' + h.pin, h]));
-  const caps = parts.map((_, i) => i).filter(i => cap(parts[i]) && ['other', 'decoupling'].includes(roles[i].role))
+  const rejected = new Set(board.intent?.rejectedOwners.flatMap(r => r.targets.map(t => [r.part, r.pad, t.part, t.pad].join(':'))));
+  for (const { claim, part, pad, targets, priority } of board.intent?.owners ?? []) {
+    const target = choose(part, pad, targets)!, key = target.part + ':' + target.pad;
+    load.set(key, (load.get(key) ?? 0) + 1);
+    roles[part] = { role: 'decoupling', reason: 'reviewed intent', group: roles[part].group, claim,
+      pins: [...(roles[part].claim ? roles[part].pins! : []), { pad, target }], strength: { required: 1.8, strong: 1.8, moderate: 1.4, weak: 0.65 }[priority] };
+  }
+  const caps = parts.map((_, i) => i).filter(i => !roles[i].claim && cap(parts[i]) && ['other', 'decoupling'].includes(roles[i].role))
     .sort((a, b) => capacitance(parts[a].value) - capacitance(parts[b].value));
   for (const i of caps) {
     const p = parts[i], g = p.pads.findIndex(q => ground(board, q.net));
     if (g < 0) continue;
     const pad = 1 - g, name = p.pads[pad].net, hint = hints.get(i + ':' + pad);
     if (!name || ground(board, name) || (!hint && !isSupply(name) && overrides[i] !== 'decoupling')) continue;
-    const pins = on(name).filter(q => chip(parts[q.part]) && overrides[q.part] !== 'none');
+    const pins = on(name).filter(q => chip(parts[q.part]) && overrides[q.part] !== 'none' && !rejected.has([i, pad, q.part, q.pad].join(':')));
     const preferred = hint ? pins.filter(q => q.part === hint.owner && (hint.ownerPin === undefined || q.pad === hint.ownerPin)) : [];
     const target = choose(i, pad, preferred.length ? preferred : pins, load);
     if (!target) continue;
