@@ -11,7 +11,8 @@ import { roleLinks, roleWishes } from '../src/engine/role-wishes.ts';
 import { Sim } from '../src/engine/sim.ts';
 import type { Board, Pad, Part, Pose } from '../src/engine/types.ts';
 import { place } from '../scripts/place-worker.ts';
-import { applyReview } from '../scripts/intent-review.ts';
+import { applyReview, mergeReview } from '../scripts/intent-review.ts';
+import { reviewer } from '../src/engine/review-intent.ts';
 import { layoutMeasures, rankProfile } from '../scripts/profiles.ts';
 import { compileConstraints } from '../src/engine/constraints.ts';
 import { effectiveChecks, routedIntentReport, scoreRoutedIntent } from '../scripts/routed-intent.ts';
@@ -104,6 +105,26 @@ test('rejected owners stay away, overrides stay in force, and proposals do nothi
   assert.equal(off.intent.diagnostics[0].code, 'overridden');
 });
 
+test('simulator fallbacks and schematic hints skip rejected capacitor pins', () => {
+  const b = design();
+  b.schematic = { owners: [{ part: 2, pin: 0, owner: 0, ownerPin: 0 }], near: [], sheets: [] };
+  const rejected = ['u1', 'u2'].flatMap(u => ['1', '4'].map(p => owns('c1', u, p, { id: u + p, decision: 'rejected' })));
+  for (const large of [false, true]) {
+    if (large) for (let i = 0; i < 30; i++) {
+      b.parts.push(part('tp' + i, 'TP' + i, [pad('1', 'VDD')]));
+      b.starts.human.push(at(20, 20));
+    }
+    const bands = (claims: Claim[]) => {
+      const compiled = compileIntent(b, circuitOf(b), intent(...claims), { grouping: true });
+      assert.deepEqual(intentErrors(compiled), []);
+      return new Sim({ ...b, intent: compiled }, b.starts.human).bands().filter(r => r.kind === 'decap' && r.a.part === 2);
+    };
+    assert.ok(bands([]).some(r => r.b.part === 0 && r.b.pad === 0));
+    assert.ok(bands(rejected.slice(0, 1)).every(r => r.b.part !== 0 || r.b.pad !== 0));
+    assert.deepEqual(bands(rejected), []);
+  }
+});
+
 test('claims that no longer fit the circuit are errors', () => {
   const b = design(), circuit = circuitOf(b);
   assert.deepEqual(codes(b, owns('c1', 'u2', '3')), ['net-mismatch']);
@@ -132,14 +153,65 @@ test('repeated pad numbers need a pad UUID or an explicit choice', () => {
   assert.deepEqual(one.owners[0].targets.map(t => t.pad), [3]);
 });
 
+test('a known mismatching pad UUID cannot resolve by number or geometry', () => {
+  const b = design();
+  b.parts[1].pads[0].id = 'circuit-pad';
+  const circuit = circuitOf(b);
+  const review = intent(owns('c2', 'u2', '1', { target: { partId: 'u2', pad: '1', padId: 'circuit-pad' } }));
+  b.parts[1].pads[0].id = 'other-pad';
+  const [error] = intentErrors(compileIntent(b, circuit, review));
+  assert.equal(error.code, 'board-mismatch');
+  assert.match(error.message, /pad UUID/);
+  delete b.parts[1].pads[0].id;
+  assert.deepEqual(intentErrors(compileIntent(b, circuit, review)), []);
+});
+
 test('groups form a tree with one group per part at each level, and replace heuristic groups', () => {
   const b = design();
   const group = (id: string, members: string[], more = {}): Claim => ({ id, kind: 'group', name: id, decision: 'accepted', evidence, members, ...more });
   assert.deepEqual(codes(b, group('a', ['u1', 'c1', 'c2']), group('b', ['u1', 'c1'], { parent: 'a' })), []);
   assert.deepEqual(codes(b, group('a', ['u1', 'c1']), group('b', ['u2', 'c1'])), ['overlap']);
   assert.ok(codes(b, group('a', ['u1', 'c1'], { parent: 'b' }), group('b', ['u2', 'c2'], { parent: 'a' })).every(c => c === 'cyclic-parent'));
-  const on = { ...b, intent: compileIntent(b, circuitOf(b), intent(group('a', ['u1', 'c1'], { cohesion: 'tight' }))) };
+  const review = intent(group('a', ['u1', 'c1'], { cohesion: 'tight' }), owns('c2', 'u2'));
+  const withGrouping = (grouping: boolean) => ({ ...b, intent: compileIntent(b, circuitOf(b), review, { grouping }) });
+  const on = withGrouping(true), off = withGrouping(false);
   assert.deepEqual(roleWishes(on, [{ role: 'power-stage', reason: '', group: 0 }, { role: 'other', reason: '' }, { role: 'power-stage', reason: '', group: 0 }]).map(w => w.name), ['a']);
+  assert.deepEqual(roleWishes(off, partRoles(off)).filter(w => w.name === 'a'), []);
+  assert.ok(roleLinks(off, partRoles(off)).some(l => l.reviewed && l.a.part === 3 && l.b.part === 1));
+});
+
+test('review decisions use claim IDs even for claims about the same relationship', () => {
+  const b = design(), circuit = circuitOf(b);
+  const rail: Claim = { id: 'rail', kind: 'power', decision: 'accepted', evidence, priority: 'required',
+    net: 'VDD', purpose: 'supply', width: { minimumMm: 1 }, source: { partId: 'u1', pad: '1' } };
+  const branch: Claim = { ...rail, id: 'branch', width: { minimumMm: 0.2 }, source: { partId: 'u2', pad: '1' } };
+  const keepAway: Claim = { id: 'isolate', kind: 'isolation', decision: 'accepted', evidence,
+    nets: ['VDD'], from: ['GND'], purpose: 'noise', distanceMm: 1 };
+  const alternative: Claim = { ...keepAway, id: 'more-room', decision: 'deferred', distanceMm: 2 };
+  const review = intent(rail, branch, keepAway, alternative);
+  const actions = reviewer(review, circuit);
+  actions.decide(branch, 'deferred');
+  actions.edit(keepAway, { ...keepAway, distanceMm: 1.5 });
+  assert.deepEqual(Object.fromEntries(review.claims.map(c => [c.id, c.decision])),
+    { rail: 'accepted', branch: 'deferred', isolate: 'accepted', 'more-room': 'deferred' });
+  for (const fresh of [
+    { ...branch, id: 'new-width', source: rail.source, decision: 'proposed' as const },
+    { ...branch, id: 'new-terminal', width: rail.width, decision: 'proposed' as const },
+  ]) assert.ok(mergeReview(intent(fresh), circuit, intent(rail)).claims.some(c => c.id === fresh.id));
+  assert.deepEqual(mergeReview(intent(branch), circuit, intent(rail)).claims.map(c => [c.id, c.decision]),
+    [['branch', 'accepted'], ['rail', 'accepted']]);
+});
+
+test('editing a capacitor owner carries its ID forward and keeps rejected assignments', () => {
+  const b = design(), circuit = circuitOf(b);
+  const owner = owns('c1', 'u1');
+  const rejected = owns('c1', 'u2', '1', { decision: 'rejected' });
+  const review = intent(owner, rejected);
+  reviewer(review, circuit).edit(owner, { ...owner, target: { partId: 'u2', pad: '4' } });
+  const proposals = intent({ ...owner, id: 'old-pin', decision: 'proposed' }, { ...rejected, id: 'rejected-pin', decision: 'proposed' });
+  const retained = mergeReview(proposals, circuit, review).claims;
+  assert.deepEqual(retained.map(c => [c.id, c.decision]), [[owner.id, 'accepted'], [rejected.id, 'rejected']]);
+  assert.equal(retained[0].kind === 'decoupling' && retained[0].target.pad, '4');
 });
 
 test('differential paths need both polarities and connected parts', () => {
@@ -153,6 +225,12 @@ test('differential paths need both polarities and connected parts', () => {
   assert.deepEqual(codes(b, pair(path)), ['polarity']);
   assert.deepEqual(codes(b, pair({ ...path, through: ['c1'] }, minus)), ['path']);
   assert.deepEqual(codes(b, pair({ ...path, to: { partId: 'j1', pad: '2' } }, minus)), ['net-mismatch']);
+  const claim = pair(path, minus);
+  assert.equal(claim.kind, 'interface');
+  const withReference = (referenceNet: string) => effectiveChecks(compileIntent(b, circuitOf(b), intent({
+    ...claim, impedance: { mode: 'differential', targetOhm: 90, toleranceOhm: 9, referenceNet },
+  })));
+  assert.notDeepEqual(withReference('GND'), withReference('S1'));
 });
 
 test('the schema rejects unknown versions, keys and numbers, and names the claim', () => {

@@ -70,12 +70,22 @@ export function mergeReview(proposal: Intent, circuit: Circuit, previous?: Inten
     throw new Error('The proposals are stale. Analyze the current circuit before reviewing.' + changedSources(proposal, circuit));
   const saved = previous ? recheckReview(previous, circuit) : undefined;
   const memory = saved?.claims ?? [], claims: Claim[] = proposalsOnly ? [] : [...memory];
+  const byClaim = new Map(memory.map(c => [c.id, c]));
   const pairs = new Map(memory.map(c => [relationship(c), c]));
-  const selected = new Map(memory.filter(c => c.decision === 'accepted').map(c => [subject(c), c]));
+  const selected = new Map(memory.filter(c => c.kind === 'decoupling' && c.decision === 'accepted').map(c => [subject(c), c]));
   const remap = new Map<string, string>();
   const used = new Set(memory.map(c => c.id));
   for (const original of proposal.claims) {
-    const old = pairs.get(relationship(original)) ?? selected.get(subject(original));
+    if (decided(original)) {
+      if (!proposalsOnly) {
+        const i = claims.findIndex(c => c.id === original.id);
+        if (i === -1) claims.push(original);
+        else claims[i] = original;
+        used.add(original.id);
+      }
+      continue;
+    }
+    const old = byClaim.get(original.id) ?? pairs.get(relationship(original)) ?? selected.get(subject(original));
     if (old) { remap.set(original.id, old.id); continue; }
     let id = original.id;
     while (used.has(id)) id = stableId(original.kind, id + relationship(original));
@@ -149,10 +159,10 @@ export function reviewer(intent: Intent, circuit: Circuit) {
     q.decision = 'answered';
   };
   const deferQuestion = (q: Question) => { q.decision = 'deferred'; delete q.answer; };
-  const save = (claim: Claim, decision: Claim['decision'], reason: string, original?: Claim, replaceOwner = false) => {
+  const save = (claim: Claim, decision: Claim['decision'], reason: string) => {
     const c = refreshLabel({ ...claim, decision, evidence: [...claim.evidence, { source: 'designer', reason }] }, parts);
-    const removed = new Set(intent.claims.filter(p => p.id === original?.id || relationship(p) === relationship(c) ||
-      (replaceOwner && p.decision === 'accepted' || decision === 'accepted' && c.kind === 'decoupling' && p.decision === 'proposed') &&
+    const removed = new Set(intent.claims.filter(p => p.id === c.id ||
+      (decision === 'accepted' && c.kind === 'decoupling' && p.decision === 'proposed') &&
       subject(p) === subject(c)).map(p => p.id));
     const claims = [...intent.claims.filter(p => !removed.has(p.id)), c];
     checkedIntent({ ...intent, claims });
@@ -173,22 +183,25 @@ export function reviewer(intent: Intent, circuit: Circuit) {
   };
   const setDecision = (claim: Claim, decision: Claim['decision']) => {
     const current = intent.claims.find(c => c.id === claim.id);
-    if (current && current.decision !== decision) save(current, decision, 'Decision recorded in review.', current);
+    if (current && current.decision !== decision) save(current, decision, 'Decision recorded in review.');
   };
-  const assignOwner = (capacitor: Terminal, target: Terminal, net: string) => {
+  const assignOwner = (capacitor: Terminal, target: Terminal, net: string, claimId?: string) => {
     const c: DecouplingClaim = { id: '', kind: 'decoupling', decision: 'accepted', capacitor, target, net, evidence: [] };
     c.id = proposalId(c);
-    const current = intent.claims.find(p => relationship(p) === relationship(c));
-    if (current?.decision === 'accepted') return current.id;
-    const previous = intent.claims.find(p => p.kind === 'decoupling' && p.decision === 'accepted' && subject(p) === subject(c));
-    const replacement = { ...(current?.kind === 'decoupling' ? current : c) };
-    if (previous?.kind === 'decoupling') {
-      if (previous.priority !== undefined) replacement.priority = previous.priority;
-      if (previous.targetMm !== undefined) replacement.targetMm = previous.targetMm;
-      if (previous.toleranceMm !== undefined) replacement.toleranceMm = previous.toleranceMm;
+    const samePad = (a: Terminal, b: Terminal) => a.partId === b.partId && a.pad === b.pad &&
+      (!a.padId || !b.padId || a.padId === b.padId) && !!a.equivalent === !!b.equivalent;
+    const previous = claimId === undefined && intent.claims.find((p): p is DecouplingClaim =>
+      p.kind === 'decoupling' && p.decision === 'accepted' && samePad(p.capacitor, capacitor));
+    const current = previous || intent.claims.find((p): p is DecouplingClaim => p.kind === 'decoupling' &&
+      (claimId === undefined ? p.id === c.id && p.decision === 'proposed' : p.id === claimId && p.decision !== 'rejected'));
+    if (current) {
+      if (current.decision === 'accepted' && samePad(current.target, target) && current.net === net) return current.id;
+      save({ ...current, capacitor, target, net }, 'accepted', 'Supply pin assigned by the designer.');
+      return current.id;
     }
-    save(replacement, 'accepted', 'Supply pin assigned by the designer.', current, true);
-    return current?.id ?? c.id;
+    while (intent.claims.some(p => p.id === c.id)) c.id = stableId(c.kind, c.id);
+    save(c, 'accepted', 'Supply pin assigned by the designer.');
+    return c.id;
   };
   const owner = (value: string) => {
     const { capacitor, target, net } = ownerTerminals(value, circuit);
@@ -197,7 +210,7 @@ export function reviewer(intent: Intent, circuit: Circuit) {
   const edit = (original: Claim, raw: unknown) => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Enter a complete claim as JSON.');
     const c = checkedIntent({ ...intent, claims: [{ ...raw, id: original.id, decision: 'proposed' }] }).claims[0];
-    save(c, 'accepted', 'Claim edited by the designer.', original);
+    save(c, 'accepted', 'Claim edited by the designer.');
   };
   return { decide: setDecision, owner, assignOwner, answer, deferQuestion, edit };
 }

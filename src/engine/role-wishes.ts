@@ -33,7 +33,8 @@ const padLink = (board: Board, { relation, a, b }: CompiledIntent['relations'][n
 
 export function roleWishes(board: Board, roles: PartRole[]): WishRule[] {
   const wishes: WishRule[] = [], { intent } = board;
-  const grouped = new Set(intent?.groups.flatMap(g => g.parts)), groups = new Map<number, number[]>(), rows = new Map<string, number[]>();
+  const reviewed = intent?.grouping ? intent.groups : [];
+  const grouped = new Set(reviewed.flatMap(g => g.parts)), groups = new Map<number, number[]>(), rows = new Map<string, number[]>();
   roles.forEach(({ role, group }, i) => {
     if (group !== undefined) groups.set(group, [...groups.get(group) ?? [], i]);
     if (role !== 'led' && role !== 'button') return;
@@ -45,7 +46,7 @@ export function roleWishes(board: Board, roles: PartRole[]): WishRule[] {
     if (parts.length > 1 && !intent?.rejectedGroups.some(g => parts.every(i => g.parts.includes(i))))
       wishes.push({ rule: 'groups', parts, compact: true, strength: 'strong' });
   }
-  for (const g of intent?.groups ?? []) wishes.push({ rule: 'groups', name: g.name, parts: g.parts, compact: g.cohesion === 'tight',
+  for (const g of reviewed) wishes.push({ rule: 'groups', name: g.name, parts: g.parts, compact: g.cohesion === 'tight',
     strength: g.cohesion === 'loose' ? 'weak' : wishStrength(g.priority) });
   for (const r of intent?.relations ?? []) if (!padLink(board, r))
     wishes.push({ rule: r.relation, parts: [r.a.part, r.b.part], distance: r.targetMm ?? 1, strength: wishStrength(r.priority) });

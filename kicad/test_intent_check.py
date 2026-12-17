@@ -256,6 +256,61 @@ class IntentCheckTests(unittest.TestCase):
         self.assertAlmostEqual(details(result, "uncoupled")[0]["measuredMm"], 0)
         self.assertIn("end-to-end", details(result, "impedance")[0]["reason"])
 
+    def test_impedance_needs_saved_reference_copper_under_each_track(self):
+        board, rule = pair()
+        board.SetCopperLayerCount(2)
+        ground = pcbnew.NETINFO_ITEM(board, "GND")
+        board.Add(ground)
+        rule.update(geometry=[dict(layer="F.Cu", widthMm=0.2, gapMm=0.35, source="Fabricator")],
+                    impedance=dict(mode="differential", targetOhm=90, toleranceOhm=9, referenceNet="GND"))
+        absent, = self.saved(board, rule)
+        self.assertEqual(absent["status"], "unknown")
+        self.assertIn("GND", absent["reason"])
+        for name, box in (("partial", (2, 7, 9, 10)), ("rest", (9, 7, 16, 10))):
+            zone = add_zone(board, "GND", name, [B], 0, box)
+            zone.SetFilledPolysList(B, zone.Outline())
+            zone.SetIsFilled(True)
+            result, = self.saved(board, rule)
+            self.assertEqual(result["status"], "unknown" if name == "partial" else "passed", result["reason"])
+        board.SetCopperLayerCount(4)
+        nonadjacent, = self.saved(board, rule)
+        self.assertEqual(nonadjacent["status"], "unknown")
+
+    def test_copper_text_and_textbox_break_isolation(self):
+        for drawing in (pcbnew.PCB_TEXT, pcbnew.PCB_TEXTBOX):
+            with self.subTest(drawing=drawing):
+                board = board_with_pads(("FB", 5, 6, False), ("FB", 15, 6, False))
+                track(board, "FB", (5, 6), (15, 6))
+                label = drawing(board)
+                label.SetLayer(F)
+                label.SetText("X")
+                label.SetTextSize(point(1, 1))
+                label.SetTextThickness(pcbnew.FromMM(0.15))
+                if drawing is pcbnew.PCB_TEXTBOX:
+                    label.SetStart(point(9, 5))
+                    label.SetEnd(point(12, 8))
+                else:
+                    label.SetPosition(point(10, 6))
+                board.Add(label)
+                rule = claim("isolation", nets=["FB"], distanceMm=1, purpose="noise")
+                result, = self.saved(board, rule)
+                self.assertEqual(result["status"], "failed", result)
+                self.assertTrue(any(p["type"] == "graphic" for e in details(result, "clearance") for p in e["copper"]))
+
+    def test_isolation_is_unknown_when_a_copper_drawing_cannot_be_measured(self):
+        board = board_with_pads(("FB", 5, 6, False), ("FB", 15, 6, False))
+        track(board, "FB", (5, 6), (15, 6))
+        label = pcbnew.PCB_TEXT(board)
+        label.SetText("X")
+        label.SetLayer(F)
+        label.SetPosition(point(10, 6))
+        board.Add(label)
+        rule = claim("isolation", nets=["FB"], distanceMm=1, purpose="noise")
+        with patch.object(pcbnew.PCB_TEXT, "TransformShapeToPolygon", side_effect=NotImplementedError):
+            result, = self.saved(board, rule)
+        self.assertEqual(result["status"], "unknown")
+        self.assertIn("copper drawing on F.Cu could not be measured", result["reason"])
+
     def test_swapped_and_open_paths_fail_before_matching(self):
         for setup, reason in (({"swap": True}, "swapped"), ({"opened": True}, "Open path")):
             with self.subTest(setup=setup):
@@ -350,6 +405,7 @@ class IntentCheckTests(unittest.TestCase):
         result = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(result["board"], sha256(before).hexdigest())
         self.assertEqual(result["intent"], document()["digest"])
+        self.assertEqual(result["intentSha256"], sha256(self.intent_path.read_bytes()).hexdigest())
         self.assertEqual([r["status"] for r in result["rows"]], ["passed", "unknown"])
         self.assertEqual(self.board_path.read_bytes(), before)
 
@@ -375,6 +431,7 @@ class IntentCheckTests(unittest.TestCase):
         result = json.loads(stdout.getvalue())
         self.assertGreater(result["violations"], 0)
         self.assertEqual(result["intent"][0]["status"], "passed")
+        self.assertEqual(result["intentSha256"], sha256(self.intent_path.read_bytes()).hexdigest())
         self.assertEqual(result["intent"], intent_check.report(out, document(minimum))["rows"])
 
 

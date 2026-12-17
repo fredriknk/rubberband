@@ -223,7 +223,7 @@ The terminal shows the affected parts and pads, evidence, confidence, and what e
 
 Use `--owner C7=U2.14` to assign a capacitor to a specific supply pin. References must be unique. Use a footprint UUID in place of a repeated reference. For repeated pad numbers, append `@PAD_UUID`, as in `U2.14@PAD_UUID`. You can also specify the capacitor pad explicitly, as in `C7.1=U2.14`.
 
-Use the same reviewed output file on subsequent runs. Existing decisions carry forward by relationship, and an edited owner carries forward for that capacitor. A rejected assignment leaves a different supply pin available for review. When circuit facts change, review keeps decisions that still compile and defers invalid decisions with an explanation. Pass `--reviewed myboard.intent.json` to analysis to hide suggestions covered by saved decisions.
+Use the same reviewed output file on subsequent runs. Review edits update the selected claim by ID. New proposals are matched to existing decisions, and an edited owner carries forward for that capacitor. A rejected assignment stays rejected and leaves a different supply pin available for review. When circuit facts change, review keeps decisions that still compile and defers invalid decisions with an explanation. Pass `--reviewed myboard.intent.json` to analysis to hide suggestions covered by saved decisions.
 
 In the browser editor, use **Open board** to select the board, circuit and intent JSON files together. You can also drop the files onto the editor, or use **Load design intent** under **Project files** for a board that is already open. The files stay local. To review new proposals after reanalysis, load them into the same board session or load your saved review first.
 
@@ -246,7 +246,9 @@ node scripts/blocks.ts board.json my.kicad_pcb runs/repeated @intent
 
 The route report shows placement estimates and measurements from the routed board for each claim. **Verified** means every required claim passed a routed check. Required claims with missing or unsupported checks keep the result unverified, even if the placement estimate passed. Routing moves no parts, so layouts that already miss fewer required distances are routed first. KiCad faults are reported separately and take precedence when ranking routes. Required checks break ties in KiCad faults in every profile. Optional checks affect ranking in the `intent` profile.
 
-Repeat the original `route-score.ts` command with `--resume` to use the saved reviewed snapshot. Changes to reviewed input require a new run directory. The route cache can reuse saved copper for a new check on a single-fanout route.
+Repeat the original `route-score.ts` command with `--resume` to use the saved reviewed snapshot. Changes to reviewed input require a new run directory. Cached and resumed measurements are reused only when the saved board matches the board that was scored. The route cache can reuse saved copper for a new check on a single-fanout route. Routing and routed checks also use constraints embedded in the board JSON when no constraints file applies.
+
+An impedance claim that names a reference net stays unknown unless the checker confirms filled copper on an adjacent layer beneath the routed tracks.
 
 ## Repeated sheets
 

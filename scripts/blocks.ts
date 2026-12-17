@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { arrange, bandLength, blockBoard, grids, stamp, trimBlock } from '../src/engine/blocks.ts';
 import type { Block, Grid } from '../src/engine/blocks.ts';
 import type { Pose } from '../src/engine/types.ts';
-import { intentFiles, intentFlags, loadBoard, reviewedIntent, writeIntentSnapshot } from './board.ts';
+import { intentFiles, intentFlags, loadBoard, reviewedIntent, routingConstraints, writeIntentSnapshot } from './board.ts';
 import { CORES, Pool, simSettings } from './pool.ts';
 import { findRoughRouter, rank } from './rough.ts';
 import { scramble } from './scramble.ts';
@@ -33,7 +33,8 @@ const number = (name: 'tries' | 'most' | 'keep' | 'gap' | 'widest' | 'jobs') => 
 const tries = number('tries'), most = number('most'), keep = number('keep'), gap = number('gap'), widest = number('widest');
 const pool = new Pool(number('jobs'));
 const requested = intentFiles(v), intended = requested && reviewedIntent(requested);
-const { board, pinned: locked, compiled } = loadBoard(json, constraintsFile(pcb, v), [], false, undefined, intended);
+const constraints = constraintsFile(pcb, v);
+const { board, pinned: locked, compiled } = loadBoard(json, constraints, [], false, undefined, intended);
 const copies = [...board.repeats ?? []].sort((a, b) => b.length * b[0].length - a.length * a[0].length)[0];
 if (!copies) throw new Error('no repeated sheet on this board; export it again if the JSON is old');
 const settings = simSettings(v.set);
@@ -51,7 +52,8 @@ if (intended) {
 }
 mkdirSync(out, { recursive: true });
 const intent = intended && writeIntentSnapshot(out, intended, board.intent!, [json, pcb]);
-const routing = createRouting(out, pcb, v, { intent });
+const limits = routingConstraints(out, board, constraints, [json, pcb, ...intended ? [intended.intent, intended.circuit] : []]);
+const routing = createRouting(out, pcb, { ...v, constraints: limits }, { intent });
 const pinned = locked.map((pin, i) => pin || repeated.has(i));
 const loose = pinned.map(p => !p);
 console.log(`${copies.length} copies of ${copies[0].map(i => board.parts[i].ref).join(' ')}`);

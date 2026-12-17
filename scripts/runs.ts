@@ -6,7 +6,7 @@ import { resolveCapacitorPins } from '../src/engine/roles.ts';
 import { boardArea } from '../src/engine/shrink.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
 import { compareRoutes, faults, isFaultFree } from './ranking.ts';
-import { atomicWrite, digest, hash, protectInput, readJson, safeError, writeJson } from './routing.ts';
+import { atomicWrite, digest, hash, protectInput, readJson, routeBoardMatches, safeError, writeJson } from './routing.ts';
 import type { RoutingResult } from './routing.ts';
 import type { Placement } from './pool.ts';
 import { verificationLine, widthRoutingLine } from './routed-intent.ts';
@@ -14,6 +14,7 @@ import type { routedIntentReport } from './routed-intent.ts';
 import type { intentMetadata } from './board.ts';
 import type { Criterion } from './rough.ts';
 import type { RouteAttempt } from './adaptive.ts';
+import { bestAttempt } from './adaptive.ts';
 import { tradeoffTable } from './profiles.ts';
 import type { LayoutRow } from './profiles.ts';
 
@@ -54,6 +55,8 @@ export interface Job {
   fullCpuSeconds?: number;
   attempts?: RouteAttempt[];
 }
+
+export const routedBoardName = (job: Job, fast: boolean) => job.name + (fast ? '-fast' : '-routed') + '.kicad_pcb';
 
 type Stage = 'placement' | 'screening' | 'full';
 type Status = 'running' | 'completed' | 'interrupted' | 'failed';
@@ -270,7 +273,25 @@ export function openRun(out: string, config: {
   };
   const placements = load<PlacementRecord[]>('placements.json', []);
   const screened = load<Job[]>('screened.json', []);
-  const results = load<Job[]>('results.json', []);
+  const saved = load<Job[]>('results.json', []);
+  const changed = (r: RoutingResult | undefined, file: string) =>
+    r && !r.failed && !r.rejected && !routeBoardMatches(path(file), r.boardSha256);
+  if (config.resume) {
+    const missing: RoutingResult = { failed: true, error: 'The saved routed board is missing or has changed.' };
+    for (const j of screened) if (changed(j.fast, routedBoardName(j, true))) delete j.fast;
+    for (const j of saved) if (j.attempts) {
+      let discarded = false;
+      for (const a of j.attempts) if (changed(a.result, a.board)) {
+        a.result = missing;
+        a.interrupted = true;
+        discarded = true;
+      }
+      const best = bestAttempt(j);
+      j.result = best?.result ?? (discarded ? missing : j.result?.failed ? j.result : undefined);
+      j.finishedSeconds = best?.finishedSeconds;
+    }
+  }
+  const results = config.resume ? saved.filter(j => j.attempts || !changed(j.result, routedBoardName(j, false))) : saved;
   const started = performance.now(), previous = manifest.elapsedSeconds;
   let svg = has('best/preview.svg') ? readFileSync(path('best/preview.svg')).toString('base64') : undefined;
   let intent: IntentLayout[] | undefined, layouts: LayoutReport | undefined, bestLayout: Job | null | undefined;

@@ -173,6 +173,7 @@ class CopperIndex:
         self.board = board
         self.layers = list(board.GetEnabledLayers().CuStack())
         self.by_layer, self.by_net = defaultdict(list), defaultdict(list)
+        self.unmeasured = defaultdict(set)
         self.parts = {uuid(f): f for f in board.GetFootprints()}
         self.pads = defaultdict(list)
         self._contacts = {}
@@ -198,10 +199,23 @@ class CopperIndex:
                             for i in range(shape.OutlineCount()):
                                 self.add(item, layer, "teardrop" if item.IsTeardropArea() else "pour",
                                          polygon=shape.Subset(i, i + 1))
-        drawings = list(board.GetDrawings()) + [g for fp in self.parts.values() for g in fp.GraphicalItems()]
+        drawings = list(board.GetDrawings())
+        for fp in self.parts.values():
+            drawings.extend(fp.GraphicalItems())
+            drawings.extend(g for g in fp.GetFields() if g.IsVisible())
         for item in drawings:
-            if item.GetLayer() in self.layers and isinstance(item, pcbnew.PCB_SHAPE):
-                self.add(item, item.GetLayer(), "graphic")
+            if isinstance(item, pcbnew.PCB_REFERENCE_IMAGE):
+                continue
+            for layer in self.layers:
+                if not item.IsOnLayer(layer):
+                    continue
+                try:
+                    if self.add(item, layer, "graphic"):
+                        continue
+                except (AttributeError, NotImplementedError, RuntimeError, TypeError):
+                    pass
+                net = str(item.GetNetname()) if hasattr(item, "GetNetname") else ""
+                self.unmeasured[layer].add(net)
 
     def add(self, item, layer, kind, trace=None, polygon=None):
         effective = None
@@ -229,6 +243,8 @@ class CopperIndex:
             copper = Copper(item, net, layer, kind, polygon, effective, effective.BBox(), trace)
             self.by_layer[layer].append(copper)
             self.by_net[net].append(copper)
+            return True
+        return False
 
     def contacts(self, net):
         if net not in self._contacts:

@@ -100,6 +100,7 @@ class DistanceChecks:
     def measure(self, claim):
         index = self.index
         owner = claim["kind"] == "decoupling"
+        connects = owner or claim["relation"] == "near"
         specs = (claim["capacitor"], claim["target"]) if owner else (claim["a"], claim["b"])
         parts = [index.parts.get(t["partId"]) for t in specs]
         names = [(p.GetReference() if p is not None else t["partId"]) + ("." + t["pad"] if "pad" in t else "")
@@ -115,8 +116,10 @@ class DistanceChecks:
         if all(ends):
             measured, a, b = min(((dist(xy(a.GetPosition()), xy(b.GetPosition())), a, b)
                                   for a in ends[0] for b in ends[1]), key=lambda pair: pair[0])
-            path = self.connection(a, b)
-            details += [self.pad_detail(a), self.pad_detail(b), path]
+            path = self.connection(a, b) if connects else None
+            details += [self.pad_detail(a), self.pad_detail(b)]
+            if path is not None:
+                details.append(path)
         else:
             measured, path = body_gap(*parts), None
             details.extend(dict(type="footprint", part=p.GetReference(), position=pos(xy(p.GetPosition()))) for p in parts)
@@ -127,7 +130,7 @@ class DistanceChecks:
         details.append(dict(type="distance", overTolerance=over, toleranceMm=claim.get("toleranceMm", 1.5), **values))
         if path is not None and path.get("status") == "failed":
             status, reason = "failed", reason + " " + path["reason"]
-        elif path is None and status == "passed":
+        elif connects and path is None and status == "passed":
             status, reason = "unknown", reason + " A copper connection needs two specified pads."
         elif path is not None and path["link"] != "track":
             reason += " " + path["reason"]

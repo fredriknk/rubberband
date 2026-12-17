@@ -24,7 +24,7 @@ export function moveGroups({ source, map, board, members }: GroupComposition, ro
     for (const i of parts) assigned.add(i);
   }
 
-  const claims = source.intent?.groups ?? [];
+  const claims = source.intent?.grouping ? source.intent.groups : [];
   const family = (id: string): number[] => claims.filter(g => g.parent === id).flatMap(g => [...g.parts, ...family(g.claim)]);
   for (const g of claims) {
     const parts = project([...g.parts, ...family(g.claim)]);

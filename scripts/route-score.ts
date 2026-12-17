@@ -7,7 +7,7 @@ import { aggregateDiagnostics, formatDiagnosis } from '../src/engine/diagnosis.t
 import { score } from '../src/engine/geometry.ts';
 import { alternatives, attemptDone, bestAttempt, budgetSpent, competitive, ordinaryBudget, recoverAttempts } from './adaptive.ts';
 import type { RouteAttempt } from './adaptive.ts';
-import { intentFiles, intentFlags, intentMetadata, loadBoard, readText, reviewedIntent, wishReport, writeIntentSnapshot } from './board.ts';
+import { intentFiles, intentFlags, intentMetadata, loadBoard, reviewedIntent, routingConstraints, wishReport, writeIntentSnapshot } from './board.ts';
 import { criticalWeights, withCriticalScore } from './critical.ts';
 import { compareRouteRequirements, compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
 import { CORES, Pool, routeLimit } from './pool.ts';
@@ -17,9 +17,9 @@ import type { LayoutRow } from './profiles.ts';
 import { scramble } from './scramble.ts';
 import { distinctLayouts, findRoughRouter, rank as roughRank, shortlist } from './rough.ts';
 import { printRoutedIntent, routedIntentReport } from './routed-intent.ts';
-import { boardInputs, canonicalDigest, constraintsFile, createRouting, preview, routingFlags, runScript, saveBest, sidecar, writeJson } from './routing.ts';
+import { boardInputs, constraintsFile, createRouting, intentSnapshotDigest, preview, routeBoardMatches, routingFlags, runScript, saveBest, sidecar, writeJson } from './routing.ts';
 import type { RouteMode } from './routing.ts';
-import { byFast, byFull, openRun, runDirectory, screen, winner } from './runs.ts';
+import { byFast, byFull, openRun, routedBoardName, runDirectory, screen, winner } from './runs.ts';
 import type { Job, PlacementRecord } from './runs.ts';
 
 const { values: v, positionals: [json, pcb, directory, extra] } = parseArgs({ allowPositionals: true, options: {
@@ -61,7 +61,8 @@ const most = number('most', v.most ?? (rough ? '12' : '40'));
 const input = resolve(pcb), prefixes = v.pin.split(',').filter(Boolean);
 const requested = intentFiles(v);
 const intended = requested && reviewedIntent(requested, v.resume ? resolve(directory!, 'intent.json') : undefined);
-const { board, pinned: pin, compiled } = loadBoard(json, constraintsFile(input, v), prefixes, false, undefined, intended);
+const constraints = constraintsFile(input, v);
+const { board, pinned: pin, compiled } = loadBoard(json, constraints, prefixes, false, undefined, intended);
 if (!board.intent && plan.names.includes('intent')) throw new Error('--profile intent needs --intent and --circuit');
 const intent = intended && intentMetadata(intended, board.intent!, plan.names);
 const weights = criticalWeights(board, plan.names.some(plan.weighted), v.weight);
@@ -92,10 +93,11 @@ if (new Set(names).size !== names.length || names.some(n => !/^[\w.-]+$/.test(n)
 
 const out = resolve(directory ?? runDirectory(input));
 const compiledFile = resolve(out, 'intent.compiled.json');
-if (intended && v.resume && (!existsSync(compiledFile) || canonicalDigest(readText(compiledFile)) !== canonicalDigest(board.intent))) {
+if (intended && v.resume && !routeBoardMatches(compiledFile, intentSnapshotDigest(board.intent!))) {
   throw new Error('cannot resume: compiled intent changed or its snapshot was edited');
 }
-const routing = createRouting(out, input, v, { rough, record: true,
+const limits = routingConstraints(out, board, constraints, [json, ...sources.values(), ...intended ? [intended.intent, intended.circuit] : []]);
+const routing = createRouting(out, input, { ...v, constraints: limits }, { rough, record: true,
   ...(intended && { intent: { file: compiledFile, compiled: board.intent! } }), run: async (...args) => {
   const result = await runScript(...args);
   return args[0] === 'route.py' && !result.ok && 'hung' in result && result.hung
@@ -136,7 +138,7 @@ const run = openRun(out, { command: 'node scripts/route-score.ts', args, board, 
   tools: { ...routing.tools, routingScripts: routing.scripts }, constraints: routing.constraints, intent });
 
 const boardFile = (j: Job) => sources.get(j.name) ?? run.path(j.board);
-const targetFor = (j: Job, fast: boolean) => run.path(j.name + (fast ? '-fast' : '-routed') + '.kicad_pcb');
+const targetFor = (j: Job, fast: boolean) => run.path(routedBoardName(j, fast));
 const placementByName = new Map(run.placements.map(p => [p.name, p]));
 const measure = plan.enabled ? layoutMeasures(board, compiled) : undefined;
 const measured = new Map<string, ReturnType<NonNullable<typeof measure>>>();
@@ -408,7 +410,8 @@ try {
     for (const file of ['board.kicad_pcb', 'board.kicad_pro', 'board.kicad_dru', 'drc.json', 'poses.json', 'result.json', 'preview.svg']) {
       run.protect(run.path(folder + '/' + file));
     }
-    const dest = saveBest(out, routed, run.path(j.name + '.json'), [], folder);
+    if (!j.result || j.result.failed || !j.result.boardSha256) throw new Error('The selected route has no saved board digest.');
+    const dest = saveBest(out, routed, run.path(j.name + '.json'), [], folder, j.result.boardSha256);
     writeJson(run.path(folder + '/result.json'), { name: j.name, ...(profile ? { profile } : {}), complete: isFaultFree(j.result!), ...j.result });
     selectedRoutes.set(j.name, j.result);
     if (folder === 'best') {

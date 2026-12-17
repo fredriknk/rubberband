@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { intentFiles, intentFlags, loadBoard, reviewedIntent, wishReport, writeIntentSnapshot } from './board.ts';
+import { intentFiles, intentFlags, loadBoard, reviewedIntent, routingConstraints, wishReport, writeIntentSnapshot } from './board.ts';
 import { criticalWeights, withCriticalScore } from './critical.ts';
 import { compareRoutes, isFaultFree } from './ranking.ts';
 import { CORES, simSettings } from './pool.ts';
@@ -173,7 +173,8 @@ async function main() {
     expired: () => Date.now() >= deadline,
   };
   const requested = intentFiles(values), intended = requested && reviewedIntent(requested);
-  const { board, pinned, compiled } = loadBoard(json, constraintsFile(pcb, values), values.pin.split(',').filter(Boolean), false, undefined, intended);
+  const constraints = constraintsFile(pcb, values);
+  const { board, pinned, compiled } = loadBoard(json, constraints, values.pin.split(',').filter(Boolean), false, undefined, intended);
   const weights = criticalWeights(board, values.critical, values.weight);
   const reference = resolve(pcb), out = resolve(directory);
   if (dirname(reference).toLowerCase() === out.toLowerCase() &&
@@ -195,7 +196,9 @@ async function main() {
   const settings = { ...(weights ? { priority: 1 } : {}), ...simSettings(values.set) };
   mkdirSync(out, { recursive: true });
   const intent = intended && writeIntentSnapshot(out, intended, board.intent!, [json, reference, ...values.from ? [values.from] : []]);
-  const routing = createRouting(out, reference, values, { intent });
+  const limits = routingConstraints(out, board, constraints, [json, reference,
+    ...intended ? [intended.intent, intended.circuit] : [], ...values.from ? [values.from] : []]);
+  const routing = createRouting(out, reference, { ...values, constraints: limits }, { intent });
   const file = (id: string, name: string) => join(out, id + name);
   const judge: Judge = async (candidate, mode, fallback = false) => {
     const fast = mode === 'fast', placed = file(candidate.id, '-placed.kicad_pcb');

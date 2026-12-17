@@ -58,7 +58,7 @@ export function effectiveChecks({ checks, access }: CompiledIntent) {
       case 'interface': {
         const { type, paths, layers, geometry, impedance, maxLengthMm, maxSkewMm, maxUncoupledMm } = c;
         return { ...base, type, paths: paths.map(({ name, ...p }) => p), layers, geometry: geometry?.map(({ source, ...g }) => g),
-          impedance: impedance?.mode, maxLengthMm, maxSkewMm, maxUncoupledMm };
+          impedance: impedance?.mode, referenceNet: impedance?.referenceNet, maxLengthMm, maxSkewMm, maxUncoupledMm };
       }
       case 'access': {
         const { label, note, confidence, evidence, dimensionSource, ...claim } = c;
@@ -124,7 +124,7 @@ export function routedIntentReport(board: Board, poses: Pose[] | undefined, rout
   });
   const required = rows.filter(r => r.priority === 'required');
   return { rows, ...(route?.widthRouting && { widthRouting: route.widthRouting }),
-    verified: !!route && !route.failed && !route.rejected && required.every(r => r.status === 'passed'),
+    verified: !!route && !route.failed && !route.rejected && !route.intentError && required.every(r => r.status === 'passed'),
     required: required.length, passed: required.filter(r => r.status === 'passed').length };
 }
 

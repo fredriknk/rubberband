@@ -7,11 +7,11 @@ import type { Estimate, RoutingMargin } from '../src/engine/router.ts';
 import { Sim } from '../src/engine/sim.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
-import { intentFlags, loadBoard } from './board.ts';
+import { intentFlags, loadBoard, routingConstraints } from './board.ts';
 import { CORES, Pool, simSettings } from './pool.ts';
 import { scramble } from './scramble.ts';
 import { compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
-import { createRouting, routingFlags, saveBest } from './routing.ts';
+import { constraintsFile, createRouting, routingFlags, saveBest } from './routing.ts';
 import type { RoutingResult } from './routing.ts';
 import { screen } from './runs.ts';
 import type { Job } from './runs.ts';
@@ -98,8 +98,10 @@ async function main() {
     throw new Error('routing outputs would overwrite the input board');
   }
   if (!existsSync(wasmPath)) throw new Error('run npm run build:router first');
-  const routing = createRouting(out, reference, values);
-  const { board, pinned, compiled } = loadBoard(source, routing.constraints, values.pin.split(',').filter(Boolean));
+  const constraints = constraintsFile(reference, values);
+  const { board, pinned, compiled } = loadBoard(source, constraints, values.pin.split(',').filter(Boolean));
+  const limits = routingConstraints(out, board, constraints, [source, reference]);
+  const routing = createRouting(out, reference, { ...values, constraints: limits });
   if (compiled.lockedGroups.length) throw new Error('spring.ts cannot move locked groups; use route-score.ts');
   const settings = simSettings(values.set.join(','));
 

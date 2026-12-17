@@ -35,7 +35,9 @@ export function relationship(c: Claim): string {
     case 'decoupling': return ownership(c.capacitor, c.target, c.net);
     case 'group': return key(c.kind, [...c.members].sort());
     case 'relationship': return key(s, c.relation, ends(endpoint(c.a), endpoint(c.b)));
-    case 'power': return key(s, c.purpose);
+    case 'power': return key(s, c.purpose, c.source && terminalKey(c.source),
+      c.loads?.map(l => terminalKey(l.terminal)).sort(), c.width?.minimumMm, c.width?.preferredMm,
+      c.width?.exceptions?.map(e => key(e.partId, e.radiusMm, e.minimumMm)).sort());
     case 'interface': return key(s, c.type, c.paths.map(p => {
       const from = terminalKey(p.from), to = terminalKey(p.to);
       return from < to ? key(p.polarity, from, p.nets, p.through ?? [], to)

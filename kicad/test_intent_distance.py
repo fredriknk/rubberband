@@ -89,3 +89,12 @@ class DistanceTests(unittest.TestCase):
         self.assertEqual(path["link"], "pour")
         self.assertIn("joined by a pour", result["reason"])
         self.assertNotIn("planarLengthMm", path)
+
+    def test_apart_measures_pads_on_different_nets_without_a_path(self):
+        board = board_with_pads(("N", 3, 8, False), ("M", 8, 8, False))
+        a, b = (list(f.Pads())[0] for f in parts(board))
+        apart = claim("relationship", purpose="test", relation="apart", a=pad_spec(a), b=pad_spec(b), targetMm=4)
+        passed, failed = self.saved(board, apart, {**apart, "targetMm": 6})
+        self.assertEqual([passed["status"], failed["status"]], ["passed", "failed"])
+        self.assertEqual(passed["measuredMm"], 5)
+        self.assertFalse(details(passed, "path"))

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { wishes } from '../src/engine/constraints.ts';
 import type { CompiledConstraints } from '../src/engine/constraints.ts';
@@ -64,6 +64,15 @@ export function writeIntentSnapshot(out: string, files: IntentFiles, compiled: C
   writeJson(reviewed, files.reviewed!.raw);
   writeJson(file, compiled);
   return { file, compiled };
+}
+
+export function routingConstraints(out: string, board: Board, file: string | undefined, inputs: string[]) {
+  if (file || board.constraints === undefined) return file;
+  const snapshot = join(out, 'embedded-' + canonicalDigest(board.constraints) + '.rubberband.json');
+  protectInput(snapshot, inputs);
+  mkdirSync(out, { recursive: true });
+  writeJson(snapshot, board.constraints);
+  return snapshot;
 }
 
 export function readCircuit(file: string): Circuit {

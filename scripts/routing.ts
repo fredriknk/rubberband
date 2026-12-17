@@ -13,8 +13,9 @@ import { routeLimit, runKicad } from './pool.ts';
 
 export const kicad = (file: string) => fileURLToPath(new URL('../kicad/' + file, import.meta.url));
 export const sidecar = (board: string, ext: string) => board.replace(/\.[^.\\/]+$/, '') + ext;
-export const hash = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
-export const digest = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
+export const hash = (file: string) => sha256(readFileSync(file));
+export const digest = (data: unknown) => sha256(JSON.stringify(data));
 
 /** Ignores the order of keys, so reformatting a file changes nothing. */
 export const canonicalDigest = (data: unknown) => digest(sorted(data));
@@ -28,8 +29,10 @@ export function atomicWrite(file: string, data: string) {
     renameSync(tmp, file);
   } finally { rmSync(tmp, { force: true }); }
 }
-export const writeJson = (file: string, data: unknown) => atomicWrite(file, JSON.stringify(data, null, 2) + '\n');
+const jsonText = (data: unknown) => JSON.stringify(data, null, 2) + '\n';
+export const writeJson = (file: string, data: unknown) => atomicWrite(file, jsonText(data));
 export const readJson = <T>(file: string): T => JSON.parse(readFileSync(file, 'utf8'));
+export const intentSnapshotDigest = (compiled: CompiledIntent) => sha256(jsonText(compiled));
 
 export interface RouteFault {
   kind: string;
@@ -42,6 +45,7 @@ export interface RouteFault {
 
 export interface RouteScore extends CriticalRoute, RouteFaults, RouteIntent {
   failed?: false;
+  boardSha256?: string;
   score: number;
   unrouted: number;
   violations: number;
@@ -79,11 +83,19 @@ function routeJson<T>(stdout: string): T | undefined {
   catch { return undefined; }
 }
 
-export async function checkRoutedIntent(board: string, intent: string, constraints?: string, run = runScript, seconds?: number): Promise<RouteIntent> {
-  const result = await run('intent_check.py', [board, intent, ...(constraints ? ['--constraints', constraints] : [])], seconds);
-  const data = result.ok && routeJson<{ rows: RoutedMeasure[] }>(result.stdout);
-  return data && Array.isArray(data.rows) ? { intent: data.rows } :
-    { intentError: safeError(result.stderr || 'The routed checker returned no measurements.') };
+type IntentSnapshot = { file: string; compiled: CompiledIntent };
+const changedIntent = 'The compiled intent changed during routing.';
+const changedBoard = 'The routed board changed after it was checked.';
+
+export async function checkRoutedIntent(board: string, intent: IntentSnapshot, constraints?: string, run = runScript, seconds?: number): Promise<RouteIntent> {
+  const boardSha256 = hash(board);
+  const result = await run('intent_check.py', [board, intent.file, ...(constraints ? ['--constraints', constraints] : [])], seconds);
+  const data = result.ok && routeJson<{ board: string; intentSha256: string; rows: RoutedMeasure[] }>(result.stdout);
+  if (!data || !Array.isArray(data.rows))
+    return { intentError: safeError(result.stderr || 'The routed checker returned no measurements.') };
+  if (data.intentSha256 !== intentSnapshotDigest(intent.compiled)) return { intentError: changedIntent };
+  if (data.board !== boardSha256 || !routeBoardMatches(board, boardSha256)) return { intentError: changedBoard };
+  return { intent: data.rows };
 }
 
 export function boardInputs(file: string) {
@@ -115,27 +127,34 @@ export function protectInput(file: string, inputs: string[]) {
   })) throw new Error('output would overwrite an input');
 }
 
-function atomicCopy(source: string, target: string) {
+export function routeBoardMatches(file: string, sha256?: string) {
+  try { return !!sha256 && hash(file) === sha256; }
+  catch { return false; }
+}
+
+function atomicCopy(source: string, target: string, sha256?: string) {
   const tmp = target + '.' + randomUUID() + '.tmp';
   try {
     copyFileSync(source, tmp);
+    if (sha256 && hash(tmp) !== sha256) throw new Error(changedBoard);
     renameSync(tmp, target);
   } finally { rmSync(tmp, { force: true }); }
 }
 
-function copyArtifacts(from: string, to: string, drc = sidecar(to, '.drc.json')) {
+function copyArtifacts(from: string, to: string, drc = sidecar(to, '.drc.json'), sha256?: string) {
   for (const ext of ['.kicad_pcb', '.kicad_pro', '.kicad_dru', '.drc.json']) {
     const source = sidecar(from, ext), target = ext === '.drc.json' ? drc : sidecar(to, ext);
-    if (!existsSync(source)) { rmSync(target, { force: true }); continue; }
-    atomicCopy(source, target);
+    const board = ext === '.kicad_pcb' && sha256;
+    if (!board && !existsSync(source)) { rmSync(target, { force: true }); continue; }
+    atomicCopy(source, target, board || undefined);
   }
 }
 
-export function saveBest(out: string, routed: string, poses?: string, inputs: string[] = [], directory = 'best') {
+export function saveBest(out: string, routed: string, poses?: string, inputs: string[] = [], directory = 'best', sha256?: string) {
   const best = join(out, directory);
   mkdirSync(best, { recursive: true });
   for (const file of ['board.kicad_pcb', 'board.kicad_pro', 'board.kicad_dru', 'drc.json', 'poses.json']) protectInput(join(best, file), inputs);
-  copyArtifacts(routed, join(best, 'board.kicad_pcb'), join(best, 'drc.json'));
+  copyArtifacts(routed, join(best, 'board.kicad_pcb'), join(best, 'drc.json'), sha256);
   if (poses) writeJson(join(best, 'poses.json'), readJson(poses));
   return join(best, 'board.kicad_pcb');
 }
@@ -197,7 +216,7 @@ export function constraintsFile(source: string, flags: Pick<Flags, 'reference' |
 
 export function createRouting(out: string, source: string, flags: Flags, defaults: {
   zones?: string; rough?: string | null; record?: boolean; run?: typeof runScript; placementReference?: string;
-  intent?: { file: string; compiled: CompiledIntent };
+  intent?: IntentSnapshot;
 } = {}) {
   const tool = process.env.FREEROUTING;
   if (!tool) throw new Error('set FREEROUTING to the freerouting-cli executable');
@@ -284,20 +303,38 @@ export function createRouting(out: string, source: string, flags: Flags, default
       ...keyParameters, intent: checked, ...(p.fanout === 'both' && { required: intent.compiled.checks.filter(c => c.priority === 'required').map(c => c.id) }),
     }, tools, scripts)) : raw;
     const score = (r: RoutingResult) => intent ? scoreRoutedIntent(r, intent.compiled) : r;
+    const readCached = (entry: string | undefined) => {
+      if (!entry) return;
+      try {
+        const result = readJson<RouteScore>(join(entry, 'result.json'));
+        if (result.boardSha256) return result;
+      } catch { return; }
+    };
+    const restore = (entry: string | undefined) => {
+      if (!entry) return;
+      const result = readCached(entry);
+      if (!result) return;
+      try {
+        copyArtifacts(join(entry, 'board.kicad_pcb'), target, undefined, result.boardSha256);
+        return result;
+      } catch { return; }
+    };
     const store = (entry: string | undefined, result: RouteScore) => {
-      if (!cache || !entry || existsSync(entry)) return;
+      if (!cache || !entry) return;
+      const board = join(entry, 'board.kicad_pcb');
+      if (routeBoardMatches(board, readCached(entry)?.boardSha256)) return;
       mkdirSync(cache, { recursive: true });
       const tmp = mkdtempSync(join(cache, '.writing-'));
       try {
-        copyArtifacts(target, join(tmp, 'board.kicad_pcb'));
+        copyArtifacts(target, join(tmp, 'board.kicad_pcb'), undefined, result.boardSha256);
         writeJson(join(tmp, 'result.json'), result);
+        if (existsSync(entry) && !routeBoardMatches(board, readCached(entry)?.boardSha256))
+          rmSync(entry, { recursive: true, force: true });
         try { renameSync(tmp, entry); } catch (error) { if (!existsSync(entry)) throw error; }
       } finally { rmSync(tmp, { recursive: true, force: true }); }
     };
-    if (entry && existsSync(entry)) {
-      copyArtifacts(join(entry, 'board.kicad_pcb'), target);
-      return score({ ...readJson<RouteScore>(join(entry, 'result.json')), cached: true });
-    }
+    const cached = restore(entry);
+    if (cached) return score({ ...cached, cached: true });
     const args = [board, target, '--tool', tool!, '--reference', reference, '--json', '--reference-cache', referenceCache,
       ...(placementReference ? ['--placement-reference', placementReference] : []),
       '--threads', String(p.threads), '--timeout', String(p.timeout), '--fanout', p.fanout, '--passes', String(p.passes), '--preflight', p.preflight,
@@ -310,16 +347,16 @@ export function createRouting(out: string, source: string, flags: Flags, default
     if (mode.deadline !== undefined && performance.now() + limit * 1000 > mode.deadline) {
       return { failed: true, budgetExpired: true, error: 'routing budget expired before launch' };
     }
-    if (intent && raw && existsSync(raw)) {
-      copyArtifacts(join(raw, 'board.kicad_pcb'), target);
-      const result = { ...readJson<RouteScore>(join(raw, 'result.json')),
-        ...await checkRoutedIntent(target, intent.file, constraints, run, limit) };
+    const saved = intent ? restore(raw) : undefined;
+    if (intent && saved) {
+      const result = { ...saved, ...await checkRoutedIntent(target, intent, constraints, run, limit) };
+      if (!routeBoardMatches(target, result.boardSha256)) return { failed: true, error: changedBoard };
       if (result.intent) store(entry, result);
       return score(result);
     }
     if (mode.deadline !== undefined) args.push('--finish-by', String(Date.now() / 1000 + limit - 1));
     const process = await run('route.py', args, limit, mode.deadline === undefined ? undefined : 1);
-    const result = routeJson<RoutingResult>(process.stdout);
+    const result = routeJson<RoutingResult & { intentSha256?: string; checkedBoardSha256?: string }>(process.stdout);
     if (result?.failed) {
       const { log, work, ...clean } = result as typeof result & { work?: string };
       return { ...clean, error: safeError(result.error ?? 'router failed') };
@@ -327,14 +364,21 @@ export function createRouting(out: string, source: string, flags: Flags, default
     if (!process.ok || !result || ![result.score, result.unrouted, result.violations, result.vias, result.track_mm].every(Number.isFinite) || !existsSync(target)) {
       return { failed: true, error: safeError(process.stderr || process.stdout || 'missing routing result') };
     }
-    if (!result.rejected) {
-      if (intent) {
-        const { intent: rows, intentError, ...routing } = result;
-        store(raw, routing);
-        if (Array.isArray(rows)) store(entry, result);
-      } else store(entry, result);
+    const { intentSha256, checkedBoardSha256, ...measured } = result;
+    const routed = { ...measured, boardSha256: hash(target) };
+    if (intent && intentSha256 !== intentSnapshotDigest(intent.compiled)) {
+      const { intent: _rows, ...unchecked } = routed;
+      return score({ ...unchecked, intentError: unchecked.intentError ?? changedIntent });
     }
-    return score(result);
+    if (routed.intent && checkedBoardSha256 !== routed.boardSha256) return { failed: true, error: changedBoard };
+    if (!routed.rejected) {
+      if (intent) {
+        const { intent: rows, intentError, ...routing } = routed;
+        store(raw, routing);
+        if (Array.isArray(rows)) store(entry, routed);
+      } else store(entry, routed);
+    }
+    return score(routed);
   }
   return { apply, route, hasWideNets, inputs: hashes.map(h => h.file), tools, scripts, constraints, parameters };
 }
