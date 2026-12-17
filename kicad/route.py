@@ -1,7 +1,7 @@
 """Autoroute a placed board and judge the result with KiCad's own rule check.
 
 usage: python route.py BOARD.kicad_pcb OUT.kicad_pcb --router freerouting|krt --tool PATH
-                       [--reference ORIGINAL.kicad_pcb] [--rules PROJECT.kicad_pro] [--widths]
+                       [--reference ORIGINAL.kicad_pcb] [--rules PROJECT.kicad_pro] [--widths] [--intent COMPILED.json]
                        [--passes N] [--fast] [--fanout on|off|both] [--give-up N] [--python PYTHON] [--json] [--keep-work]
 
 Run with KiCad's own Python. Old tracks and vias are removed and design pours are kept by default.
@@ -499,6 +499,9 @@ def score_layout(a, work):
         result["preflight"] = preflight
     if widened is not None:
         result["widths"] = widened
+    if getattr(a, "intent", None):
+        from intent_check import report
+        result["intent"] = report(routed, a.compiled_intent, b)["rows"]
     a.out.parent.mkdir(parents=True, exist_ok=True)
     copy_rules(rules, a.out)
     shutil.copyfile(routed, a.out)
@@ -517,7 +520,8 @@ def better_of_both(a, work):
         for name in a.ground_net:
             cmd += ["--ground-net", name]
         for flag, value in (("--constraints", a.constraints), ("--reference", a.reference), ("--rules", a.rules), ("--give-up", a.give_up),
-                            ("--reference-cache", a.reference_cache), ("--placement-reference", a.placement_reference)):
+                            ("--reference-cache", a.reference_cache), ("--placement-reference", a.placement_reference),
+                            ("--intent", getattr(a, "intent", None))):
             if value is not None:
                 cmd += [flag, str(value)]
         cmd += ["--fast"] * a.fast + ["--keep-work"] * a.keep_work + ["--widths"] * a.widths
@@ -555,6 +559,7 @@ def main():
     p.add_argument("--placement-reference", type=Path, help="layout before placement, if different from the routing reference")
     p.add_argument("--rules", type=Path); p.add_argument("--passes", type=int)
     p.add_argument("--widths", action="store_true", help="afterwards widen each net towards its width on the reference board")
+    p.add_argument("--intent", type=Path, help="check compiled electrical intent on the finished, filled board")
     p.add_argument("--width-mode", choices=["reference", "thin"], help="route wide nets at reference or default width")
     p.add_argument("--width-plan", action="store_true", help="print the nets wider than the default track width")
     p.add_argument("--fast", action="store_true", help="screen with at most six passes, no fanout and no optimizer")
@@ -602,6 +607,9 @@ def main():
         if project.exists():
             a.rules = project
     try:
+        if a.intent:
+            from intent_check import load_intent
+            a.compiled_intent = load_intent(a.intent)
         a.constraints = a.constraints or find(a.placement_reference or a.reference or a.board)
         a.limits = load_constraints(a.constraints) if a.constraints else {}
         if a.limits.get("groundNets") and not a.ground_net:
@@ -609,7 +617,7 @@ def main():
     except (OSError, ValueError) as error:
         p.error(str(error))
     a.zones = a.zones or ("preserve" if a.limits.get("preserveZones", True) else "standardized")
-    inputs = [a.board, a.reference, a.placement_reference, a.rules, a.constraints]
+    inputs = [a.board, a.reference, a.placement_reference, a.rules, a.constraints, a.intent]
     for board in (a.board, a.reference, a.placement_reference):
         if board:
             inputs.extend(board.with_suffix(ext) for ext in (".kicad_pro", ".kicad_dru"))

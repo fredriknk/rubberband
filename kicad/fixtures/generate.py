@@ -191,10 +191,12 @@ class Board:
                    *self.items, ")"]
         base = self.folder / self.folder.name
         base.with_suffix(".kicad_pcb").write_text("\n".join(content) + "\n", encoding="utf-8")
-        classes = [dict(name="Default", track_width=0.25, clearance=0.2, via_diameter=0.65,
+        classes = [dict(name="Default", track_width=0.25, clearance=0.2, via_diameter=0.65, via_drill=0.3,
                         diff_pair_width=0.2, diff_pair_gap=0.25),
-                   dict(name="Supply", track_width=0.4, clearance=0.23, via_diameter=0.7)]
-        project = dict(net_settings=dict(meta=dict(version=3), classes=classes,
+                   dict(name="Supply", track_width=0.4, clearance=0.23, via_diameter=0.7, via_drill=0.3)]
+        project = dict(board=dict(design_settings=dict(rules=dict(min_track_width=0.2,
+                                                                 min_through_hole_diameter=0.3))),
+                       net_settings=dict(meta=dict(version=3), classes=classes,
                                          netclass_patterns=[dict(netclass="Supply", pattern="+3V3")]))
         base.with_suffix(".kicad_pro").write_text(json.dumps(project, indent=2) + "\n", encoding="utf-8")
 
