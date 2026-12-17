@@ -9,29 +9,35 @@ export const bounds = (p: Pt[]): Box => ({
   x1: Math.max(...p.map(q => q.x)), y1: Math.max(...p.map(q => q.y)),
 });
 export const rectangle = (b: Box) => boxCorners({ x: 0, y: 0, rot: 0 }, b);
-const cross = (a: Pt, b: Pt, p: Pt) => (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+export const cross = (a: Pt, b: Pt, p: Pt) => (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
 
 // Clip a possibly concave keepout to the inset body. Boundary contact has zero area.
-export function enters(poly: Pt[], quad: Pt[]): boolean {
+export function clipPolygon(poly: Pt[], quad: Pt[]): Pt[] {
   for (let i = 0; i < quad.length && poly.length; i++) {
-    const a = quad[i], b = quad[(i + 1) % quad.length], clipped: Pt[] = [];
-    let last = poly.at(-1)!, d = cross(a, b, last);
-    for (const p of poly) {
-      const e = cross(a, b, p);
-      if ((d < 0) !== (e < 0)) {
-        const t = d / (d - e);
-        clipped.push({ x: last.x + t * (p.x - last.x), y: last.y + t * (p.y - last.y) });
-      }
-      if (e >= 0) clipped.push(p);
-      last = p; d = e;
-    }
-    poly = clipped;
+    const a = quad[i], b = quad[(i + 1) % quad.length];
+    poly = clipHalfplane(poly, p => cross(a, b, p));
   }
-  return Math.abs(poly.reduce((sum, p, i) => {
-    const q = poly[(i + 1) % poly.length];
-    return sum + p.x * q.y - p.y * q.x;
-  }, 0)) > 1e-9;
+  return poly;
 }
+
+export function clipHalfplane(poly: Pt[], distance: (p: Pt) => number): Pt[] {
+  if (!poly.length) return poly;
+  const clipped: Pt[] = [];
+  let last = poly.at(-1)!, d = distance(last);
+  for (const p of poly) {
+    const e = distance(p);
+    if ((d < 0) !== (e < 0)) {
+      const t = d / (d - e);
+      clipped.push({ x: last.x + t * (p.x - last.x), y: last.y + t * (p.y - last.y) });
+    }
+    if (e >= 0) clipped.push(p);
+    last = p; d = e;
+  }
+  return clipped;
+}
+
+export const signedArea = (poly: Pt[]) => poly.reduce((sum, p, i) => sum + cross(poly[0], p, poly[(i + 1) % poly.length]), 0) / 2;
+export const enters = (poly: Pt[], quad: Pt[]) => Math.abs(signedArea(clipPolygon(poly, quad))) * 2 > 1e-9;
 
 function pointSegment(p: Pt, a: Pt, b: Pt): number {
   const x = b.x - a.x, y = b.y - a.y, d = x * x + y * y;

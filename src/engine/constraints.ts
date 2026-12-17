@@ -12,6 +12,7 @@ import type { Antenna } from './antenna.ts';
 import { partRoles } from './roles.ts';
 import type { PartRole } from './roles.ts';
 import { roleWishes } from './role-wishes.ts';
+import { AccessLayout, accessDirection, accessRuns, describeAccess, hardAccess } from './access.ts';
 
 export { wishes } from './wishes.ts';
 export { composeGroups } from './locked-groups.ts';
@@ -165,6 +166,26 @@ export function compileConstraints(board: Board, raw: unknown = board.constraint
 
   const anchored = board.parts.map((p, i) => p.locked || !!parts[i].fixed);
   for (const group of compiled.lockedGroups) if (group.some(i => anchored[i])) for (const i of group) anchored[i] = true;
+  if (board.intent?.access?.some(r => hardAccess(r) && r.polygon && !r.unresolved)) {
+    const access = new AccessLayout({ ...board, constraints: data });
+    for (const { rule, edge, blockers } of access.findings(i => board.starts.human[i], undefined, i => anchored[i], true)) {
+      if (edge || blockers.length) problem('access', [rule.part, ...blockers.flatMap(b => b.part === undefined ? [] : [b.part])],
+        'Fixed placement conflicts with required access claim ' + rule.claim + '. ' +
+        [edge && 'The opening does not reach an allowed edge.', blockers.length && 'Blocked by ' + describeAccess(blockers) + '.'].filter(Boolean).join(' '));
+    }
+    const runs = edgeRuns(board.outline);
+    for (const rule of board.intent.access) {
+      if (!hardAccess(rule) || rule.entry !== 'side' || rule.reach !== 'external' || rule.unresolved) continue;
+      const p = parts[rule.part], direction = accessDirection(rule, board.parts[rule.part].side);
+      if (rule.edges && p.edges?.some(sides => !sides.some(side => rule.edges!.includes(side))))
+        problem('access', [rule.part], 'Required access claim ' + rule.claim + ' conflicts with the explicit edges rule.');
+      const angles = allowedAngles(p), edges = accessRuns(runs, rule);
+      if (!edges.length || (angles && direction && !angles.some(rot => edges.some(e =>
+        dot(toWorld({ x: 0, y: 0, rot }, direction.x, direction.y), e.outward) > 1e-8))))
+        problem('access', [rule.part], 'No outer edge can meet the opening direction of required access claim ' + rule.claim +
+          (angles ? ' at the allowed rotations.' : '.'));
+    }
+  }
   const possible = parts.map((rule, i) => {
     const part = board.parts[i], hasEdge = rule.edges || compiled.opposites.some(p => p.includes(i));
     const sides = EDGES.filter(s => !rule.edges || (part.connector ? rule.edges.every(set => set.includes(s)) : rule.edges.some(set => set.includes(s))));

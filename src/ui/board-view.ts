@@ -3,6 +3,7 @@ import type { Keepout } from '../engine/constraint-schema.ts';
 import { boxCorners, octLength, octPath, toWorld } from '../engine/geometry.ts';
 import type { Band, Board, Box, Pose, Pt } from '../engine/types.ts';
 import type { Prepared } from './placement.ts';
+import { AccessLayout, accessPoints } from '../engine/access.ts';
 
 export function theme() {
   const style = getComputedStyle(document.documentElement);
@@ -20,7 +21,8 @@ export function theme() {
 
 export function fitBounds(board: Board, ...layouts: Pose[][]) {
   return bounds(board.outline.concat(layouts.flatMap(poses =>
-    board.parts.flatMap((part, i) => boxCorners(poses[i], part.body)))));
+    board.parts.flatMap((part, i) => boxCorners(poses[i], part.body)).concat(
+      board.intent?.access?.flatMap(rule => accessPoints(rule, board.parts[rule.part].side, poses[rule.part])) ?? []))));
 }
 
 export function drawOrder(board: Board) {
@@ -134,6 +136,13 @@ export function drawBoard(canvas: HTMLCanvasElement, view: View): Camera {
   for (const { part, strips } of compiled.antennas) {
     for (const strip of strips) area(boxCorners(poses[part], strip.box), colors.warm, strip.hard ? 0.16 : 0.08, !strip.hard);
   }
+  const accessBlockers = new Set<number>();
+  if (board.intent?.access?.length) {
+    for (const { points, edge, blockers } of new AccessLayout(board).findings(i => poses[i])) {
+      area(points, edge || blockers.length ? colors.hot : colors.accent, 0.16);
+      for (const b of blockers) if (b.part !== undefined) accessBlockers.add(b.part);
+    }
+  }
 
   for (const i of order) {
     const part = board.parts[i], pose = poses[i];
@@ -167,7 +176,7 @@ export function drawBoard(canvas: HTMLCanvasElement, view: View): Camera {
 
   for (const i of order) {
     const part = board.parts[i], pose = poses[i];
-    const selected = view.selected?.has(i), violated = view.violations?.has(i), pinned = view.pins?.has(i);
+    const selected = view.selected?.has(i), violated = view.violations?.has(i) || accessBlockers.has(i), pinned = view.pins?.has(i);
     if (selected || violated || pinned || i === view.hovered) {
       const points = boxCorners(pose, part.body);
       line(points);

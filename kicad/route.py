@@ -502,7 +502,7 @@ def score_layout(a, work):
     if getattr(a, "intent", None):
         from intent_check import report
         try:
-            result["intent"] = report(routed, a.compiled_intent, b)["rows"]
+            result["intent"] = report(routed, a.compiled_intent, b, a.limits)["rows"]
         except (OSError, ValueError, RuntimeError) as error:
             result["intentError"] = f"The routed checker could not complete ({type(error).__name__})."
     a.out.parent.mkdir(parents=True, exist_ok=True)

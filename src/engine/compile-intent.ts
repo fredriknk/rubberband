@@ -4,6 +4,7 @@ import { roleOverrides } from './roles.ts';
 import type { Claim, ClaimKind, CompiledIntent, Coverage, Intent, IntentDiagnostic, Priority, Terminal } from './intent.ts';
 import { INTENT_VERSION } from './intent.ts';
 import type { Board } from './types.ts';
+import { accessPolygon, resolveAccess } from './access.ts';
 
 export const INTENT_COMPILER_VERSION = 1;
 
@@ -20,7 +21,7 @@ const capabilities: Record<ClaimKind, Pick<Coverage, 'placement' | 'routing' | '
   relationship: { placement: 'guided', routing: 'not-applicable', check: 'supported' },
   power: { placement: 'unsupported', routing: 'unsupported', check: 'supported', reason: 'The routed board is checked for track width and ground connectivity.' },
   interface: { placement: 'unsupported', routing: 'unsupported', check: 'supported', reason: 'The routed board is checked for path length, matching and approved track geometry.' },
-  access: { placement: 'unsupported', routing: 'not-applicable', check: 'unsupported', reason: 'Access space is not checked yet.' },
+  access: { placement: 'guided', routing: 'not-applicable', check: 'supported' },
   isolation: { placement: 'unsupported', routing: 'unsupported', check: 'supported', reason: 'Copper separation is measured on the routed board with saved fills.' },
 };
 
@@ -185,13 +186,19 @@ export function compileIntent(board: Board, circuit: Circuit, intent: Intent, { 
         if (claim.impedance?.referenceNet) knownNet(claim.impedance.referenceNet, 'impedance.referenceNet');
         if (claim.impedance && !claim.geometry?.length) report('warning', 'impedance-unresolved', 'Without approved track geometry the impedance stays unknown.', claim.id, 'geometry');
       } else if (claim.kind === 'access') {
-        findPart(claim.partId, 'partId');
-        if (claim.entry === 'side' && !claim.direction) throw new Invalid('direction', 'direction', 'Side entry needs the direction of the opening.');
+        const { i } = findPart(claim.partId, 'partId');
+        if (claim.reach === 'internal' && (claim.edges || claim.offsetMm !== undefined))
+          throw new Invalid('conflict', 'reach', 'An internal opening cannot also require an outer edge or offset.');
         if (claim.direction && Math.abs(Math.hypot(claim.direction.x, claim.direction.y) - 1) > 0.01) throw new Invalid('direction', 'direction', 'Expected a unit vector.');
-        const e = claim.envelope;
-        if (e && Math.abs(e.reduce((sum, p, k) => { const q = e[(k + 1) % e.length]; return sum + p.x * q.y - q.x * p.y; }, 0)) < 0.02)
-          throw new Invalid('impossible', 'envelope', 'The access space has no area.');
-        if (e && !claim.dimensionSource) report('warning', 'dimension-source', 'Say where the access dimensions come from.', claim.id, 'dimensionSource');
+        if (claim.envelope && !accessPolygon(claim.envelope))
+          throw new Invalid('impossible', 'envelope', 'The access envelope must be a simple polygon with nonzero area.');
+        if (!rejected) {
+          const access = resolveAccess(claim, board.parts[i], i, priority);
+          (result.access ??= []).push(access);
+          if (access.unresolved) report('warning', 'access-unresolved', access.unresolved, claim.id);
+          if (access.polygon && !claim.dimensionSource)
+            report('warning', 'dimension-source', 'Say where the access dimensions come from.', claim.id, 'dimensionSource');
+        }
       } else {
         for (const key of ['nets', 'from'] as const) claim[key]?.forEach((net, k) => knownNet(net, key + '[' + k + ']'));
         sensible(claim.distanceMm, 'distanceMm');
@@ -213,6 +220,14 @@ export function compileIntent(board: Board, circuit: Circuit, intent: Intent, { 
       const active = compile(claim, priority);
       if (rejected) return;
       const coverage: Coverage = { claim: claim.id, kind: claim.kind, priority, ...capabilities[claim.kind], ...(active ? {} : { placement: 'unsupported', reason: 'Overridden by the constraints file.' }) };
+      if (claim.kind === 'access') {
+        const access = result.access!.at(-1)!;
+        if (access.unresolved) coverage.placement = 'unsupported';
+        if (access.unresolved || access.unsupported || (access.defaulted && priority === 'required')) {
+          coverage.check = 'unsupported';
+        }
+        coverage.reason = access.unresolved ?? ([access.defaulted, access.unsupported].filter(Boolean).join(' ') || undefined);
+      }
       result.coverage.push(coverage);
       if (priority === 'required' && coverage.check === 'unsupported') report('warning', 'unchecked', 'This is required, but no tool can check it yet. Results stay unverified. ' + (coverage.reason ?? ''), claim.id);
     } catch (error) {

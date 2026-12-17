@@ -110,7 +110,7 @@ mkdirSync(out, { recursive: true });
 const work = mkdtempSync(join(out, 'attempts-'));
 const originalIntent = intended && writeIntentSnapshot(out, intended, original.intent!, [json, pcb, ...originalRouting.inputs]);
 const baseline = originalIntent?.compiled.checks.some(c => c.priority === 'required')
-  ? await checkRoutedIntent(pcb, originalIntent.file) : undefined;
+  ? await checkRoutedIntent(pcb, originalIntent.file, constraintsFile(pcb, v)) : undefined;
 if (baseline?.intentError) throw new Error('cannot check intent on the original board: ' + baseline.intentError);
 const originalPasses = passedChecks(baseline);
 const retain = (route?: Route) => [...new Set([...originalPasses, ...passedChecks(route)])];

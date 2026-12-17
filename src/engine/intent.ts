@@ -108,15 +108,38 @@ export interface AccessClaim extends ClaimBase {
   partId: string;
   entry: 'side' | 'top';
   purpose: 'insertion' | 'cable' | 'tool' | 'actuator';
+  reach?: 'external' | 'internal';
   /** Unit vector of the opening and the space to keep free, in the footprint's own frame. */
   direction?: Pt;
   envelope?: Pt[];
+  depthMm?: number;
+  widthMm?: number;
+  heightMm?: number;
   edges?: Edge[];
   /** How far the front face sits past the board edge. Negative is set back. */
   offsetMm?: number;
   toleranceMm?: number;
   dimensionSource?: string;
 }
+export interface CompiledAccess {
+  claim: string;
+  part: number;
+  side: 'F' | 'B';
+  priority: Priority;
+  entry: AccessClaim['entry'];
+  reach?: AccessClaim['reach'];
+  direction?: Pt;
+  polygon?: Pt[];
+  front?: number;
+  edges?: Edge[];
+  offsetMm?: number;
+  toleranceMm: number;
+  dimensionSource?: string;
+  defaulted?: string;
+  unresolved?: string;
+  unsupported?: string;
+}
+
 export interface IsolationClaim extends ClaimBase {
   kind: 'isolation';
   nets: string[];
@@ -191,6 +214,7 @@ export interface CompiledIntent {
   relations: { claim: string; relation: 'near' | 'apart'; a: { part: number; pad?: number }; b: { part: number; pad?: number }; priority: Priority; targetMm?: number; toleranceMm?: number }[];
   /** Accepted claims of kinds that only checks and reports read, unchanged. */
   checks: (PowerClaim | InterfaceClaim | AccessClaim | IsolationClaim)[];
+  access?: CompiledAccess[];
   coverage: Coverage[];
   diagnostics: IntentDiagnostic[];
 }

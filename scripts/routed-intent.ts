@@ -26,7 +26,7 @@ export function compareOptionalIntent(a: RouteIntent, b: RouteIntent) {
 }
 
 // Only fields read by intent_check.py. Names and priority can be applied to cached rows.
-export function effectiveChecks({ checks }: CompiledIntent) {
+export function effectiveChecks({ checks, access }: CompiledIntent) {
   return checks.map(c => {
     const base = { id: c.id, kind: c.kind };
     switch (c.kind) {
@@ -40,7 +40,10 @@ export function effectiveChecks({ checks }: CompiledIntent) {
         return { ...base, type, paths: paths.map(({ name, ...p }) => p), layers, geometry: geometry?.map(({ source, ...g }) => g),
           impedance: impedance?.mode, maxLengthMm, maxSkewMm, maxUncoupledMm };
       }
-      case 'access': return { ...base, partId: c.partId };
+      case 'access': {
+        const { label, note, confidence, evidence, dimensionSource, ...claim } = c;
+        return { ...claim, side: access?.find(a => a.claim === c.id)?.side };
+      }
       case 'isolation': return { ...base, nets: c.nets, from: c.from, distanceMm: c.distanceMm };
     }
   });

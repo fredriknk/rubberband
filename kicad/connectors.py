@@ -32,6 +32,12 @@ def front_edge(box, x, y):
     return max(x * box.GetLeft(), x * box.GetRight()) + max(y * box.GetTop(), y * box.GetBottom())
 
 
+def opening_center(facing, body):
+    """Default lateral position of the opening, using the exported body box."""
+    x, y = facing
+    return (x * (body["y0"] + body["y1"]) - y * (body["x0"] + body["x1"])) / 2
+
+
 def detect(footprint, courtyard, clearance):
     """Return the opening, body front and allowed overhang in the footprint frame."""
     name = str(footprint.GetFPID().GetLibItemName())

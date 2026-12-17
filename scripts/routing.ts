@@ -79,8 +79,8 @@ function routeJson<T>(stdout: string): T | undefined {
   catch { return undefined; }
 }
 
-export async function checkRoutedIntent(board: string, intent: string, run = runScript, seconds?: number): Promise<RouteIntent> {
-  const result = await run('intent_check.py', [board, intent], seconds);
+export async function checkRoutedIntent(board: string, intent: string, constraints?: string, run = runScript, seconds?: number): Promise<RouteIntent> {
+  const result = await run('intent_check.py', [board, intent, ...(constraints ? ['--constraints', constraints] : [])], seconds);
   const data = result.ok && routeJson<{ rows: RoutedMeasure[] }>(result.stdout);
   return data && Array.isArray(data.rows) ? { intent: data.rows } :
     { intentError: safeError(result.stderr || 'The routed checker returned no measurements.') };
@@ -304,7 +304,7 @@ export function createRouting(out: string, source: string, flags: Flags, default
     if (intent && raw && existsSync(raw)) {
       copyArtifacts(join(raw, 'board.kicad_pcb'), target);
       const result = { ...readJson<RouteScore>(join(raw, 'result.json')),
-        ...await checkRoutedIntent(target, intent.file, run, limit) };
+        ...await checkRoutedIntent(target, intent.file, constraints, run, limit) };
       if (result.intent) store(entry, result);
       return score(result);
     }
