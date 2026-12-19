@@ -7,7 +7,7 @@ import type { Coverage } from '../src/engine/intent.ts';
 import type { Board } from '../src/engine/types.ts';
 import { readCircuit, readIntent, readText } from './board.ts';
 import { analyzeIntent, checkedIntent, printable } from './intent-analyze.ts';
-import { localProvider, noneProvider, readReplay, replayProvider } from './intent-providers.ts';
+import { localProvider, noneProvider, readReplay, replayProvider, THINKING } from './intent-providers.ts';
 import { applyReview, interactiveReview, mergeReview, recheckReview, reviewDiff } from './intent-review.ts';
 import type { ReviewOptions } from './intent-review.ts';
 import { protectInput, writeJson } from './routing.ts';
@@ -15,6 +15,8 @@ import { protectInput, writeJson } from './routing.ts';
 const usage = `usage: intent.ts check BOARD.json CIRCUIT.json INTENT.json [--constraints FILE] [--out COMPILED.json]
        intent.ts analyze CIRCUIT.json --out PROPOSED.json [--provider none|replay|local] [--reviewed INTENT.json]
                          [--replay FILE] [--url URL] [--model NAME] [--allow-upload] [--record FILE]
+                         [--thinking none|low|medium|high|xhigh] [--timeout SECONDS] [--time-limit SECONDS]
+                         [--max-tokens N] [--jobs N]
        intent.ts review PROPOSED.json --circuit CIRCUIT.json --out INTENT.json [--accept ID] [--reject ID]
                         [--defer ID] [--accept-all [--min-confidence X]] [--owner C7=U2.14] [--answer ID=TEXT]`;
 
@@ -53,18 +55,31 @@ async function analyze(args: string[]) {
   const { values: v, positionals: [file, extra] } = parseArgs({ args, allowPositionals: true, options: {
     out: { type: 'string' }, provider: { type: 'string', default: 'none' }, reviewed: { type: 'string' },
     replay: { type: 'string' }, url: { type: 'string' }, model: { type: 'string' }, 'allow-upload': { type: 'boolean' }, record: { type: 'string' },
+    thinking: { type: 'string' }, timeout: { type: 'string' }, 'time-limit': { type: 'string' }, 'max-tokens': { type: 'string' },
+    jobs: { type: 'string' },
   } });
   if (!file || extra || !v.out || !['none', 'replay', 'local'].includes(v.provider))
     throw new Error(usage);
   if ((v.provider === 'replay') !== !!v.replay) throw new Error('Replay requires --provider replay and --replay FILE.');
-  if (v.provider !== 'local' && (v.url || v.model || v['allow-upload'])) throw new Error('Model options require --provider local.');
+  const model = ['url', 'model', 'allow-upload', 'thinking', 'timeout', 'time-limit', 'max-tokens', 'jobs'] as const;
+  if (v.provider !== 'local' && model.some(k => v[k] !== undefined)) throw new Error('Model options require --provider local.');
+  const whole = (name: string, text: string | undefined, fallback: number) => {
+    const n = text === undefined ? fallback : Number(text);
+    if (!Number.isInteger(n) || n < 1) throw new Error('--' + name + ' needs a whole number above zero.');
+    return n;
+  };
+  if (v.thinking !== undefined && !(THINKING as readonly string[]).includes(v.thinking))
+    throw new Error('--thinking needs one of ' + THINKING.join(', ') + '.');
+  const timeout = whole('timeout', v.timeout, 600), timeLimit = whole('time-limit', v['time-limit'], 3600);
+  const maxTokens = whole('max-tokens', v['max-tokens'], 32_768), jobs = whole('jobs', v.jobs, 4);
   const inputs = [file, ...v.reviewed ? [v.reviewed] : [], ...v.replay ? [v.replay] : []];
   protect(v.out, inputs);
   if (v.record) protect(v.record, [...inputs, v.out]);
   const circuit = readCircuit(file), reviewed = v.reviewed ? recheckReview(checkedIntent(readText(v.reviewed)), circuit) : undefined;
-  const provider = v.provider === 'local' ? localProvider({ url: v.url, model: v.model, allowUpload: v['allow-upload'] })
+  const provider = v.provider === 'local' ? localProvider({ url: v.url, model: v.model, allowUpload: v['allow-upload'],
+      thinking: v.thinking as typeof THINKING[number] | undefined, timeoutMs: timeout * 1000, maxTokens })
     : v.replay ? replayProvider(readReplay(v.replay)) : noneProvider;
-  const { proposal, record } = await analyzeIntent(circuit, provider, warn, console.log, reviewed?.claims);
+  const { proposal, record } = await analyzeIntent(circuit, provider, warn, console.log, reviewed?.claims, { timeLimitMs: timeLimit * 1000, jobs });
   const result = reviewed ? mergeReview(proposal, circuit, reviewed, true) : proposal;
   writeJson(v.out, checkedIntent(result));
   if (v.record) writeJson(v.record, record);

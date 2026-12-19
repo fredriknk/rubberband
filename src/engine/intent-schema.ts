@@ -57,7 +57,7 @@ export const intentSchema: Schema = object({
   format: { const: INTENT_FORMAT }, version: { const: INTENT_VERSION },
   circuit: object({ name: string, digest: string }, { facts: string, sources: { type: 'object', additionalProperties: string } }),
   claims: list({ anyOf: claimSchemas }),
-}, { $schema: string, generator: object({ provider: string }, { model: string, prompt: string }), questions: list(questionSchema) });
+}, { $schema: string, generator: object({ provider: string }, { model: string, thinking: string, prompt: string }), questions: list(questionSchema) });
 
 const isObject = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 

@@ -1,7 +1,10 @@
 import { readFileSync, statSync } from 'node:fs';
 import { claimSchemas } from '../src/engine/intent-schema.ts';
 
-export const MAX_RESPONSE_BYTES = 64 * 1024;
+export const MAX_RESPONSE_BYTES = 256 * 1024;
+/** The whole HTTP reply, which may also carry the model's thinking. */
+export const MAX_HTTP_BYTES = 1024 * 1024;
+export const THINKING = ['none', 'low', 'medium', 'high', 'xhigh'] as const;
 export const MAX_CLAIMS = 32;
 const modelSchema = { type: 'object', additionalProperties: false, required: ['claims'], properties: {
   claims: { type: 'array', maxItems: MAX_CLAIMS, items: { anyOf: claimSchemas } },
@@ -24,6 +27,7 @@ export interface IntentRequest {
 export interface Provider {
   name: 'none' | 'replay' | 'local';
   model?: string;
+  thinking?: string;
   host?: string;
   respond(request: IntentRequest, deadline?: AbortSignal): Promise<string>;
 }
@@ -54,7 +58,8 @@ export function readReplay(file: string): Replay {
 
 const loopback = (host: string) => host === 'localhost' || host === '[::1]' || /^127(?:\.\d+){3}$/.test(host);
 
-export function localProvider(options: { url?: string; model?: string; allowUpload?: boolean; timeoutMs?: number; fetch?: typeof fetch }): Provider {
+export function localProvider(options: { url?: string; model?: string; allowUpload?: boolean; timeoutMs?: number; maxTokens?: number;
+  thinking?: typeof THINKING[number]; fetch?: typeof fetch }): Provider {
   let url: URL;
   try { url = new URL(options.url ?? 'http://127.0.0.1:11434/v1'); }
   catch { throw new Error('Invalid model URL.'); }
@@ -74,15 +79,17 @@ export function localProvider(options: { url?: string; model?: string; allowUplo
   const model = options.model ?? 'qwen3:8b';
   const send = options.fetch ?? fetch;
   return {
-    name: 'local', model: redact(model), ...(local ? {} : { host: redact(url.host) }),
+    name: 'local', model: redact(model), ...(options.thinking ? { thinking: options.thinking } : {}), ...(local ? {} : { host: redact(url.host) }),
     async respond(request, deadline) {
-      const timeout = AbortSignal.timeout(options.timeoutMs ?? 30_000);
+      // Thinking models can take minutes for one neighbourhood.
+      const timeout = AbortSignal.timeout(options.timeoutMs ?? 600_000);
       const signal = deadline ? AbortSignal.any([timeout, deadline]) : timeout;
       const headers = { 'content-type': 'application/json', ...(key ? { authorization: 'Bearer ' + key } : {}) };
       let reply: Response;
       try {
         reply = await send(url, { method: 'POST', headers, signal, redirect: 'error', body: JSON.stringify({
-          model, stream: false, max_tokens: 4096, temperature: 0,
+          model, stream: false, max_tokens: options.maxTokens ?? 32_768, temperature: 0,
+          ...(options.thinking ? { reasoning_effort: options.thinking } : {}),
           response_format: { type: 'json_schema', json_schema: { name: 'design_intent', schema: modelSchema } },
           messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: JSON.stringify(request.data) }],
         }) });
@@ -109,14 +116,14 @@ async function readResponse(reply: Response, signal: AbortSignal): Promise<strin
   let bytes = 0, text = '';
   const decoder = new TextDecoder();
   try {
-    if (Number(reply.headers.get('content-length')) > MAX_RESPONSE_BYTES) throw new Error('Model response exceeds the byte limit.');
+    if (Number(reply.headers.get('content-length')) > MAX_HTTP_BYTES) throw new Error('Model response exceeds the byte limit.');
     for (;;) {
       const result = await stream.read().catch(() => {
         throw new Error(signal.aborted ? 'Model request timed out.' : 'Model response could not be read.');
       });
       if (result.done) return text + decoder.decode();
       bytes += result.value.byteLength;
-      if (bytes > MAX_RESPONSE_BYTES) throw new Error('Model response exceeds the byte limit.');
+      if (bytes > MAX_HTTP_BYTES) throw new Error('Model response exceeds the byte limit.');
       text += decoder.decode(result.value, { stream: true });
     }
   } finally {

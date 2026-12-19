@@ -168,7 +168,7 @@ export interface Intent {
   version: typeof INTENT_VERSION;
   /** The circuit this was reviewed against. `facts` decides whether the review still holds, `sources` says which file changed. */
   circuit: { name: string; digest: string; facts?: string; sources?: Record<string, string> };
-  generator?: { provider: string; model?: string; prompt?: string };
+  generator?: { provider: string; model?: string; thinking?: string; prompt?: string };
   claims: Claim[];
   questions?: Question[];
 }

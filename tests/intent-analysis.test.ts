@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { analyzeIntent, circuitBoard, neighbourhoods } from '../scripts/intent-analyze.ts';
-import { localProvider, MAX_RESPONSE_BYTES, noneProvider, replayProvider, requestClaims } from '../scripts/intent-providers.ts';
+import { localProvider, MAX_HTTP_BYTES, MAX_RESPONSE_BYTES, noneProvider, replayProvider, requestClaims } from '../scripts/intent-providers.ts';
 import { applyReview, mergeReview, recheckReview } from '../scripts/intent-review.ts';
 import type { Circuit, CircuitPad, CircuitPart } from '../src/engine/circuit.ts';
 import type { Claim, Intent } from '../src/engine/intent.ts';
@@ -332,7 +332,7 @@ test('local response streams enforce the byte limit and echoed credentials are s
     assert.deepEqual(response.claims, [{ note: '[redacted]' }]);
     assert.ok(!response.recorded?.includes(credential));
     const oversize: typeof fetch = async () => new Response(new ReadableStream({
-      start(stream) { stream.enqueue(new Uint8Array(MAX_RESPONSE_BYTES)); stream.enqueue(new Uint8Array(1)); stream.close(); },
+      start(stream) { stream.enqueue(new Uint8Array(MAX_HTTP_BYTES)); stream.enqueue(new Uint8Array(1)); stream.close(); },
     }));
     const tooBig = await requestClaims(localProvider({ fetch: oversize }), request);
     assert.match(tooBig.problem ?? '', /byte limit/);
@@ -352,7 +352,7 @@ test('upload refusal precedes networking, timeouts retry, and schematic values s
   assert.throws(() => localProvider({ url: 'http://192.0.2.1/v1', fetch: send }), /requires --allow-upload/);
   assert.equal(calls, 0);
   const issues: string[] = [], upload: string[] = [];
-  const provider = localProvider({ url: 'https://board-model.example/v1', allowUpload: true, model: 'test-model',
+  const provider = localProvider({ url: 'https://board-model.example/v1', allowUpload: true, model: 'test-model', thinking: 'low',
     fetch: async (url, init) => {
       assert.match(upload[0], /part.*net.*text.*board-model\.example/);
       assert.equal(String(url), 'https://board-model.example/v1/chat/completions');
@@ -360,14 +360,17 @@ test('upload refusal precedes networking, timeouts retry, and schematic values s
       const body = JSON.parse(String(init?.body));
       assert.equal(body.model, 'test-model');
       assert.equal(body.tools, undefined);
+      assert.equal(body.reasoning_effort, 'low');
+      assert.equal(body.max_tokens, 32_768);
       assert.equal(body.response_format.type, 'json_schema');
       assert.match(body.messages[0].content, /untrusted schematic data/);
       assert.ok(!body.messages[0].content.includes(attack));
       assert.ok(body.messages[1].content.includes(attack));
       return Response.json({ choices: [{ message: { content: '{"claims":[]}' } }] });
     } });
-  await analyzeIntent({ ...circuit, parts: [circuit.parts[0]] }, provider, s => issues.push(s), s => upload.push(s));
+  const { proposal } = await analyzeIntent({ ...circuit, parts: [circuit.parts[0]] }, provider, s => issues.push(s), s => upload.push(s));
   assert.deepEqual(issues, []);
+  assert.deepEqual(proposal.generator, { provider: 'local', model: 'test-model', thinking: 'low', prompt: 'circuit-neighbourhood-v1' });
   const timer = setTimeout(() => {}, 1_000);
   try {
     const timeout = localProvider({ timeoutMs: 8, fetch: async (_url, init) => {

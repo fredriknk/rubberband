@@ -240,7 +240,7 @@ function reconcile(proposal: Intent, model: Claim[], circuit: Circuit, warn: (s:
 }
 
 export async function analyzeIntent(circuit: Circuit, provider: Provider, warn: (s: string) => void, upload: (s: string) => void,
-  decisions: readonly Claim[] = []) {
+  decisions: readonly Claim[] = [], { timeLimitMs = 3_600_000, jobs = 4 } = {}) {
   const proposal = proposeIntent(circuit, decisions), models: Claim[] = [], record: Replay = { responses: {},
     ...(provider.name === 'none' ? { fallback: { claims: [] } } : {}) };
   if (provider.name !== 'none') {
@@ -250,9 +250,9 @@ export async function analyzeIntent(circuit: Circuit, provider: Provider, warn: 
       upload('Sending up to ' + total('parts') + ' part, ' + total('nets') + ' net and ' + total('texts')
         + ' text entries per pass across ' + requests.length + ' requests to ' + provider.host + ' (one retry per request).');
     }
-    const deadline = AbortSignal.timeout(120_000);
-    for (let i = 0; i < requests.length; i += 4) {
-      const batch = requests.slice(i, i + 4);
+    const deadline = AbortSignal.timeout(timeLimitMs);
+    for (let i = 0; i < requests.length; i += jobs) {
+      const batch = requests.slice(i, i + jobs);
       const results = await Promise.all(batch.map(r => requestClaims(provider, r, deadline)));
       for (const [j, r] of batch.entries()) {
         const { claims, recorded, problem } = results[j];
@@ -267,6 +267,7 @@ export async function analyzeIntent(circuit: Circuit, provider: Provider, warn: 
     }
   }
   proposal.generator = { provider: provider.name, ...(provider.model ? { model: provider.model } : {}),
+    ...(provider.thinking ? { thinking: provider.thinking } : {}),
     ...(provider.name === 'none' ? {} : { prompt: promptVersion }) };
   return { proposal: reconcile(proposal, models, circuit, warn), record };
 }
