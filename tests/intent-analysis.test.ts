@@ -361,7 +361,7 @@ test('upload refusal precedes networking, timeouts retry, and schematic values s
       assert.equal(body.model, 'test-model');
       assert.equal(body.tools, undefined);
       assert.equal(body.reasoning_effort, 'low');
-      assert.equal(body.max_tokens, 32_768);
+      assert.equal(body.max_tokens, undefined);
       assert.equal(body.response_format.type, 'json_schema');
       assert.match(body.messages[0].content, /untrusted schematic data/);
       assert.ok(!body.messages[0].content.includes(attack));

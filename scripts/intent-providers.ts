@@ -88,7 +88,8 @@ export function localProvider(options: { url?: string; model?: string; allowUplo
       let reply: Response;
       try {
         reply = await send(url, { method: 'POST', headers, signal, redirect: 'error', body: JSON.stringify({
-          model, stream: false, max_tokens: options.maxTokens ?? 32_768, temperature: 0,
+          // Without a cap the server decides, so thinking can use the model's context.
+          model, stream: false, ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}), temperature: 0,
           ...(options.thinking ? { reasoning_effort: options.thinking } : {}),
           response_format: { type: 'json_schema', json_schema: { name: 'design_intent', schema: modelSchema } },
           messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: JSON.stringify(request.data) }],

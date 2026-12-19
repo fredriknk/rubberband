@@ -71,7 +71,7 @@ async function analyze(args: string[]) {
   if (v.thinking !== undefined && !(THINKING as readonly string[]).includes(v.thinking))
     throw new Error('--thinking needs one of ' + THINKING.join(', ') + '.');
   const timeout = whole('timeout', v.timeout, 600), timeLimit = whole('time-limit', v['time-limit'], 3600);
-  const maxTokens = whole('max-tokens', v['max-tokens'], 32_768), jobs = whole('jobs', v.jobs, 4);
+  const maxTokens = v['max-tokens'] === undefined ? undefined : whole('max-tokens', v['max-tokens'], 1), jobs = whole('jobs', v.jobs, 4);
   const inputs = [file, ...v.reviewed ? [v.reviewed] : [], ...v.replay ? [v.replay] : []];
   protect(v.out, inputs);
   if (v.record) protect(v.record, [...inputs, v.out]);
