@@ -124,6 +124,44 @@ class WidthTests(unittest.TestCase):
 
 
 class FeedbackTests(unittest.TestCase):
+    def test_reviewed_width_retries_only_when_needed_and_keeps_the_more_complete_route(self):
+        source = HERE / "fixtures" / "two-chips" / "two-chips.kicad_pcb"
+        claim = {"id": "rail", "kind": "power", "net": "+3V3", "width": {"minimumMm": 0.6}}
+        for guided, wide_open in ((False, 0), (True, 0), (True, 1)):
+            with self.subTest(guided=guided, wide_open=wide_open), tempfile.TemporaryDirectory() as folder:
+                work = Path(folder)
+                calls = []
+
+                def router(args, bare, routed, _work):
+                    reviewed = getattr(args, "reviewed_router_widths", {})
+                    calls.append(reviewed)
+                    shutil.copyfile(bare, routed)
+                    return 0
+
+                def drc(path, folder, **_options):
+                    self.assertEqual(path.parent, folder)
+                    missing = 23 if path.stem == "bare" else wide_open if calls[-1] else 0
+                    route.drc_file(path).write_text(str(missing), encoding="utf-8")
+                    return missing, Counter(), {"unconnected_items": [], "violations": []}
+
+                args = SimpleNamespace(board=source, out=work / "out.kicad_pcb", timeout=20, widths=False, width_mode=None,
+                                       reference=None, rules=source.with_suffix(".kicad_pro"), router="freerouting",
+                                       zones="preserve", ground_net=[], limits={}, preflight="off", preflight_only=False,
+                                       compiled_intent={"checks": [claim] if guided else []})
+                with (patch.object(route, "freerouting", router), patch.object(route, "drc", drc), patch.object(route, "fill")):
+                    result = route.score_layout(args, work)
+                self.assertEqual(result["unrouted"], 0)
+                self.assertEqual(route.drc_file(args.out).read_text(encoding="utf-8"), "0")
+                if not guided:
+                    self.assertEqual(calls, [{}])
+                    self.assertNotIn("widthRouting", result)
+                else:
+                    self.assertEqual(calls, [{"+3V3": 600_000}] + ([{}] if wide_open else []))
+                    width = result["widthRouting"]
+                    self.assertEqual(width["selected"], "ordinary" if wide_open else "reviewed")
+                    if wide_open:
+                        self.assertIn("fewer missing connections (0 versus 1)", width["reason"])
+
     def test_child_timeouts_use_the_remaining_attempt_budget(self):
         with patch.object(route.time, "monotonic", return_value=20):
             self.assertEqual(route.remaining(SimpleNamespace(deadline=25.5), 180), 5.5)

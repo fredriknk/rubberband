@@ -1,0 +1,74 @@
+{
+  "decoupling": [
+    {
+      "ref": "C3",
+      "capacitor": { "part": "f3688754-2453-4531-8697-d0a6bed0b864", "pad": "2", "net": "+12V" },
+      "owner": { "part": "14dcd6b7-28de-486c-87e1-37a918938e53", "pad": "8", "net": "+12V" }
+    },
+    {
+      "ref": "C12",
+      "capacitor": { "part": "aed8d622-4e79-4a2a-aa55-3a1f84aa1ab9", "pad": "2", "net": "+12V" },
+      "owner": { "part": "c2d7b7c0-b75c-42d7-8bae-8ad2a9730652", "pad": "8", "net": "+12V" }
+    },
+    {
+      "ref": "C21",
+      "capacitor": { "part": "5c9a6157-411f-4814-a840-f45db3bd67a1", "pad": "2", "net": "+12V" },
+      "owner": { "part": "e628fff6-80a6-47ed-ab0e-3925977b0887", "pad": "8", "net": "+12V" }
+    },
+    {
+      "ref": "C30",
+      "capacitor": { "part": "c298078b-eebd-4431-b51d-d2ff259a82ff", "pad": "2", "net": "+12V" },
+      "owner": { "part": "b76db4e3-0b5e-4bd5-97b2-ed27e324688d", "pad": "8", "net": "+12V" }
+    },
+    {
+      "ref": "C39",
+      "capacitor": { "part": "e919e84d-7781-4c35-9210-924c7ec4eb31", "pad": "2", "net": "+12V" },
+      "owner": { "part": "19c0567c-0a4a-44fa-b8ec-1ed930890b86", "pad": "8", "net": "+12V" }
+    }
+  ],
+  "groups": [
+    { "name": "IC1 summing and bias amplifier supply bypass", "parts": ["14dcd6b7-28de-486c-87e1-37a918938e53", "f3688754-2453-4531-8697-d0a6bed0b864"] },
+    { "name": "Channel 1 IC2 supply bypass", "parts": ["c2d7b7c0-b75c-42d7-8bae-8ad2a9730652", "aed8d622-4e79-4a2a-aa55-3a1f84aa1ab9"] },
+    { "name": "Channel 2 IC3 supply bypass", "parts": ["e628fff6-80a6-47ed-ab0e-3925977b0887", "5c9a6157-411f-4814-a840-f45db3bd67a1"] },
+    { "name": "Channel 3 IC4 supply bypass", "parts": ["b76db4e3-0b5e-4bd5-97b2-ed27e324688d", "c298078b-eebd-4431-b51d-d2ff259a82ff"] },
+    { "name": "Channel 4 IC5 supply bypass", "parts": ["19c0567c-0a4a-44fa-b8ec-1ed930890b86", "e919e84d-7781-4c35-9210-924c7ec4eb31"] }
+  ],
+  "unclear": [],
+  "excluded": [
+    { "ref": "C1", "reason": "Filters the R1/R2 signal-bias divider at IC1B's non-inverting input." },
+    { "ref": "C2", "reason": "Filters the buffered midrail signal reference fed to the op-amp inputs." },
+    { "ref": "C4", "reason": "AC coupling from the summing amplifier to the output jack." },
+    { "ref": "C5", "reason": "Channel 1. AC coupling from the input jack to the first amplifier." },
+    { "ref": "C6", "reason": "Channel 1. Frequency shaping in the feedback path of IC2A." },
+    { "ref": "C7", "reason": "Channel 1. Frequency shaping across the mid control potentiometer." },
+    { "ref": "C8", "reason": "Channel 1. Frequency shaping across the bass control potentiometer." },
+    { "ref": "C9", "reason": "Channel 1. Mid wiper frequency shaping at the IC2B summing node." },
+    { "ref": "C10", "reason": "Channel 1. Treble wiper frequency shaping at the IC2B summing node." },
+    { "ref": "C11", "reason": "Channel 1. Series RC branch from the IC2B summing node to ground." },
+    { "ref": "C13", "reason": "Channel 1. AC coupling from the channel volume control to the mixer bus." },
+    { "ref": "C14", "reason": "Channel 2. AC coupling from the input jack to the first amplifier." },
+    { "ref": "C15", "reason": "Channel 2. Frequency shaping in the feedback path of IC3A." },
+    { "ref": "C16", "reason": "Channel 2. Frequency shaping across the mid control potentiometer." },
+    { "ref": "C17", "reason": "Channel 2. Frequency shaping across the bass control potentiometer." },
+    { "ref": "C18", "reason": "Channel 2. Mid wiper frequency shaping at the IC3B summing node." },
+    { "ref": "C19", "reason": "Channel 2. Treble wiper frequency shaping at the IC3B summing node." },
+    { "ref": "C20", "reason": "Channel 2. Series RC branch from the IC3B summing node to ground." },
+    { "ref": "C22", "reason": "Channel 2. AC coupling from the channel volume control to the mixer bus." },
+    { "ref": "C23", "reason": "Channel 3. AC coupling from the input jack to the first amplifier." },
+    { "ref": "C24", "reason": "Channel 3. Frequency shaping in the feedback path of IC4A." },
+    { "ref": "C25", "reason": "Channel 3. Frequency shaping across the mid control potentiometer." },
+    { "ref": "C26", "reason": "Channel 3. Frequency shaping across the bass control potentiometer." },
+    { "ref": "C27", "reason": "Channel 3. Mid wiper frequency shaping at the IC4B summing node." },
+    { "ref": "C28", "reason": "Channel 3. Treble wiper frequency shaping at the IC4B summing node." },
+    { "ref": "C29", "reason": "Channel 3. Series RC branch from the IC4B summing node to ground." },
+    { "ref": "C31", "reason": "Channel 3. AC coupling from the channel volume control to the mixer bus." },
+    { "ref": "C32", "reason": "Channel 4. AC coupling from the input jack to the first amplifier." },
+    { "ref": "C33", "reason": "Channel 4. Frequency shaping in the feedback path of IC5A." },
+    { "ref": "C34", "reason": "Channel 4. Frequency shaping across the mid control potentiometer." },
+    { "ref": "C35", "reason": "Channel 4. Frequency shaping across the bass control potentiometer." },
+    { "ref": "C36", "reason": "Channel 4. Mid wiper frequency shaping at the IC5B summing node." },
+    { "ref": "C37", "reason": "Channel 4. Treble wiper frequency shaping at the IC5B summing node." },
+    { "ref": "C38", "reason": "Channel 4. Series RC branch from the IC5B summing node to ground." },
+    { "ref": "C40", "reason": "Channel 4. AC coupling from the channel volume control to the mixer bus." }
+  ]
+}

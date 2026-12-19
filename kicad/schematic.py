@@ -1,7 +1,7 @@
 """Export placement hints from KiCad schematic instances and drawn wires."""
 
-from collections import defaultdict
-from dataclasses import dataclass
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 from itertools import combinations, pairwise
 from math import cos, hypot, radians, sin
 from pathlib import Path
@@ -16,20 +16,26 @@ SUPPLY = re.compile(
 )
 NEAR_MM = 15
 NEIGHBOURS = 4
+FIELD_NAMES = {name.casefold(): name for name in ("Datasheet", "Description", "MPN", "Manufacturer")}
 
 Point = tuple[float, float]
 
 
 def parse(source):
     stack = [[]]
-    for quoted, paren, atom in TOKEN.findall(source):
+    for token in TOKEN.finditer(source):
+        quoted, paren, atom = token.groups()
         if paren == "(":
             stack.append([])
         elif paren == ")":
+            if len(stack) == 1:
+                raise ValueError("unexpected closing parenthesis")
             node = stack.pop()
             stack[-1].append(node)
         else:
             stack[-1].append(atom if atom else re.sub(r'\\(["\\])', r'\1', quoted))
+    if len(stack) != 1 or len(stack[0]) != 1 or not isinstance(stack[0][0], list):
+        raise ValueError("expected one complete S-expression")
     return stack[0][0]
 
 
@@ -59,6 +65,7 @@ class Pin:
     number: str
     at: Point
     kind: str
+    name: str = ""
 
 
 @dataclass
@@ -70,6 +77,9 @@ class Symbol:
     pins: list[Pin]
     on_board: bool
     power: bool
+    unit: int = 1
+    fields: dict[str, str] = field(default_factory=dict)
+    value: str = ""
 
 
 @dataclass
@@ -77,10 +87,15 @@ class Sheet:
     path: str
     symbols: list[Symbol]
     wires: dict[Point, int]
+    file: Path
+    name: str
+    parent: str
+    groups: set[int] = field(default_factory=set)
+    labels: list[tuple[Point, str, str]] = field(default_factory=list)
 
 
-def symbol_pins(symbol, library, at):
-    unit = int(value(symbol, "unit", 1))
+def symbol_pins(symbol, library, at, unit=None):
+    unit = unit if unit is not None else int(value(symbol, "unit", 1))
     style = int(value(symbol, "body_style", value(symbol, "convert", 1)))
     angle = radians(float(child(symbol, "at")[3]))
     c, s = round(cos(angle)), round(sin(angle))
@@ -93,10 +108,11 @@ def symbol_pins(symbol, library, at):
             x, y = point(child(pin, "at"))
             dx, dy = x * c - y * s, -x * s - y * c
             yield Pin(value(pin, "number"), (round(at[0] + (-dx if mirror == "y" else dx), 6),
-                                             round(at[1] + (-dy if mirror == "x" else dy), 6)), pin[1])
+                                             round(at[1] + (-dy if mirror == "x" else dy), 6)),
+                      pin[1], value(pin, "name", ""))
 
 
-def wire_groups(drawing, symbols):
+def wire_groups(drawing, symbols, contacts=None):
     """Connect wire endpoints and explicit junctions, leaving plain crossings open."""
     segments = []
     for wire in children(drawing, "wire"):
@@ -140,26 +156,52 @@ def wire_groups(drawing, symbols):
         edges = list(touching(p))
         for i in edges[1:]:
             parent[root(i)] = root(edges[0])
+    pins = [pin for symbol in symbols for pin in symbol.pins]
     groups = {}
-    for symbol in symbols:
-        for pin in symbol.pins:
-            edge = next(touching(pin.at), None)
+    if contacts is not None:
+        # Include label-only wires and coincidences without a drawn segment.
+        positions = [pin.at for pin in pins if pin.kind != "no_connect"] + contacts
+        marked = {point(child(item, "at")) for item in children(drawing, "no_connect")}
+        isolated = ({p for p, count in Counter(positions).items() if count > 1} - marked) | set(contacts)
+        group_ids = set(map(root, range(len(segments))))
+        for i, p in enumerate(sorted(set(positions)), len(segments)):
+            edge = next(touching(p), None)
             if edge is not None:
-                groups[pin.at] = root(edge)
+                groups[p] = root(edge)
+            elif p in isolated:
+                groups[p] = i
+        return groups, group_ids | set(groups.values())
+    for pin in pins:
+        edge = next(touching(pin.at), None)
+        if edge is not None:
+            groups[pin.at] = root(edge)
     return groups
 
 
-def load(root):
+def load(root, *, details=False, unreadable=None):
     """Read each sheet occurrence, using the root project's reference annotations."""
     root = Path(root).resolve()
     drawings = {}
     sheets = []
 
-    def visit(file, parents="", ancestors=()):
+    def visit(file, parents="", ancestors=(), name=""):
         if file in ancestors:
-            raise ValueError(f"recursive schematic sheet: {file}")
+            error = ValueError(f"recursive schematic sheet: {file}")
+            if unreadable is None:
+                raise error
+            unreadable(file, error)
+            return
         if file not in drawings:
-            drawings[file] = parse(file.read_text(encoding="utf-8-sig"))
+            try:
+                drawing = parse(file.read_text(encoding="utf-8-sig"))
+                if not drawing or drawing[0] != "kicad_sch" or not value(drawing, "uuid"):
+                    raise ValueError(f"expected a KiCad schematic with a root UUID: {file}")
+                drawings[file] = drawing
+            except (OSError, ValueError, IndexError) as error:
+                if unreadable is None:
+                    raise
+                unreadable(file, error)
+                return
         drawing = drawings[file]
         path = parents or "/" + value(drawing, "uuid")
         libraries = {lib[1]: lib for lib in children(child(drawing, "lib_symbols"), "symbol")}
@@ -169,25 +211,52 @@ def load(root):
             lib = libraries.get(library, [])
             ref = property_value(item, "reference")
             annotations = [
-                (project[1] == root.stem, value(instance, "reference"))
+                (project[1] == root.stem, instance)
                 for project in children(child(item, "instances"), "project")
                 for instance in children(project, "path") if instance[1] == path
             ]
+            instance = max(annotations, key=lambda annotation: annotation[0])[1] if annotations else []
             if annotations:
-                ref = max(annotations, key=lambda annotation: annotation[0])[1]
+                ref = value(instance, "reference")
             if not ref:
                 continue
             at = point(child(item, "at"))
+            unit = int(value(instance if details else [], "unit", value(item, "unit", 1)))
+            fields = {}
+            if details:
+                for key, field in FIELD_NAMES.items():
+                    if v := property_value(item, key) or property_value(lib, key):
+                        fields[field] = v
+                for p in children(item, "property"):
+                    key = p[1].casefold()
+                    if p[2] and key not in FIELD_NAMES and not key.startswith("ki_") and key not in (
+                            "reference", "footprint", "value"):
+                        fields[p[1]] = p[2]
             symbols.append(Symbol(path + "/" + value(item, "uuid"), ref, library, at,
-                                  list(symbol_pins(item, lib, at)), value(item, "on_board") != "no",
-                                  bool(child(lib, "power")) or library.startswith("power:")))
-        sheets.append(Sheet(path, symbols, wire_groups(drawing, symbols)))
+                                  list(symbol_pins(item, lib, at, unit)), value(item, "on_board") != "no",
+                                  bool(child(lib, "power")) or library.startswith("power:"), unit, fields,
+                                  property_value(item, "value") or property_value(lib, "value") or ""))
+        if details:
+            labels = [(point(child(item, "at")), kind, item[1])
+                      for tag, kind in (("label", "local"), ("global_label", "global"),
+                                        ("hierarchical_label", "hierarchical"))
+                      for item in children(drawing, tag)]
+            labels += [(point(child(pin, "at")), "sheet-pin", pin[1])
+                       for sheet in children(drawing, "sheet") for pin in children(sheet, "pin")]
+            labels += [(pin.at, "power", s.value or s.library.split(":", 1)[-1])
+                       for s in symbols if s.power for pin in s.pins]
+            wires, groups = wire_groups(drawing, symbols, [p for p, _, _ in labels])
+        else:
+            wires, groups, labels = wire_groups(drawing, symbols), set(), []
+        sheets.append(Sheet(path, symbols, wires, file, name or root.stem,
+                            path.rsplit("/", 1)[0], groups, labels))
         for item in children(drawing, "sheet"):
             filename = property_value(item, "sheetfile") or property_value(item, "sheet file")
             if filename:
                 filename = filename.replace("${KIPRJMOD}", str(root.parent))
                 visit((file.parent / filename.replace("\\", "/")).resolve(),
-                      path + "/" + value(item, "uuid"), (*ancestors, file))
+                      path + "/" + value(item, "uuid"), (*ancestors, file),
+                      property_value(item, "sheetname") or property_value(item, "sheet name") or filename)
 
     visit(root)
     return sheets
@@ -206,28 +275,61 @@ def box_gap(a, b):
     return hypot(max(0, a[0] - b[2], b[0] - a[2]), max(0, a[1] - b[3], b[1] - a[3]))
 
 
-def hints(root, parts, footprint_paths):
-    """Return sparse placement hints indexed by exported footprint and pad order."""
-    sheets = load(root)
+def match_instances(sheets, parts, footprint_paths, *, legacy=False, complete=True):
+    """Return path anchors, resolved matches and unresolved candidate footprint indices."""
     root_id = sheets[0].path
     paths, refs = defaultdict(set), defaultdict(set)
     for i, (part, path) in enumerate(zip(parts, footprint_paths)):
         refs[part["ref"]].add(i)
         if path:
-            paths[path].add(i)
+            relative = "/" + path.removeprefix(root_id + "/").lstrip("/")
+            paths[path if legacy else relative].add(i)
 
     # First match exact instance paths. Other units of those symbols can then use
     # the annotated reference, provided it identifies a unique footprint.
-    matched = {}
+    exact, candidates, by_ref = {}, {}, defaultdict(list)
     for sheet in sheets:
         for symbol in sheet.symbols:
             if not symbol.on_board or symbol.ref.startswith("#"):
                 continue
-            indices = paths.get(symbol.path) or paths.get(symbol.path.removeprefix(root_id))
+            by_ref[symbol.ref].append(symbol)
+            indices = (paths.get(symbol.path) or paths.get(symbol.path.removeprefix(root_id))) if legacy else (
+                paths.get(symbol.path.removeprefix(root_id)))
             if indices and len(indices) == 1:
-                matched[symbol.path] = next(iter(indices))
+                exact[symbol.path] = next(iter(indices))
+            elif indices:
+                candidates[symbol.path] = indices
 
-    primary = {i: path.rsplit("/", 1)[0] for path, i in matched.items()}
+    matched = exact.copy()
+    for ref, symbols in by_ref.items():
+        if legacy:
+            if len(refs[ref]) == 1:
+                for symbol in symbols:
+                    matched.setdefault(symbol.path, next(iter(refs[ref])))
+            continue
+        # A multi-unit annotation uses one library and each unit at most once.
+        # Multiple copies of a sheet can have the same symbol UUIDs, but their
+        # instance paths and annotations are distinct.
+        same_part = (len({s.library for s in symbols}) == 1 and
+                     len({s.unit for s in symbols}) == len(symbols))
+        anchored = {exact[s.path] for s in symbols if s.path in exact}
+        blocked = set().union(*(candidates.get(s.path, set()) for s in symbols))
+        possible = refs[ref] | anchored | blocked
+        for symbol in symbols:
+            if symbol.path in matched:
+                continue
+            if complete and same_part and not blocked and (len(anchored) == 1 or len(possible) == 1):
+                matched[symbol.path] = next(iter(anchored or possible))
+            elif possible:
+                candidates[symbol.path] = possible
+    return exact, matched, candidates
+
+
+def hints(root, parts, footprint_paths):
+    """Return sparse placement hints indexed by exported footprint and pad order."""
+    sheets = load(root)
+    exact, matched, _ = match_instances(sheets, parts, footprint_paths, legacy=True)
+    primary = {i: path.rsplit("/", 1)[0] for path, i in exact.items()}
     drawings = []
     power, ground = set(), set()
     for sheet in sheets:
@@ -238,8 +340,6 @@ def hints(root, parts, footprint_paths):
             if not symbol.on_board or symbol.ref.startswith("#"):
                 continue
             i = matched.get(symbol.path)
-            if i is None and len(refs[symbol.ref]) == 1:
-                i = next(iter(refs[symbol.ref]))
             if i is None:
                 continue
             parts[i].setdefault("symbol", symbol.library)

@@ -26,6 +26,7 @@ export function place({ board, start, seed, settings, pinned, refine, compiled: 
     pinned = group.pin(pinned);
   }
   const { grouping: requestedGrouping, ...params } = settings;
+  const attempts: NonNullable<Placement['grouping']>['attempts'] = [];
   const run = (strict: boolean, grouping = requestedGrouping) => {
     const sim = new Sim(group?.board ?? board, start, seed, compiled, group, strict);
     Object.assign(sim.params, { layers: board.layers ?? 2 }, params);
@@ -34,6 +35,7 @@ export function place({ board, start, seed, settings, pinned, refine, compiled: 
     if (refine) sim.refine(start, { ...refine, seed });
     else sim.restart(start, seed);
     while (!sim.done) sim.step(100);
+    attempts.push({ strength: sim.params.grouping, antennaMargins: strict, legal: sim.legal });
     return sim;
   };
   const strict = compiled.antennas.some(a => a.strips.some(s => !s.hard));
@@ -52,7 +54,8 @@ export function place({ board, start, seed, settings, pinned, refine, compiled: 
     diagnosis.unresolved = diagnosis.unresolved.map(c => ({ ...c, part: original(c.part),
       blockers: c.blockers.map(b => ({ ...b, part: original(b.part) })) }));
   }
-  return { ...(diagnosis ? { diagnosis } : {}), poses, legal: sim.legal, length, crossings, cost: length + 1.5 * crossings + wishCost(board, compiled, poses) };
+  return { ...(diagnosis ? { diagnosis } : {}), groupMoves: sim.groupMoves, grouping: { forces: sim.groupingForces, attempts },
+    poses, legal: sim.legal, length, crossings, cost: length + 1.5 * crossings + wishCost(board, compiled, poses) };
 }
 
 parentPort?.on('message', (job: PlaceJob) => parentPort!.postMessage(place(job)));

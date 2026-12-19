@@ -1,4 +1,4 @@
-import { inside, quadInside, segmentsCross } from './geometry.ts';
+import { boxCorners, edgeBox, inside, quadInside, segmentsCross } from './geometry.ts';
 import type { Board, Box, Part, Pose, Pt } from './types.ts';
 
 export interface EdgeRun {
@@ -74,6 +74,12 @@ export function connectorRails(runs: EdgeRun[], part: Part, clearance = 1): Rail
     rails.push({ ...run, origin, min, max: Math.max(min, max), rot: (angle * 180 / Math.PI + 720) % 360 });
   }
   return rails;
+}
+
+export function accessRailPart(part: Part, facing: Pt, front: number, edgeClearance: number, offset?: number): Part {
+  const fit = edgeBox(part, edgeClearance + 0.011);
+  const safe = front - Math.max(...boxCorners({ x: 0, y: 0, rot: 0 }, fit).map(p => dot(p, facing)));
+  return { ...part, connector: { facing, front, overhang: offset ?? Math.min(0, safe) } };
 }
 
 export function railDistance(rail: Rail, origin: Pt): number {

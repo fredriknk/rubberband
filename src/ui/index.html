@@ -14,16 +14,18 @@
     <div class="tools files">
       <select id="board" aria-label="Board"></select>
       <button id="open-board">Open board…</button>
-      <input id="board-file" type="file" accept=".json,application/json" hidden>
+      <input id="board-file" type="file" accept=".json,application/json" multiple hidden>
       <details id="files">
         <summary>Project files</summary>
         <div class="file-menu">
           <button id="open-rules">Load constraints…</button>
+          <button id="open-intent">Load design intent…</button>
           <button id="save-rules">Save constraints</button>
           <button id="save-poses">Save poses</button>
         </div>
       </details>
       <input id="rules-file" type="file" accept=".json,application/json" hidden>
+      <input id="intent-file" type="file" accept=".json,application/json" multiple hidden>
     </div>
     <div class="tools actions">
       <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
@@ -58,6 +60,30 @@
       </div>
     </section>
     <aside id="inspector" aria-label="Placement inspector">
+      <section id="intent-review" aria-labelledby="intent-heading" hidden>
+        <h2 id="intent-heading">Design intent</h2>
+        <div class="tools">
+          <button id="save-intent">Export reviewed intent</button>
+          <span id="intent-dirty" role="status"></span>
+        </div>
+        <label class="intent-grouping"><input id="intent-grouping" type="checkbox"> Enable intent grouping</label>
+        <details id="intent-batch">
+          <summary>Batch acceptance</summary>
+          <form id="intent-bulk">
+            <label>Minimum confidence (%) <input id="intent-confidence" type="number" min="0" max="100" step="any" aria-describedby="intent-confidence-default"></label>
+            <small id="intent-confidence-default">Defaults to 50% for decoupling and 0% for other claims.</small>
+            <button type="submit">Accept eligible proposals</button>
+          </form>
+        </details>
+        <div class="intent-filters">
+          <label>Kind <select id="intent-kind"></select></label>
+          <label>Status <select id="intent-status"></select></label>
+        </div>
+        <ul id="intent-diagnostics"></ul>
+        <p id="intent-message" role="status"></p>
+        <div id="intent-items" tabindex="0" role="region" aria-label="Review items"></div>
+        <div id="intent-detail" role="region" aria-label="Selected review item" hidden></div>
+      </section>
       <section>
         <h2>Selection</h2>
         <div id="selection-summary" aria-live="polite">Select parts on the board</div>

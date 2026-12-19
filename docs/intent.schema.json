@@ -1,0 +1,1513 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "Rubberband design intent",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "format",
+  "version",
+  "circuit",
+  "claims"
+ ],
+ "properties": {
+  "format": {
+   "const": "rubberband-intent"
+  },
+  "version": {
+   "const": 1
+  },
+  "circuit": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "name",
+    "digest"
+   ],
+   "properties": {
+    "name": {
+     "type": "string",
+     "minLength": 1
+    },
+    "digest": {
+     "type": "string",
+     "minLength": 1
+    },
+    "facts": {
+     "type": "string",
+     "minLength": 1
+    },
+    "sources": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string",
+      "minLength": 1
+     }
+    }
+   }
+  },
+  "claims": {
+   "type": "array",
+   "items": {
+    "anyOf": [
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "id",
+       "kind",
+       "decision",
+       "evidence",
+       "capacitor",
+       "target",
+       "net"
+      ],
+      "properties": {
+       "id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "kind": {
+        "const": "decoupling"
+       },
+       "decision": {
+        "type": "string",
+        "enum": [
+         "proposed",
+         "accepted",
+         "rejected",
+         "deferred"
+        ]
+       },
+       "evidence": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "source"
+         ],
+         "properties": {
+          "source": {
+           "type": "string",
+           "enum": [
+            "schematic",
+            "board",
+            "heuristic",
+            "model",
+            "datasheet",
+            "designer"
+           ]
+          },
+          "instance": {
+           "type": "string",
+           "minLength": 1
+          },
+          "wire": {
+           "type": "string",
+           "minLength": 1
+          },
+          "net": {
+           "type": "string",
+           "minLength": 1
+          },
+          "partId": {
+           "type": "string",
+           "minLength": 1
+          },
+          "document": {
+           "type": "string",
+           "minLength": 1
+          },
+          "page": {
+           "type": "integer",
+           "minimum": 1
+          },
+          "reason": {
+           "type": "string",
+           "minLength": 1
+          }
+         }
+        },
+        "minItems": 1
+       },
+       "capacitor": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "partId",
+         "pad"
+        ],
+        "properties": {
+         "partId": {
+          "type": "string",
+          "minLength": 1
+         },
+         "pad": {
+          "type": "string",
+          "minLength": 1
+         },
+         "padId": {
+          "type": "string",
+          "minLength": 1
+         },
+         "equivalent": {
+          "const": true
+         }
+        }
+       },
+       "target": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "partId",
+         "pad"
+        ],
+        "properties": {
+         "partId": {
+          "type": "string",
+          "minLength": 1
+         },
+         "pad": {
+          "type": "string",
+          "minLength": 1
+         },
+         "padId": {
+          "type": "string",
+          "minLength": 1
+         },
+         "equivalent": {
+          "const": true
+         }
+        }
+       },
+       "net": {
+        "type": "string",
+        "minLength": 1
+       },
+       "priority": {
+        "type": "string",
+        "enum": [
+         "required",
+         "strong",
+         "moderate",
+         "weak"
+        ]
+       },
+       "confidence": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+       },
+       "label": {
+        "type": "string",
+        "minLength": 1
+       },
+       "note": {
+        "type": "string",
+        "minLength": 1
+       },
+       "targetMm": {
+        "type": "number",
+        "minimum": 0
+       },
+       "toleranceMm": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       }
+      }
+     },
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "id",
+       "kind",
+       "decision",
+       "evidence",
+       "name",
+       "members"
+      ],
+      "properties": {
+       "id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "kind": {
+        "const": "group"
+       },
+       "decision": {
+        "type": "string",
+        "enum": [
+         "proposed",
+         "accepted",
+         "rejected",
+         "deferred"
+        ]
+       },
+       "evidence": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "source"
+         ],
+         "properties": {
+          "source": {
+           "type": "string",
+           "enum": [
+            "schematic",
+            "board",
+            "heuristic",
+            "model",
+            "datasheet",
+            "designer"
+           ]
+          },
+          "instance": {
+           "type": "string",
+           "minLength": 1
+          },
+          "wire": {
+           "type": "string",
+           "minLength": 1
+          },
+          "net": {
+           "type": "string",
+           "minLength": 1
+          },
+          "partId": {
+           "type": "string",
+           "minLength": 1
+          },
+          "document": {
+           "type": "string",
+           "minLength": 1
+          },
+          "page": {
+           "type": "integer",
+           "minimum": 1
+          },
+          "reason": {
+           "type": "string",
+           "minLength": 1
+          }
+         }
+        },
+        "minItems": 1
+       },
+       "name": {
+        "type": "string",
+        "minLength": 1
+       },
+       "members": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1
+        },
+        "minItems": 2
+       },
+       "priority": {
+        "type": "string",
+        "enum": [
+         "required",
+         "strong",
+         "moderate",
+         "weak"
+        ]
+       },
+       "confidence": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+       },
+       "label": {
+        "type": "string",
+        "minLength": 1
+       },
+       "note": {
+        "type": "string",
+        "minLength": 1
+       },
+       "role": {
+        "type": "string",
+        "minLength": 1
+       },
+       "anchor": {
+        "type": "string",
+        "minLength": 1
+       },
+       "parent": {
+        "type": "string",
+        "minLength": 1
+       },
+       "cohesion": {
+        "type": "string",
+        "enum": [
+         "tight",
+         "normal",
+         "loose"
+        ]
+       },
+       "deformation": {
+        "type": "string",
+        "enum": [
+         "rigid",
+         "flexible"
+        ]
+       },
+       "externals": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "partId",
+          "pad"
+         ],
+         "properties": {
+          "partId": {
+           "type": "string",
+           "minLength": 1
+          },
+          "pad": {
+           "type": "string",
+           "minLength": 1
+          },
+          "padId": {
+           "type": "string",
+           "minLength": 1
+          },
+          "equivalent": {
+           "const": true
+          }
+         }
+        },
+        "minItems": 0
+       }
+      }
+     },
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "id",
+       "kind",
+       "decision",
+       "evidence",
+       "purpose",
+       "relation",
+       "a",
+       "b"
+      ],
+      "properties": {
+       "id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "kind": {
+        "const": "relationship"
+       },
+       "decision": {
+        "type": "string",
+        "enum": [
+         "proposed",
+         "accepted",
+         "rejected",
+         "deferred"
+        ]
+       },
+       "evidence": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "source"
+         ],
+         "properties": {
+          "source": {
+           "type": "string",
+           "enum": [
+            "schematic",
+            "board",
+            "heuristic",
+            "model",
+            "datasheet",
+            "designer"
+           ]
+          },
+          "instance": {
+           "type": "string",
+           "minLength": 1
+          },
+          "wire": {
+           "type": "string",
+           "minLength": 1
+          },
+          "net": {
+           "type": "string",
+           "minLength": 1
+          },
+          "partId": {
+           "type": "string",
+           "minLength": 1
+          },
+          "document": {
+           "type": "string",
+           "minLength": 1
+          },
+          "page": {
+           "type": "integer",
+           "minimum": 1
+          },
+          "reason": {
+           "type": "string",
+           "minLength": 1
+          }
+         }
+        },
+        "minItems": 1
+       },
+       "purpose": {
+        "type": "string",
+        "minLength": 1
+       },
+       "relation": {
+        "type": "string",
+        "enum": [
+         "near",
+         "apart"
+        ]
+       },
+       "a": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "partId"
+        ],
+        "properties": {
+         "partId": {
+          "type": "string",
+          "minLength": 1
+         },
+         "pad": {
+          "type": "string",
+          "minLength": 1
+         },
+         "padId": {
+          "type": "string",
+          "minLength": 1
+         }
+        }
+       },
+       "b": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "partId"
+        ],
+        "properties": {
+         "partId": {
+          "type": "string",
+          "minLength": 1
+         },
+         "pad": {
+          "type": "string",
+          "minLength": 1
+         },
+         "padId": {
+          "type": "string",
+          "minLength": 1
+         }
+        }
+       },
+       "priority": {
+        "type": "string",
+        "enum": [
+         "required",
+         "strong",
+         "moderate",
+         "weak"
+        ]
+       },
+       "confidence": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+       },
+       "label": {
+        "type": "string",
+        "minLength": 1
+       },
+       "note": {
+        "type": "string",
+        "minLength": 1
+       },
+       "targetMm": {
+        "type": "number",
+        "minimum": 0
+       },
+       "toleranceMm": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       }
+      }
+     },
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "id",
+       "kind",
+       "decision",
+       "evidence",
+       "net",
+       "purpose"
+      ],
+      "properties": {
+       "id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "kind": {
+        "const": "power"
+       },
+       "decision": {
+        "type": "string",
+        "enum": [
+         "proposed",
+         "accepted",
+         "rejected",
+         "deferred"
+        ]
+       },
+       "evidence": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "source"
+         ],
+         "properties": {
+          "source": {
+           "type": "string",
+           "enum": [
+            "schematic",
+            "board",
+            "heuristic",
+            "model",
+            "datasheet",
+            "designer"
+           ]
+          },
+          "instance": {
+           "type": "string",
+           "minLength": 1
+          },
+          "wire": {
+           "type": "string",
+           "minLength": 1
+          },
+          "net": {
+           "type": "string",
+           "minLength": 1
+          },
+          "partId": {
+           "type": "string",
+           "minLength": 1
+          },
+          "document": {
+           "type": "string",
+           "minLength": 1
+          },
+          "page": {
+           "type": "integer",
+           "minimum": 1
+          },
+          "reason": {
+           "type": "string",
+           "minLength": 1
+          }
+         }
+        },
+        "minItems": 1
+       },
+       "net": {
+        "type": "string",
+        "minLength": 1
+       },
+       "purpose": {
+        "type": "string",
+        "enum": [
+         "supply",
+         "ground",
+         "switching"
+        ]
+       },
+       "priority": {
+        "type": "string",
+        "enum": [
+         "required",
+         "strong",
+         "moderate",
+         "weak"
+        ]
+       },
+       "confidence": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+       },
+       "label": {
+        "type": "string",
+        "minLength": 1
+       },
+       "note": {
+        "type": "string",
+        "minLength": 1
+       },
+       "domain": {
+        "type": "string",
+        "minLength": 1
+       },
+       "voltageV": {
+        "type": "number"
+       },
+       "source": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "partId",
+         "pad"
+        ],
+        "properties": {
+         "partId": {
+          "type": "string",
+          "minLength": 1
+         },
+         "pad": {
+          "type": "string",
+          "minLength": 1
+         },
+         "padId": {
+          "type": "string",
+          "minLength": 1
+         },
+         "equivalent": {
+          "const": true
+         }
+        }
+       },
+       "loads": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "terminal"
+         ],
+         "properties": {
+          "terminal": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "partId",
+            "pad"
+           ],
+           "properties": {
+            "partId": {
+             "type": "string",
+             "minLength": 1
+            },
+            "pad": {
+             "type": "string",
+             "minLength": 1
+            },
+            "padId": {
+             "type": "string",
+             "minLength": 1
+            },
+            "equivalent": {
+             "const": true
+            }
+           }
+          },
+          "currentA": {
+           "type": "number",
+           "minimum": 0
+          }
+         }
+        },
+        "minItems": 0
+       },
+       "currentA": {
+        "type": "number",
+        "minimum": 0
+       },
+       "width": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+         "preferredMm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+         },
+         "minimumMm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+         },
+         "exceptions": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "partId",
+            "radiusMm",
+            "minimumMm",
+            "reason"
+           ],
+           "properties": {
+            "partId": {
+             "type": "string",
+             "minLength": 1
+            },
+            "radiusMm": {
+             "type": "number",
+             "exclusiveMinimum": 0
+            },
+            "minimumMm": {
+             "type": "number",
+             "exclusiveMinimum": 0
+            },
+            "reason": {
+             "type": "string",
+             "minLength": 1
+            }
+           }
+          },
+          "minItems": 0
+         }
+        }
+       }
+      }
+     },
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "id",
+       "kind",
+       "decision",
+       "evidence",
+       "name",
+       "type",
+       "paths"
+      ],
+      "properties": {
+       "id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "kind": {
+        "const": "interface"
+       },
+       "decision": {
+        "type": "string",
+        "enum": [
+         "proposed",
+         "accepted",
+         "rejected",
+         "deferred"
+        ]
+       },
+       "evidence": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "source"
+         ],
+         "properties": {
+          "source": {
+           "type": "string",
+           "enum": [
+            "schematic",
+            "board",
+            "heuristic",
+            "model",
+            "datasheet",
+            "designer"
+           ]
+          },
+          "instance": {
+           "type": "string",
+           "minLength": 1
+          },
+          "wire": {
+           "type": "string",
+           "minLength": 1
+          },
+          "net": {
+           "type": "string",
+           "minLength": 1
+          },
+          "partId": {
+           "type": "string",
+           "minLength": 1
+          },
+          "document": {
+           "type": "string",
+           "minLength": 1
+          },
+          "page": {
+           "type": "integer",
+           "minimum": 1
+          },
+          "reason": {
+           "type": "string",
+           "minLength": 1
+          }
+         }
+        },
+        "minItems": 1
+       },
+       "name": {
+        "type": "string",
+        "minLength": 1
+       },
+       "type": {
+        "type": "string",
+        "enum": [
+         "differential",
+         "bus",
+         "single"
+        ]
+       },
+       "paths": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "name",
+          "from",
+          "to",
+          "nets"
+         ],
+         "properties": {
+          "name": {
+           "type": "string",
+           "minLength": 1
+          },
+          "from": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "partId",
+            "pad"
+           ],
+           "properties": {
+            "partId": {
+             "type": "string",
+             "minLength": 1
+            },
+            "pad": {
+             "type": "string",
+             "minLength": 1
+            },
+            "padId": {
+             "type": "string",
+             "minLength": 1
+            },
+            "equivalent": {
+             "const": true
+            }
+           }
+          },
+          "to": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "partId",
+            "pad"
+           ],
+           "properties": {
+            "partId": {
+             "type": "string",
+             "minLength": 1
+            },
+            "pad": {
+             "type": "string",
+             "minLength": 1
+            },
+            "padId": {
+             "type": "string",
+             "minLength": 1
+            },
+            "equivalent": {
+             "const": true
+            }
+           }
+          },
+          "nets": {
+           "type": "array",
+           "items": {
+            "type": "string",
+            "minLength": 1
+           },
+           "minItems": 1
+          },
+          "polarity": {
+           "type": "string",
+           "enum": [
+            "+",
+            "-"
+           ]
+          },
+          "through": {
+           "type": "array",
+           "items": {
+            "type": "string",
+            "minLength": 1
+           },
+           "minItems": 0
+          }
+         }
+        },
+        "minItems": 1
+       },
+       "priority": {
+        "type": "string",
+        "enum": [
+         "required",
+         "strong",
+         "moderate",
+         "weak"
+        ]
+       },
+       "confidence": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+       },
+       "label": {
+        "type": "string",
+        "minLength": 1
+       },
+       "note": {
+        "type": "string",
+        "minLength": 1
+       },
+       "impedance": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "mode",
+         "targetOhm",
+         "toleranceOhm"
+        ],
+        "properties": {
+         "mode": {
+          "type": "string",
+          "enum": [
+           "single",
+           "differential"
+          ]
+         },
+         "targetOhm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+         },
+         "toleranceOhm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+         },
+         "referenceNet": {
+          "type": "string",
+          "minLength": 1
+         }
+        }
+       },
+       "geometry": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "layer",
+          "widthMm",
+          "source"
+         ],
+         "properties": {
+          "layer": {
+           "type": "string",
+           "minLength": 1
+          },
+          "widthMm": {
+           "type": "number",
+           "exclusiveMinimum": 0
+          },
+          "source": {
+           "type": "string",
+           "minLength": 1
+          },
+          "gapMm": {
+           "type": "number",
+           "exclusiveMinimum": 0
+          },
+          "toleranceMm": {
+           "type": "number",
+           "exclusiveMinimum": 0
+          }
+         }
+        },
+        "minItems": 0
+       },
+       "layers": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1
+        },
+        "minItems": 1
+       },
+       "maxSkewMm": {
+        "type": "number",
+        "minimum": 0
+       },
+       "maxUncoupledMm": {
+        "type": "number",
+        "minimum": 0
+       },
+       "maxLengthMm": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       }
+      }
+     },
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "id",
+       "kind",
+       "decision",
+       "evidence",
+       "partId",
+       "entry",
+       "purpose"
+      ],
+      "properties": {
+       "id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "kind": {
+        "const": "access"
+       },
+       "decision": {
+        "type": "string",
+        "enum": [
+         "proposed",
+         "accepted",
+         "rejected",
+         "deferred"
+        ]
+       },
+       "evidence": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "source"
+         ],
+         "properties": {
+          "source": {
+           "type": "string",
+           "enum": [
+            "schematic",
+            "board",
+            "heuristic",
+            "model",
+            "datasheet",
+            "designer"
+           ]
+          },
+          "instance": {
+           "type": "string",
+           "minLength": 1
+          },
+          "wire": {
+           "type": "string",
+           "minLength": 1
+          },
+          "net": {
+           "type": "string",
+           "minLength": 1
+          },
+          "partId": {
+           "type": "string",
+           "minLength": 1
+          },
+          "document": {
+           "type": "string",
+           "minLength": 1
+          },
+          "page": {
+           "type": "integer",
+           "minimum": 1
+          },
+          "reason": {
+           "type": "string",
+           "minLength": 1
+          }
+         }
+        },
+        "minItems": 1
+       },
+       "partId": {
+        "type": "string",
+        "minLength": 1
+       },
+       "entry": {
+        "type": "string",
+        "enum": [
+         "side",
+         "top"
+        ]
+       },
+       "purpose": {
+        "type": "string",
+        "enum": [
+         "insertion",
+         "cable",
+         "tool",
+         "actuator"
+        ]
+       },
+       "priority": {
+        "type": "string",
+        "enum": [
+         "required",
+         "strong",
+         "moderate",
+         "weak"
+        ]
+       },
+       "confidence": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+       },
+       "label": {
+        "type": "string",
+        "minLength": 1
+       },
+       "note": {
+        "type": "string",
+        "minLength": 1
+       },
+       "reach": {
+        "type": "string",
+        "enum": [
+         "external",
+         "internal"
+        ]
+       },
+       "direction": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "x",
+         "y"
+        ],
+        "properties": {
+         "x": {
+          "type": "number"
+         },
+         "y": {
+          "type": "number"
+         }
+        }
+       },
+       "envelope": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "x",
+          "y"
+         ],
+         "properties": {
+          "x": {
+           "type": "number"
+          },
+          "y": {
+           "type": "number"
+          }
+         }
+        },
+        "minItems": 3
+       },
+       "depthMm": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       },
+       "widthMm": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       },
+       "heightMm": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       },
+       "edges": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "enum": [
+          "left",
+          "right",
+          "top",
+          "bottom"
+         ]
+        },
+        "minItems": 1
+       },
+       "offsetMm": {
+        "type": "number"
+       },
+       "toleranceMm": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       },
+       "dimensionSource": {
+        "type": "string",
+        "minLength": 1
+       }
+      }
+     },
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "id",
+       "kind",
+       "decision",
+       "evidence",
+       "nets",
+       "distanceMm",
+       "purpose"
+      ],
+      "properties": {
+       "id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "kind": {
+        "const": "isolation"
+       },
+       "decision": {
+        "type": "string",
+        "enum": [
+         "proposed",
+         "accepted",
+         "rejected",
+         "deferred"
+        ]
+       },
+       "evidence": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "source"
+         ],
+         "properties": {
+          "source": {
+           "type": "string",
+           "enum": [
+            "schematic",
+            "board",
+            "heuristic",
+            "model",
+            "datasheet",
+            "designer"
+           ]
+          },
+          "instance": {
+           "type": "string",
+           "minLength": 1
+          },
+          "wire": {
+           "type": "string",
+           "minLength": 1
+          },
+          "net": {
+           "type": "string",
+           "minLength": 1
+          },
+          "partId": {
+           "type": "string",
+           "minLength": 1
+          },
+          "document": {
+           "type": "string",
+           "minLength": 1
+          },
+          "page": {
+           "type": "integer",
+           "minimum": 1
+          },
+          "reason": {
+           "type": "string",
+           "minLength": 1
+          }
+         }
+        },
+        "minItems": 1
+       },
+       "nets": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1
+        },
+        "minItems": 1
+       },
+       "distanceMm": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       },
+       "purpose": {
+        "type": "string",
+        "enum": [
+         "safety",
+         "noise"
+        ]
+       },
+       "priority": {
+        "type": "string",
+        "enum": [
+         "required",
+         "strong",
+         "moderate",
+         "weak"
+        ]
+       },
+       "confidence": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+       },
+       "label": {
+        "type": "string",
+        "minLength": 1
+       },
+       "note": {
+        "type": "string",
+        "minLength": 1
+       },
+       "from": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1
+        },
+        "minItems": 1
+       }
+      }
+     }
+    ]
+   },
+   "minItems": 0
+  },
+  "$schema": {
+   "type": "string",
+   "minLength": 1
+  },
+  "generator": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "provider"
+   ],
+   "properties": {
+    "provider": {
+     "type": "string",
+     "minLength": 1
+    },
+    "model": {
+     "type": "string",
+     "minLength": 1
+    },
+    "prompt": {
+     "type": "string",
+     "minLength": 1
+    }
+   }
+  },
+  "questions": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "id",
+     "text",
+     "affects",
+     "consequence",
+     "decision"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "minLength": 1
+     },
+     "text": {
+      "type": "string",
+      "minLength": 1
+     },
+     "affects": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "minLength": 1
+      },
+      "minItems": 0
+     },
+     "consequence": {
+      "type": "string",
+      "minLength": 1
+     },
+     "decision": {
+      "type": "string",
+      "enum": [
+       "open",
+       "answered",
+       "deferred"
+      ]
+     },
+     "suggestion": {
+      "type": "string",
+      "minLength": 1
+     },
+     "answer": {
+      "type": "string",
+      "minLength": 1
+     }
+    }
+   },
+   "minItems": 0
+  }
+ }
+}

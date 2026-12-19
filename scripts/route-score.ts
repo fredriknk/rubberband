@@ -2,22 +2,24 @@
 import { existsSync, renameSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { missedRequired } from '../src/engine/evaluate-intent.ts';
 import { aggregateDiagnostics, formatDiagnosis } from '../src/engine/diagnosis.ts';
 import { score } from '../src/engine/geometry.ts';
 import { alternatives, attemptDone, bestAttempt, budgetSpent, competitive, ordinaryBudget, recoverAttempts } from './adaptive.ts';
 import type { RouteAttempt } from './adaptive.ts';
-import { loadBoard, wishReport } from './board.ts';
+import { intentFiles, intentFlags, intentMetadata, loadBoard, reviewedIntent, routingConstraints, wishReport, writeIntentSnapshot } from './board.ts';
 import { criticalWeights, withCriticalScore } from './critical.ts';
-import { compareFaults, compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
+import { compareRouteRequirements, compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
 import { CORES, Pool, routeLimit } from './pool.ts';
 import type { Placement } from './pool.ts';
 import { layoutMeasures, placementPreference, profilePlan, rankProfile, selectLayouts, tradeoffTable } from './profiles.ts';
 import type { LayoutRow } from './profiles.ts';
 import { scramble } from './scramble.ts';
 import { distinctLayouts, findRoughRouter, rank as roughRank, shortlist } from './rough.ts';
-import { boardInputs, constraintsFile, createRouting, preview, routingFlags, saveBest, sidecar, writeJson } from './routing.ts';
+import { printRoutedIntent, routedIntentReport } from './routed-intent.ts';
+import { boardInputs, constraintsFile, createRouting, intentSnapshotDigest, preview, routeBoardMatches, routingFlags, runScript, saveBest, sidecar, writeJson } from './routing.ts';
 import type { RouteMode } from './routing.ts';
-import { byFast, byFull, openRun, runDirectory, screen, winner } from './runs.ts';
+import { byFast, byFull, openRun, routedBoardName, runDirectory, screen, winner } from './runs.ts';
 import type { Job, PlacementRecord } from './runs.ts';
 
 const { values: v, positionals: [json, pcb, directory, extra] } = parseArgs({ allowPositionals: true, options: {
@@ -28,7 +30,7 @@ const { values: v, positionals: [json, pcb, directory, extra] } = parseArgs({ al
   compare: { type: 'string', multiple: true, default: [] }, critical: { type: 'boolean' }, weight: { type: 'string', multiple: true, default: [] },
   resume: { type: 'boolean' }, 'audit-rejects': { type: 'string', default: '0' }, ...routingFlags,
   shortlist: { type: 'string', default: 'rough' }, 'compare-shortlists': { type: 'string' },
-  adaptive: { type: 'boolean' }, 'route-minutes': { type: 'string' },
+  ...intentFlags, adaptive: { type: 'boolean' }, 'route-minutes': { type: 'string' },
 } });
 if (!json || !pcb || extra || (v.resume && !directory)) {
   throw new Error('usage: route-score.ts BOARD.json BOARD.kicad_pcb [OUTDIR] [options]; --resume requires OUTDIR');
@@ -57,7 +59,12 @@ const rough = useShortlist ? findRoughRouter() : null;
 if (sample !== undefined && !rough) throw new Error('--compare-shortlists requires the rough router');
 const most = number('most', v.most ?? (rough ? '12' : '40'));
 const input = resolve(pcb), prefixes = v.pin.split(',').filter(Boolean);
-const { board, pinned: pin, compiled } = loadBoard(json, constraintsFile(input, v), prefixes);
+const requested = intentFiles(v);
+const intended = requested && reviewedIntent(requested, v.resume ? resolve(directory!, 'intent.json') : undefined);
+const constraints = constraintsFile(input, v);
+const { board, pinned: pin, compiled } = loadBoard(json, constraints, prefixes, false, undefined, intended);
+if (!board.intent && plan.names.includes('intent')) throw new Error('--profile intent needs --intent and --circuit');
+const intent = intended && intentMetadata(intended, board.intent!, plan.names);
 const weights = criticalWeights(board, plan.names.some(plan.weighted), v.weight);
 for (const start of new Set(plan.variants.map(variant => variant.start))) {
   if (start === 'random' || Object.hasOwn(board.starts, start)) continue;
@@ -85,9 +92,19 @@ const names = [...baseline, ...work].map(j => j.name.toLowerCase());
 if (new Set(names).size !== names.length || names.some(n => !/^[\w.-]+$/.test(n))) throw new Error('layout names must be unique and filename-safe');
 
 const out = resolve(directory ?? runDirectory(input));
-const routing = createRouting(out, input, v, { rough, record: true });
+const compiledFile = resolve(out, 'intent.compiled.json');
+if (intended && v.resume && !routeBoardMatches(compiledFile, intentSnapshotDigest(board.intent!))) {
+  throw new Error('cannot resume: compiled intent changed or its snapshot was edited');
+}
+const limits = routingConstraints(out, board, constraints, [json, ...sources.values(), ...intended ? [intended.intent, intended.circuit] : []]);
+const routing = createRouting(out, input, { ...v, constraints: limits }, { rough, record: true,
+  ...(intended && { intent: { file: compiledFile, compiled: board.intent! } }), run: async (...args) => {
+  const result = await runScript(...args);
+  return args[0] === 'route.py' && !result.ok && 'hung' in result && result.hung
+    ? { ...result, stderr: result.stderr + '\nTimeout (KiCad process)' } : result;
+} });
 const addBoard = (label: string, file: string) => boardInputs(file).map((f, n) => [label + (n ? ':' + f.slice(f.lastIndexOf('.')) : ''), f]);
-const inputFiles = { board: input, placement: resolve(json),
+const inputFiles = { board: input, placement: resolve(json), ...(intended ? { intent: resolve(intended.intent), circuit: resolve(intended.circuit) } : {}),
   ...Object.fromEntries([...sources].flatMap(([name, f]) => addBoard('baseline:' + name, f))),
   ...Object.fromEntries(routing.inputs.map((file, i) => ['routing:' + i, file])),
 };
@@ -100,9 +117,10 @@ const settings = {
     weightedProfiles: plan.names.filter(plan.weighted) } : {}),
   ...(useShortlist ? { shortlist: strategy, compareShortlists: sample } : {}),
   ...(v.adaptive ? { routeSeconds } : {}),
+  ...(intent && { intent }),
   fast: routing.parameters(fastMode), full: routing.parameters(fullMode),
 };
-const pathOptions = new Set(['reference', 'rules', 'constraints', 'cache']);
+const pathOptions = new Set(['reference', 'rules', 'constraints', 'cache', 'intent', 'circuit']);
 const args: string[] = [];
 let pathNext = '';
 for (const arg of process.argv.slice(2)) {
@@ -117,10 +135,10 @@ for (const arg of process.argv.slice(2)) {
   } else args.push(arg.startsWith('--') ? arg : basename(arg));
 }
 const run = openRun(out, { command: 'node scripts/route-score.ts', args, board, inputFiles, settings, resume: v.resume,
-  tools: { ...routing.tools, routingScripts: routing.scripts }, constraints: routing.constraints });
+  tools: { ...routing.tools, routingScripts: routing.scripts }, constraints: routing.constraints, intent });
 
 const boardFile = (j: Job) => sources.get(j.name) ?? run.path(j.board);
-const targetFor = (j: Job, fast: boolean) => run.path(j.name + (fast ? '-fast' : '-routed') + '.kicad_pcb');
+const targetFor = (j: Job, fast: boolean) => run.path(routedBoardName(j, fast));
 const placementByName = new Map(run.placements.map(p => [p.name, p]));
 const measure = plan.enabled ? layoutMeasures(board, compiled) : undefined;
 const measured = new Map<string, ReturnType<NonNullable<typeof measure>>>();
@@ -234,6 +252,7 @@ async function adaptive(finalists: Job[]) {
 }
 
 try {
+  if (intended && !v.resume) writeIntentSnapshot(out, intended, board.intent!, Object.values(inputFiles));
   const pending = work.filter(j => !placementByName.has(j.name));
   const diagnostics = new Map<string, Placement[]>();
   let cursor = 0;
@@ -244,7 +263,7 @@ try {
       const f = await pool.place({ board, start: startFor(start, seed), seed,
         settings: plan.weighted(profiles[0]) ? { priority: 1, ...settings } : settings, pinned: pin,
         refine });
-      const placement = { name, variant, seed, legal: f.legal, cost: f.cost, crossings: f.crossings, length: f.length, poses: f.poses,
+      const placement: PlacementRecord = { name, variant, ...(board.intent ? { grouping: f.grouping } : {}), seed, legal: f.legal, cost: f.cost, crossings: f.crossings, length: f.length, poses: f.poses,
         seconds: (performance.now() - t) / 1000 };
       run.placements.push(placement);
       placementByName.set(name, placement);
@@ -269,8 +288,11 @@ try {
   const interleave = <T,>(orders: T[][]) => [...new Set(orders[0].flatMap((_, i) => orders.map(order => order[i])))];
   let remainingAudit = audit, audited = 0, falseRejections = 0;
   if (useShortlist) run.stage('screening');
+  // Routing moves no parts, so a layout that misses a required distance can never be verified.
+  const missed = new Map(run.placements.map(p => [p.name, missedRequired(board, p.poses)]));
   for (const { variant, profiles } of plan.variants) {
-    let found = run.placements.filter(p => p.variant === variant && p.legal).sort((a, b) => a.cost - b.cost || a.seed - b.seed);
+    let found = run.placements.filter(p => p.variant === variant && p.legal)
+      .sort((a, b) => missed.get(a.name)! - missed.get(b.name)! || a.cost - b.cost || a.seed - b.seed);
     console.log(variant + ': ' + found.length + ' of ' + tries + ' layouts are legal');
     if (!found.length && diagnostics.has(variant)) console.error(formatDiagnosis(board, aggregateDiagnostics(diagnostics.get(variant)!)));
     if (plan.enabled) {
@@ -284,8 +306,8 @@ try {
     }
     if (!useShortlist) {
       const ranked = plan.enabled ? interleave(profiles.map(name => {
-        const prefer = placementPreference(name);
-        return prefer ? [...found].sort((a, b) => prefer(measures(a), measures(b))) : found;
+        const prefer = placementPreference(name), short = (f: PlacementRecord) => missed.get(f.name)!;
+        return prefer ? [...found].sort((a, b) => short(a) - short(b) || prefer(measures(a), measures(b))) : found;
       })) : found;
       const chosen = ranked.slice(0, keep).map(job);
       full.push(...chosen);
@@ -301,7 +323,8 @@ try {
     }
     const ranking = found.map((f, index) => ({ index, score: f.roughScore, rank: f.roughRank, overlaps: f.roughOverlaps }));
     const estimates = ranking.every(e => typeof e.score === 'number') && ranking.length
-      ? ranking.map(({ index, score, rank, overlaps }) => ({ index, score: score!, rank: rank!, overlaps })).sort((a, b) => a.rank - b.rank)
+      ? ranking.map(({ index, score, rank, overlaps }) => ({ index, score: score!, rank: rank!, overlaps }))
+        .sort((a, b) => missed.get(found[a.index].name)! - missed.get(found[b.index].name)! || a.rank - b.rank)
       : null;
     const layouts = found.map(job);
     estimates?.forEach(({ index, score }, i) => Object.assign(layouts[index], { roughRank: i + 1, roughScore: score }));
@@ -341,7 +364,7 @@ try {
       const rows = routed.flatMap(j => j.fast && !j.fast.failed ? [{ j, name: j.name, result: j.fast,
         poses: placementByName.get(j.name)!.poses, measures: measures(placementByName.get(j.name)!) }] : []);
       routed = interleave(profiles.map(name => rankProfile(name, rows, plan.weighted(name))))
-        .sort((a, b) => compareFaults(a.result, b.result)).map(({ j }) => j);
+        .sort((a, b) => compareRouteRequirements(a.result, b.result)).map(({ j }) => j);
     }
     const chosen = routed.slice(0, keep);
     full.push(...chosen);
@@ -382,17 +405,22 @@ try {
       ' score ' + r.score + ', ' + describeFaults(r) + ', ' + r.vias + ' vias' + (r.cached ? ' (cache)' : '')));
   }
 
+  const selectedRoutes = new Map<string, Job['result']>();
   async function exportLayout(j: Job, folder: string, routed: string, profile?: string) {
     for (const file of ['board.kicad_pcb', 'board.kicad_pro', 'board.kicad_dru', 'drc.json', 'poses.json', 'result.json', 'preview.svg']) {
       run.protect(run.path(folder + '/' + file));
     }
-    const dest = saveBest(out, routed, run.path(j.name + '.json'), [], folder);
+    if (!j.result || j.result.failed || !j.result.boardSha256) throw new Error('The selected route has no saved board digest.');
+    const dest = saveBest(out, routed, run.path(j.name + '.json'), [], folder, j.result.boardSha256);
     writeJson(run.path(folder + '/result.json'), { name: j.name, ...(profile ? { profile } : {}), complete: isFaultFree(j.result!), ...j.result });
+    selectedRoutes.set(j.name, j.result);
     if (folder === 'best') {
       if (j.attempts || !existsSync(run.path('best/preview.svg'))) await preview(run.path('best/preview.svg'), ['Human', input], ['Best', dest]);
       run.setPreview();
       console.log((isFaultFree(j.result!) ? 'best: ' : 'best incomplete: ') + dest);
-      for (const line of wishReport(board, compiled, placementByName.get(j.name)!.poses)) console.log(line);
+      const { poses } = placementByName.get(j.name)!;
+      for (const line of wishReport(board, compiled, poses)) console.log(line);
+      if (intended) printRoutedIntent(routedIntentReport(board, poses, j.result));
     }
   }
 
@@ -400,7 +428,7 @@ try {
     const human = run.results.find(j => j.name === 'human')!;
     const original = (human.attempts?.filter(a => !a.interrupted).map(a => a.result) ?? [human.result])
       .flatMap(r => r && !r.failed && !r.rejected ? [r] : [])
-      .sort((a, b) => compareFaults(a, b) || a.score - b.score)[0];
+      .sort((a, b) => compareRouteRequirements(a, b) || a.score - b.score)[0];
     const candidates = run.results.flatMap(j => {
       if (!j.variant) return [];
       const f = placementByName.get(j.name)!;
@@ -436,6 +464,11 @@ try {
       const attempt = bestAttempt(best);
       await exportLayout(best, 'best', attempt ? run.path(attempt.board) : targetFor(best, false));
     }
+  }
+  if (intended) {
+    run.setIntent(run.results.map(j => ({ name: j.name, ...routedIntentReport(board,
+      j.name === 'human' ? board.starts.human : placementByName.get(j.name)?.poses, selectedRoutes.get(j.name) ?? j.result) })));
+    if (!selectedRoutes.size) console.log('Intent unverified (no selected route)');
   }
   console.log('Report: ' + run.path('report.html'));
   if (run.results.every(j => j.result!.failed)) throw new Error('all full routes failed');

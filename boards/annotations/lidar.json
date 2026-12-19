@@ -1,0 +1,126 @@
+{
+  "decoupling": [
+    {
+      "ref": "C1",
+      "capacitor": { "part": "5d307018-f185-42b4-b7e4-3a4b41ce729c", "pad": "1", "net": "+1V2" },
+      "owner": { "part": "956a472b-090a-4c4d-bb04-f6d02594c843", "pad": "5", "net": "+1V2" }
+    },
+    {
+      "ref": "C2",
+      "capacitor": { "part": "074562a2-aa3d-4331-8059-ddec7ed931d2", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "956a472b-090a-4c4d-bb04-f6d02594c843", "pad": "1", "net": "+3V3" }
+    },
+    {
+      "ref": "C3",
+      "capacitor": { "part": "32312333-58a4-4fee-bf37-842b7a56620b", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "8ead8787-ea48-474e-988b-57f872a164da", "pad": "1", "net": "+3V3" }
+    },
+    {
+      "ref": "C4",
+      "capacitor": { "part": "275acfe5-7a5a-4e1d-ac24-a888dd5db515", "pad": "1", "net": "+1V8" },
+      "owner": { "part": "8ead8787-ea48-474e-988b-57f872a164da", "pad": "5", "net": "+1V8" }
+    },
+    {
+      "ref": "C5",
+      "capacitor": { "part": "76f0e01d-5df4-4d03-96ba-6e518efc2901", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "471ba511-48d7-4f33-9a4b-e2a4927b46d8", "pad": "1", "net": "+3V3" }
+    },
+    {
+      "ref": "C6",
+      "capacitor": { "part": "102a5dcc-0065-40d1-986e-d87ffc2009da", "pad": "1", "net": "+2V8" },
+      "owner": { "part": "471ba511-48d7-4f33-9a4b-e2a4927b46d8", "pad": "5", "net": "+2V8" }
+    },
+    {
+      "ref": "C7",
+      "capacitor": { "part": "27b00666-6f23-4572-a92c-376705fb432f", "pad": "1", "net": "+5V" },
+      "owner": { "part": "057c8775-1eac-4b2e-942f-b00c14d3985a", "pad": "1", "net": "+5V" }
+    },
+    {
+      "ref": "C9",
+      "capacitor": { "part": "74cd4656-e6cb-4a44-abb2-7384f82f77d3", "pad": "1", "net": "+1V8" },
+      "owner": { "part": "cf6e6628-be7f-47a0-b171-1f455c98077f", "pad": "E8", "net": "+1V8" }
+    },
+    {
+      "ref": "C11",
+      "capacitor": { "part": "ee37da07-2281-4d2a-92d4-a7c27a885b85", "pad": "1", "net": "+1V2" },
+      "owner": { "part": "cf6e6628-be7f-47a0-b171-1f455c98077f", "pad": "C12", "net": "+1V2" }
+    },
+    {
+      "ref": "C13",
+      "capacitor": { "part": "adda37eb-17a6-45f4-93c0-5c6a71bc4e0a", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "cf6e6628-be7f-47a0-b171-1f455c98077f", "pad": "B1", "net": "+3V3" }
+    },
+    {
+      "ref": "C14",
+      "capacitor": { "part": "35ae1685-7496-4b07-8e1c-f4f37961e9b1", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "cf6e6628-be7f-47a0-b171-1f455c98077f", "pad": "D1", "net": "+3V3" }
+    },
+    {
+      "ref": "C20",
+      "capacitor": { "part": "55ff67a9-96f7-4457-9a96-935b3df86d92", "pad": "1", "net": "Net-(U2-VCAP)" },
+      "owner": { "part": "037ec4f1-638d-488f-9ccf-c3c2a77bb001", "pad": "16", "net": "Net-(U2-VCAP)" }
+    },
+    {
+      "ref": "C23",
+      "capacitor": { "part": "3f78d30f-8184-4ac4-88bb-396e421e00d4", "pad": "1", "net": "+5V" },
+      "owner": { "part": "a364883c-8c26-4407-bc1b-4c2142c31d52", "pad": "2", "net": "+5V" }
+    },
+    {
+      "ref": "C24",
+      "capacitor": { "part": "822285fc-b0b2-48e2-94a3-e1c02454e6ee", "pad": "1", "net": "+5V" },
+      "owner": { "part": "a364883c-8c26-4407-bc1b-4c2142c31d52", "pad": "2", "net": "+5V" }
+    },
+    {
+      "ref": "C30",
+      "capacitor": { "part": "eb1d29bb-4441-4040-ad8d-6c27eb157e6d", "pad": "2", "net": "+1V8" },
+      "owner": { "part": "64e48d3c-814b-453f-aa3b-ec75f294e6d2", "pad": "1", "net": "+1V8" }
+    },
+    {
+      "ref": "C31",
+      "capacitor": { "part": "5d64add7-535c-482c-8629-851da281ecbc", "pad": "2", "net": "+3V3" },
+      "owner": { "part": "64e48d3c-814b-453f-aa3b-ec75f294e6d2", "pad": "6", "net": "+3V3" }
+    },
+    {
+      "ref": "C32",
+      "capacitor": { "part": "4ada8b42-98b9-4a19-93ac-d311ee3f06ae", "pad": "2", "net": "+3V3" },
+      "owner": { "part": "87527bfb-ab31-4de8-a83c-b10fb146b923", "pad": "6", "net": "+3V3" }
+    },
+    {
+      "ref": "C33",
+      "capacitor": { "part": "eeed39d2-8dc2-4c3a-a0ae-bccd70d2efc9", "pad": "2", "net": "+1V8" },
+      "owner": { "part": "87527bfb-ab31-4de8-a83c-b10fb146b923", "pad": "1", "net": "+1V8" }
+    },
+    {
+      "ref": "C34",
+      "capacitor": { "part": "46806f24-778d-4775-8fad-78b1ee7b0c1f", "pad": "2", "net": "+1V8" },
+      "owner": { "part": "a70781ab-882a-4e48-8e8d-85d38657779b", "pad": "6", "net": "+1V8" }
+    },
+    {
+      "ref": "C35",
+      "capacitor": { "part": "b28f0f62-8d09-4871-b11c-9b3a50bc75e7", "pad": "2", "net": "+3V3" },
+      "owner": { "part": "a70781ab-882a-4e48-8e8d-85d38657779b", "pad": "1", "net": "+3V3" }
+    }
+  ],
+  "groups": [
+    { "name": "U7 3.3 V buck", "parts": ["057c8775-1eac-4b2e-942f-b00c14d3985a", "2a3d5401-9ed8-447c-9e6e-d7d392bd3479", "27b00666-6f23-4572-a92c-376705fb432f", "0b2ad018-66d9-4645-af0c-ec3276ab2882"] },
+    { "name": "U4 1.2 V LDO", "parts": ["956a472b-090a-4c4d-bb04-f6d02594c843", "5d307018-f185-42b4-b7e4-3a4b41ce729c", "074562a2-aa3d-4331-8059-ddec7ed931d2"] },
+    { "name": "U5 1.8 V LDO", "parts": ["8ead8787-ea48-474e-988b-57f872a164da", "32312333-58a4-4fee-bf37-842b7a56620b", "275acfe5-7a5a-4e1d-ac24-a888dd5db515"] },
+    { "name": "U6 2.8 V LDO", "parts": ["471ba511-48d7-4f33-9a4b-e2a4927b46d8", "76f0e01d-5df4-4d03-96ba-6e518efc2901", "102a5dcc-0065-40d1-986e-d87ffc2009da"] },
+    { "name": "U2 16 MHz oscillator", "parts": ["037ec4f1-638d-488f-9ccf-c3c2a77bb001", "19090621-1426-4dee-a9b9-a54ebe5a2cf2", "64a3b7d2-7582-4003-9213-efc6cfa1ab1b", "92c5a13a-8cbe-4433-adeb-2736268c6476"] },
+    { "name": "USB-C data and ESD protection", "parts": ["6945f303-2403-4755-a592-46bb4b25d1da", "9ad6d4e1-679d-4ccd-9224-057152e14e6f", "037ec4f1-638d-488f-9ccf-c3c2a77bb001", "ab058795-e2bb-4456-b372-fd7965417a44", "cbc168c6-accc-4e32-a985-acda8e9a6e37"] },
+    { "name": "USB input power and shield filtering", "parts": ["6945f303-2403-4755-a592-46bb4b25d1da", "83b69b93-c404-49ab-902e-028ccbcf8ddf", "a364883c-8c26-4407-bc1b-4c2142c31d52", "3f78d30f-8184-4ac4-88bb-396e421e00d4", "822285fc-b0b2-48e2-94a3-e1c02454e6ee", "fe79c175-41af-4c0f-8e53-18cd9575a669", "a4cd27ea-a46c-4b69-822b-98551c40903e"] },
+    { "name": "U2 MCU supply bypass", "parts": ["037ec4f1-638d-488f-9ccf-c3c2a77bb001", "d56c2eb6-d18d-4f6e-baf3-1ca42609e274", "9c7e4e70-5dbc-4509-b7b2-8e291be89448", "88659799-eb9d-4c32-8bfb-a6dad1398ade", "55ff67a9-96f7-4457-9a96-935b3df86d92", "004409ae-7cfb-44c7-9c5c-ddbeee9e61dd"] },
+    { "name": "U3 IMU supply bypass", "parts": ["95c3f661-7a63-44c4-afb1-e4d0d1de8bfc", "0803e577-f782-4a37-a29d-7ecfe199ea93", "9ceb94ec-727c-43b2-8498-699408fe23aa", "4acf6dd8-d7bc-4a77-ab4b-dd52596aa990"] },
+    { "name": "U1 LiDAR supply bypass", "parts": ["cf6e6628-be7f-47a0-b171-1f455c98077f", "74cd4656-e6cb-4a44-abb2-7384f82f77d3", "0a56c8b5-be90-4247-b9a5-9794308446a3", "ee37da07-2281-4d2a-92d4-a7c27a885b85", "adda37eb-17a6-45f4-93c0-5c6a71bc4e0a", "35ae1685-7496-4b07-8e1c-f4f37961e9b1"] }
+  ],
+  "unclear": [
+    { "ref": "C10", "capacitor": { "part": "0a56c8b5-be90-4247-b9a5-9794308446a3", "pad": "1", "net": "+2V8" }, "reason": "U1 AVDD balls E6 and E7 share a single wire and capacitor." },
+    { "ref": "C12", "capacitor": { "part": "d56c2eb6-d18d-4f6e-baf3-1ca42609e274", "pad": "1", "net": "+3V3" }, "reason": "The STM32 +3V3 bank shares a rail with both VDD pads and VREF+. The capacitor schematic block has no individual pin assignments." },
+    { "ref": "C15", "capacitor": { "part": "9c7e4e70-5dbc-4509-b7b2-8e291be89448", "pad": "1", "net": "+3V3" }, "reason": "The STM32 +3V3 bank shares a rail with both VDD pads and VREF+. The capacitor schematic block has no individual pin assignments." },
+    { "ref": "C16", "capacitor": { "part": "88659799-eb9d-4c32-8bfb-a6dad1398ade", "pad": "1", "net": "+3V3" }, "reason": "The STM32 +3V3 bank shares a rail with both VDD pads and VREF+. The capacitor schematic block has no individual pin assignments." },
+    { "ref": "C22", "capacitor": { "part": "004409ae-7cfb-44c7-9c5c-ddbeee9e61dd", "pad": "1", "net": "+3V3" }, "reason": "The STM32 +3V3 bank shares a rail with both VDD pads and VREF+. The capacitor schematic block has no individual pin assignments." },
+    { "ref": "C25", "capacitor": { "part": "0803e577-f782-4a37-a29d-7ecfe199ea93", "pad": "1", "net": "+3V3" }, "reason": "IMU VDD and VDD_IO join at the same bypass bank. The schematic gives no individual pin assignments." },
+    { "ref": "C26", "capacitor": { "part": "9ceb94ec-727c-43b2-8498-699408fe23aa", "pad": "1", "net": "+3V3" }, "reason": "IMU VDD and VDD_IO join at the same bypass bank. The schematic gives no individual pin assignments." },
+    { "ref": "C27", "capacitor": { "part": "4acf6dd8-d7bc-4a77-ab4b-dd52596aa990", "pad": "1", "net": "+3V3" }, "reason": "IMU VDD and VDD_IO join at the same bypass bank. The schematic gives no individual pin assignments." }
+  ]
+}

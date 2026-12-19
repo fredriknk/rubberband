@@ -1,11 +1,13 @@
 import { glob } from '../engine/constraint-schema.ts';
 import type { Edge, Keepout } from '../engine/constraint-schema.ts';
 import type { Board, Pose } from '../engine/types.ts';
+import type { IntentReview } from './intent-state.ts';
 
 export interface Layout {
   poses: Pose[];
   rules: unknown;
   pins: number[];
+  review?: IntentReview;
 }
 
 export interface History {
@@ -17,7 +19,9 @@ export interface History {
 export const historyFor = (current: Layout): History => ({ past: [], current, future: [] });
 
 export function commit(history: History, current: Layout): History {
-  if (current === history.current || JSON.stringify(current) === JSON.stringify(history.current)) return history;
+  if (current === history.current || current.review === history.current.review &&
+      JSON.stringify([current.poses, current.rules, current.pins]) ===
+      JSON.stringify([history.current.poses, history.current.rules, history.current.pins])) return history;
   return { past: [...history.past.slice(-79), history.current], current, future: [] };
 }
 

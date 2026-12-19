@@ -1,0 +1,122 @@
+{
+  "decoupling": [
+    {
+      "ref": "C1",
+      "capacitor": { "part": "dac1a935-d289-4291-b77f-e0ea4a085522", "pad": "2", "net": "+VSYS" },
+      "owner": { "part": "20728244-bf05-4f96-8861-762cdec479ef", "pad": "4", "net": "+VSYS" }
+    },
+    {
+      "ref": "C2",
+      "capacitor": { "part": "d1e99d96-a3a0-4d43-a73f-7a221aaf1fd9", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "20728244-bf05-4f96-8861-762cdec479ef", "pad": "1", "net": "+3V3" }
+    },
+    {
+      "ref": "C4",
+      "capacitor": { "part": "8edc6e45-66f3-4ebb-9519-00c0810b4221", "pad": "2", "net": "+VSYS" },
+      "owner": { "part": "9faeed2a-aa7b-4828-ab69-d3145eecccd4", "pad": "4", "net": "+VSYS" }
+    },
+    {
+      "ref": "C5",
+      "capacitor": { "part": "78512fbc-716d-40b8-912d-7cdab336ba2a", "pad": "1", "net": "+3V3_VREF" },
+      "owner": { "part": "9faeed2a-aa7b-4828-ab69-d3145eecccd4", "pad": "1", "net": "+3V3_VREF" }
+    },
+    {
+      "ref": "C6",
+      "capacitor": { "part": "c42a5641-be53-49ce-b39b-9e5887c797ad", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "47405227-f287-4868-bae6-a20f89305b6d", "pad": "33", "net": "+3V3" }
+    },
+    {
+      "ref": "C7",
+      "capacitor": { "part": "c4338246-c0ba-44e4-85b9-4e52735d7195", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "47405227-f287-4868-bae6-a20f89305b6d", "pad": "42", "net": "+3V3" }
+    },
+    {
+      "ref": "C8",
+      "capacitor": { "part": "65f5e2cf-aba6-44df-8081-36748b135721", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "47405227-f287-4868-bae6-a20f89305b6d", "pad": "22", "net": "+3V3" }
+    },
+    {
+      "ref": "C9",
+      "capacitor": { "part": "3d7d6fa3-61af-469e-b114-975f21e54fd5", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "47405227-f287-4868-bae6-a20f89305b6d", "pad": "49", "net": "+3V3" }
+    },
+    {
+      "ref": "C10",
+      "capacitor": { "part": "32eeb5f5-e3a9-4c42-90f8-55175ea1c3a0", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "47405227-f287-4868-bae6-a20f89305b6d", "pad": "10", "net": "+3V3" }
+    },
+    {
+      "ref": "C11",
+      "capacitor": { "part": "eedae9a5-b241-45ee-8878-d24dffa77518", "pad": "1", "net": "+1.1V" },
+      "owner": { "part": "47405227-f287-4868-bae6-a20f89305b6d", "pad": "23", "net": "+1.1V" }
+    },
+    {
+      "ref": "C13",
+      "capacitor": { "part": "e88dcc75-0241-407d-a2b8-908c78094ab3", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "47405227-f287-4868-bae6-a20f89305b6d", "pad": "1", "net": "+3V3" }
+    },
+    {
+      "ref": "C14",
+      "capacitor": { "part": "4aa1c3b0-c7f0-425c-88f7-ca089c7ff74b", "pad": "1", "net": "+1.1V" },
+      "owner": { "part": "47405227-f287-4868-bae6-a20f89305b6d", "pad": "50", "net": "+1.1V" }
+    },
+    {
+      "ref": "C15",
+      "capacitor": { "part": "16e97da0-e5ea-444c-87f9-a612be910ac9", "pad": "1", "net": "Net-(C15-Pad1)" },
+      "owner": { "part": "47405227-f287-4868-bae6-a20f89305b6d", "pad": "43", "net": "Net-(C15-Pad1)" }
+    },
+    {
+      "ref": "C16",
+      "capacitor": { "part": "403bd822-2ce0-46e5-ad64-43b35d3a753d", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "47405227-f287-4868-bae6-a20f89305b6d", "pad": "48", "net": "+3V3" }
+    },
+    {
+      "ref": "C17",
+      "capacitor": { "part": "acab9a98-3c72-4c7c-a524-9ed09a9d2a40", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "47405227-f287-4868-bae6-a20f89305b6d", "pad": "44", "net": "+3V3" }
+    },
+    {
+      "ref": "C18",
+      "capacitor": { "part": "afa4787a-a21f-4da1-9dfe-db46863a3f55", "pad": "1", "net": "+1.1V" },
+      "owner": { "part": "47405227-f287-4868-bae6-a20f89305b6d", "pad": "45", "net": "+1.1V" }
+    },
+    {
+      "ref": "C19",
+      "capacitor": { "part": "7fd8c600-de3d-4743-b6cb-1d2c7bf8f882", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "da9a64ab-c5e1-4b4d-b399-123e22917c26", "pad": "4", "net": "+3V3" }
+    },
+    {
+      "ref": "C20",
+      "capacitor": { "part": "29a02e69-9011-4a26-a248-cb63b8a8214e", "pad": "1", "net": "+3V3" },
+      "owner": { "part": "d7715a80-216b-4c8e-a4b3-1da03658c78e", "pad": "8", "net": "+3V3" }
+    },
+    {
+      "ref": "C23",
+      "capacitor": { "part": "990a06cd-57a2-4230-8147-494b0ed4c5a3", "pad": "1", "net": "+VSYS" },
+      "owner": { "part": "fa903a3e-2298-4be4-a388-1e10abda74ba", "pad": "4", "net": "+VSYS" }
+    },
+    {
+      "ref": "C24",
+      "capacitor": { "part": "6acf0a71-293a-48e2-9f72-c31b3ed46b31", "pad": "1", "net": "+VBAT" },
+      "owner": { "part": "fa903a3e-2298-4be4-a388-1e10abda74ba", "pad": "3", "net": "+VBAT" }
+    }
+  ],
+  "groups": [
+    { "name": "REG1 3.3 V regulator", "parts": ["20728244-bf05-4f96-8861-762cdec479ef", "dac1a935-d289-4291-b77f-e0ea4a085522", "d1e99d96-a3a0-4d43-a73f-7a221aaf1fd9"] },
+    { "name": "REG2 ADC reference regulator", "parts": ["9faeed2a-aa7b-4828-ab69-d3145eecccd4", "8edc6e45-66f3-4ebb-9519-00c0810b4221", "78512fbc-716d-40b8-912d-7cdab336ba2a"] },
+    { "name": "U1 IOVDD bypass", "parts": ["47405227-f287-4868-bae6-a20f89305b6d", "c42a5641-be53-49ce-b39b-9e5887c797ad", "c4338246-c0ba-44e4-85b9-4e52735d7195", "65f5e2cf-aba6-44df-8081-36748b135721", "3d7d6fa3-61af-469e-b114-975f21e54fd5", "32eeb5f5-e3a9-4c42-90f8-55175ea1c3a0", "e88dcc75-0241-407d-a2b8-908c78094ab3"] },
+    { "name": "U1 DVDD bypass", "parts": ["47405227-f287-4868-bae6-a20f89305b6d", "eedae9a5-b241-45ee-8878-d24dffa77518", "4aa1c3b0-c7f0-425c-88f7-ca089c7ff74b"] },
+    { "name": "U1 filtered ADC supply", "parts": ["47405227-f287-4868-bae6-a20f89305b6d", "4754bbe0-9401-4f64-b360-7f73895fa1e9", "fb79e398-4ba5-4565-a639-6eb8bf7ca8e7", "16e97da0-e5ea-444c-87f9-a612be910ac9"] },
+    { "name": "U1 USB and core regulator bypass", "parts": ["47405227-f287-4868-bae6-a20f89305b6d", "403bd822-2ce0-46e5-ad64-43b35d3a753d", "acab9a98-3c72-4c7c-a524-9ed09a9d2a40", "afa4787a-a21f-4da1-9dfe-db46863a3f55"] },
+    { "name": "MicroSD supply bypass at J12", "parts": ["da9a64ab-c5e1-4b4d-b399-123e22917c26", "7fd8c600-de3d-4743-b6cb-1d2c7bf8f882"] },
+    { "name": "U2 flash supply bypass", "parts": ["d7715a80-216b-4c8e-a4b3-1da03658c78e", "29a02e69-9011-4a26-a248-cb63b8a8214e"] },
+    { "name": "IC1 charger input and battery output bypass", "parts": ["fa903a3e-2298-4be4-a388-1e10abda74ba", "990a06cd-57a2-4230-8147-494b0ed4c5a3", "6acf0a71-293a-48e2-9f72-c31b3ed46b31"] }
+  ],
+  "unclear": [],
+  "excluded": [
+    { "ref": "C3", "reason": "Reset timing capacitor on RUN with R4 and SW1." },
+    { "ref": "C12", "reason": "Filters the divided USB VBUS sense signal before Q1 and ADC3." },
+    { "ref": "C21", "reason": "Filters the divided VSYS sense signal at GPIO23." },
+    { "ref": "C22", "reason": "Filters the divided battery sense signal routed through J17." }
+  ]
+}

@@ -63,6 +63,10 @@ node scripts/route-score.ts board.json my.kicad_pcb scores --pin H --start rando
 
 Open `scores/report.html` for the run status, metrics, route results and a preview. The winning placement is in `scores/best/board.kicad_pcb`, with its project, any custom rules, DRC and SVG. `placements.json` records every placement try, `screened.json` records quick routes and preflight rejects, and `results.json` records full routes. Leave out `scores` to create a new folder under `runs/<date>-<board>-NNN`.
 
+The full-routing success rate, time to first fault-free route and median score describe generated layouts. The report summarizes the original and any comparison boards separately. Failed attempts include quick and full routes, including adaptive retries. Timeouts also count as failures.
+
+For the winning placement, the report counts eligible, assigned and unresolved bypass capacitors. It measures the mean, median, 95th percentile and longest distance to the exact supply pins chosen during placement and names the pair with the longest distance.
+
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--tries N` | 8 | Placements per variant |
@@ -97,11 +101,11 @@ Pass `--profile compact --profile low-cost` to compare two objectives in one run
 | `low-cost` | Fewer vias, then score, among routes within 10% of the shortest track length for those faults |
 | `signal` | Weighted critical-net score, then plain score |
 | `mechanical` | Fewer unmet connector, alignment and symmetry wishes, then smaller total shortfall in mm and lower score. Edge, opposite-edge and region rules remain hard constraints |
-| `preserve` | Moves a part only when that shortens the connections enough. Connectors and parts that already overlap stay where they are. Among layouts that lower the routed original's score without worsening its fault rank, favors the smallest mean footprint translation, then the smallest maximum translation |
+| `preserve` | Moves a part only when that shortens the connections enough. Connectors and parts that already overlap stay where they are. Accepts layouts with a better fault rank than the routed original, or a lower score at equal fault rank. Final selection favors the smallest mean displacement, then the smallest maximum displacement |
 
 Explicit `--start`, `--gaps` and variant settings override profile defaults. Choose `--gaps` or `--variant` for a run. Use `--no-critical` to turn off signal weighting.
 
-The first profile with an eligible result supplies `best/`. The report and terminal list up to `--alternatives N` distinct layouts from the profiles in the order requested. Extra boards must be fault-free and pass the same distance test as the shortlist. They appear in `alternative-2/` and subsequent folders beside `best/`. The table reports movement as translation in mm from the original footprint positions. If the preserve profile finds no qualifying improvement, it supplies no layout.
+The first profile with an eligible result supplies `best/`. The report and terminal list up to `--alternatives N` distinct layouts from the profiles in the order requested. Extra boards must be fault-free and pass the same distance test as the shortlist. They appear in `alternative-2/` and subsequent folders beside `best/`. The table shows footprint translation in mm from the original positions. Displacement uses the same measure as the preserve search, adding body center travel to the arc a corner sweeps through the shortest turn. If the preserve profile finds no qualifying improvement, it supplies no layout.
 
 ### Compare shortlists
 
@@ -205,6 +209,47 @@ node scripts/route-score.ts board.json my.kicad_pcb scores --pin H --start rando
 
 Schematic neighbours pull moderately and sheet groups pull weakly. Crowding weakens those pulls while preserving the electrical ones. Grouping reduces capacitor pad distance, and band lengths vary by board. See [Results](results.md#schematic-grouping).
 
+## Analyze and review design intent
+
+Analyze a `circuit.json` exported alongside the board, then review the suggestions before compiling them for placement.
+
+```powershell
+node scripts/intent.ts analyze circuit.json --provider none --out intent.proposed.json
+node scripts/intent.ts review intent.proposed.json --circuit circuit.json --out myboard.intent.json
+node scripts/intent.ts check board.json circuit.json myboard.intent.json
+```
+
+The terminal shows the affected parts and pads, evidence, confidence, and what each open question prevents you from verifying. You can accept, edit as JSON, reject, defer or skip a claim. For scripts, use `--accept ID`, `--reject ID`, `--defer ID`, or `--answer 'ID=TEXT'`. Quote selectors containing `*` to match several IDs. By default, `--accept-all` leaves capacitor ownership suggestions below 0.5 for review. Set a threshold for all claims with `--accept-all --min-confidence 0.8`. Conflicting alternatives require explicit review.
+
+Use `--owner C7=U2.14` to assign a capacitor to a specific supply pin. References must be unique. Use a footprint UUID in place of a repeated reference. For repeated pad numbers, append `@PAD_UUID`, as in `U2.14@PAD_UUID`. You can also specify the capacitor pad explicitly, as in `C7.1=U2.14`.
+
+Use the same reviewed output file on subsequent runs. Review edits update the selected claim by ID. New proposals are matched to existing decisions, and an edited owner carries forward for that capacitor. A rejected assignment stays rejected and leaves a different supply pin available for review. When circuit facts change, review keeps decisions that still compile and defers invalid decisions with an explanation. Pass `--reviewed myboard.intent.json` to analysis to hide suggestions covered by saved decisions.
+
+In the browser editor, use **Open board** to select the board, circuit and intent JSON files together. You can also drop the files onto the editor, or use **Load design intent** under **Project files** for a board that is already open. The files stay local. To review new proposals after reanalysis, load them into the same board session or load your saved review first.
+
+Filter **Design intent** by kind or status. Select an item to see its evidence, affected pads and current placement measurement. For a capacitor, choose a compatible supply pin from the list or use **Pick on board**. **Edit claim** lets you set a target and priority, and **Batch acceptance** applies a confidence threshold to all proposed claims. **Enable intent grouping** corresponds to the CLI placement option `--intent-grouping`.
+
+Undo and redo include review decisions. Use **Export reviewed intent** to save an `.intent.json` for the terminal commands above. The editor prompts before discarding unsaved decisions.
+
+The model is optional. Use `--provider local --model NAME` for an OpenAI-compatible endpoint at `http://127.0.0.1:11434/v1` or set `--url`. Non-loopback endpoints require `--allow-upload`. Analysis prints the destination and counts of parts, nets and text before it sends circuit data. Put any API key in `RUBBERBAND_AI_KEY`. `--record FILE` saves responses for `--provider replay --replay FILE`. The replay file has a `responses` object keyed by neighbourhood ID and may include a shared `fallback`. On a model failure, analysis keeps the circuit-based suggestions and flags the affected neighbourhoods. Reviewed intent compiles offline.
+
+```powershell
+$intent = @('--intent', 'myboard.intent.json', '--circuit', 'circuit.json')
+node scripts/place.ts board.json poses.json @intent --intent-grouping
+node scripts/route-score.ts board.json my.kicad_pcb runs/reviewed @intent --profile intent --cache runs/cache
+node scripts/improve.ts board.json my.kicad_pcb runs/improved @intent
+node scripts/shrink.ts board.json my.kicad_pcb runs/smaller @intent
+node scripts/blocks.ts board.json my.kicad_pcb runs/repeated @intent
+```
+
+`--intent-grouping` enables the reviewed grouping forces. Repeated-sheet placement supports routed checks and reviewed placement claims on parts outside the stamped sheets. Use `route-score.ts` for placement claims that touch a stamped part or when moving from the experimental `spring.ts` workflow.
+
+The route report shows placement estimates and measurements from the routed board for each claim. **Verified** means every required claim passed a routed check. Required claims with missing or unsupported checks keep the result unverified, even if the placement estimate passed. Routing moves no parts, so layouts that already miss fewer required distances are routed first. KiCad faults are reported separately and take precedence when ranking routes. Required checks break ties in KiCad faults in every profile. Optional checks affect ranking in the `intent` profile.
+
+Repeat the original `route-score.ts` command with `--resume` to use the saved reviewed snapshot. Changes to reviewed input require a new run directory. Cached and resumed measurements are reused only when the saved board matches the board that was scored. The route cache can reuse saved copper for a new check on a single-fanout route. Routing and routed checks also use constraints embedded in the board JSON when no constraints file applies.
+
+An impedance claim that names a reference net stays unknown unless the checker confirms filled copper on an adjacent layer beneath the routed tracks.
+
 ## Repeated sheets
 
 When a schematic uses the same sheet several times, `blocks.ts` lays out one copy, repeats it in a grid and places everything else around it. The exporter finds repeated sheets by itself. Lock connectors and mounting holes first, because the grid is fitted around locked parts.
@@ -217,7 +262,13 @@ node scripts/blocks.ts board.json my.kicad_pcb blocks --tries 40 --most 16 --kee
 
 ## Power tracks
 
-Boards are routed with ordinary track widths. Add `--widths` to `route-score.ts`, `improve.ts`, `shrink.ts`, `blocks.ts` or `route.py` to widen the tracks afterwards. Every net grows towards its usual width on the reference board, and stays narrow only beside pins and other nets.
+Freerouting gets at least the sizes and spacing the board itself requires. If a net class asks for less than the board setup or the custom rules allow, `route.py` raises it for that route. Custom rules count when they cover ordinary tracks or vias. Your files are not changed.
+
+Reviewed power widths guide Freerouting. It tries the preferred width if it fits the pads, or the reviewed minimum if there is one. Project width limits still apply. If the wider rule adds faults, the router can try ordinary widths within the same routing budget. The comparison favours fewer missing connections, then fewer hard faults and KiCad violations.
+
+Reviewed rails are automatically widened where there is room. The routed report lists the width requested for each net and shows narrow sections by position and length. A minimum fails anywhere outside a reviewed exception, and a preferred width reports the fraction of track length that reached it.
+
+Add `--widths` to `route-score.ts`, `improve.ts`, `shrink.ts`, `blocks.ts` or `route.py` to widen other nets towards their usual widths on the reference board.
 
 To widen a board that is already routed, and list how much of each net reached its width:
 

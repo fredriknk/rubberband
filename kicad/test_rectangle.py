@@ -7,7 +7,7 @@ import unittest
 import pcbnew
 
 from areas import owned_areas
-from export import outline
+from export import local, outline
 from rectangle import MM, corner_holes, rectangle, screw_hole
 from resize import resize
 
@@ -43,6 +43,22 @@ def zone_origins(board):
 
 
 class RectangleTests(unittest.TestCase):
+    def test_slotted_pads_block_both_sides_of_the_board(self):
+        board = pcbnew.BOARD()
+        part = pcbnew.FOOTPRINT(board)
+        for number, x, attribute, drill in ((1, 0, pcbnew.PAD_ATTRIB_PTH, (1, 1)), (2, 5, pcbnew.PAD_ATTRIB_PTH, (2.1, 1.8)),
+                                            (3, 10, pcbnew.PAD_ATTRIB_NPTH, (1, 2)), (4, 15, pcbnew.PAD_ATTRIB_SMD, (0, 0))):
+            pad = pcbnew.PAD(part)
+            pad.SetNumber(str(number))
+            pad.SetAttribute(attribute)
+            pad.SetShape(pcbnew.PAD_SHAPE_RECT)
+            pad.SetSize(at(3, 4))
+            pad.SetDrillSize(at(*drill))
+            pad.SetPosition(at(x, 0))
+            part.Add(pad)
+        self.assertEqual(sorted(local(part, 0)[2], key=lambda b: b["x0"]), [{"x0": -1.5, "y0": -2, "x1": 1.5, "y1": 2}, {"x0": 3.5, "y0": -2, "x1": 6.5, "y1": 2},
+                                             {"x0": 9.5, "y0": -1, "x1": 10.5, "y1": 1}])
+
     def test_holes_take_the_nearest_free_corner(self):
         got = corner_holes({"a": (3, 3), "b": (3, 28), "c": (113, 3), "d": (79, 28)}, (0, 0, 116, 31), (0, 0, 50, 40))
         self.assertEqual(got, {"a": (3, 3), "b": (3, 37), "c": (47, 3), "d": (47, 37)})

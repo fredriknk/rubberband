@@ -1,6 +1,7 @@
 import { glob } from './constraint-schema.ts';
 import { netPads, toWorld } from './geometry.ts';
 import type { PadRef } from './geometry.ts';
+import type { Priority } from './intent.ts';
 import { isGround, isSupply } from './nets.ts';
 import type { Board, Part, Pose } from './types.ts';
 
@@ -10,7 +11,18 @@ export interface PartRole {
   pins?: { pad: number; target: PadRef }[];
   group?: number;
   strength?: number;
+  /** The reviewed claim that decided the pins. */
+  claim?: string;
 }
+
+/**
+ * A net's shortest connection already pulls with weight 1, and a link counts 0.6 of its strength. Below about 1.7 the
+ * nearest pad on the rail can outvote the reviewed one.
+ */
+export const REVIEWED_PULL: Record<Priority, number> = { required: 3, strong: 3, moderate: 2, weak: 1 };
+
+/** Cost per mm past a required target distance. Stronger than this starts to crowd out the other required parts. */
+export const OVERSHOOT = 6;
 
 const cap = (p: Part) => /^C\d/i.test(p.ref) && p.pads.length === 2;
 const chip = (p: Part) => /^U\d/i.test(p.ref) && p.pads.length >= 4;
@@ -30,7 +42,13 @@ function capacitance(value: string): number {
   return Infinity;
 }
 
+type CapacitorPin = PadRef & { target: PadRef | null };
+
 export function partRoles(board: Board, overrides = roleOverrides(board)): PartRole[] {
+  return detectRoles(board, overrides);
+}
+
+function detectRoles(board: Board, overrides: Record<number, string>, capacitors?: CapacitorPin[]): PartRole[] {
   const { parts } = board, net = netPads(parts), human = board.starts.human;
   const roles: PartRole[] = parts.map((p, i) => {
     if (overrides[i]) return { role: overrides[i], reason: 'constraints override' };
@@ -121,16 +139,25 @@ export function partRoles(board: Board, overrides = roleOverrides(board)): PartR
 
   const load = new Map<string, number>();
   const hints = new Map(board.schematic?.owners.map(h => [h.part + ':' + h.pin, h]));
-  const caps = parts.map((_, i) => i).filter(i => cap(parts[i]) && ['other', 'decoupling'].includes(roles[i].role))
+  const rejected = new Set(board.intent?.rejectedOwners.flatMap(r => r.targets.map(t => [r.part, r.pad, t.part, t.pad].join(':'))));
+  for (const { claim, part, pad, targets, priority } of board.intent?.owners ?? []) {
+    const target = choose(part, pad, targets)!, key = target.part + ':' + target.pad;
+    load.set(key, (load.get(key) ?? 0) + 1);
+    capacitors?.push({ part, pad, target });
+    roles[part] = { role: 'decoupling', reason: 'reviewed intent', group: roles[part].group, claim,
+      pins: [...(roles[part].claim ? roles[part].pins! : []), { pad, target }], strength: REVIEWED_PULL[priority] };
+  }
+  const caps = parts.map((_, i) => i).filter(i => !roles[i].claim && cap(parts[i]) && ['other', 'decoupling'].includes(roles[i].role))
     .sort((a, b) => capacitance(parts[a].value) - capacitance(parts[b].value));
   for (const i of caps) {
     const p = parts[i], g = p.pads.findIndex(q => ground(board, q.net));
     if (g < 0) continue;
     const pad = 1 - g, name = p.pads[pad].net, hint = hints.get(i + ':' + pad);
     if (!name || ground(board, name) || (!hint && !isSupply(name) && overrides[i] !== 'decoupling')) continue;
-    const pins = on(name).filter(q => chip(parts[q.part]) && overrides[q.part] !== 'none');
+    const pins = on(name).filter(q => chip(parts[q.part]) && overrides[q.part] !== 'none' && !rejected.has([i, pad, q.part, q.pad].join(':')));
     const preferred = hint ? pins.filter(q => q.part === hint.owner && (hint.ownerPin === undefined || q.pad === hint.ownerPin)) : [];
     const target = choose(i, pad, preferred.length ? preferred : pins, load);
+    capacitors?.push({ part: i, pad, target: target ?? null });
     if (!target) continue;
     const key = target.part + ':' + target.pad, count = load.get(key) ?? 0;
     load.set(key, count + 1);
@@ -150,10 +177,19 @@ export function roleOverrides(board: Board): Record<number, string> {
   return overrides;
 }
 
-export function capacitorDistances(board: Board, poses: Pose[]): number[] {
-  return partRoles(board).flatMap((r, i) => r.role === 'decoupling' ? (r.pins ?? []).map(({ pad, target }) => {
-    const a = board.parts[i].pads[pad], b = board.parts[target.part].pads[target.pad];
-    const p = toWorld(poses[i], a.x, a.y), q = toWorld(poses[target.part], b.x, b.y);
-    return Math.hypot(p.x - q.x, p.y - q.y);
-  }) : []);
+export function resolveCapacitorPins(board: Board, poses: Pose[]) {
+  const pins: CapacitorPin[] = [];
+  detectRoles(board, roleOverrides(board), pins);
+  const world = ({ part, pad }: PadRef) => {
+    const p = board.parts[part].pads[pad];
+    return toWorld(poses[part], p.x, p.y);
+  };
+  let assigned = 0;
+  const capacitors = pins.map(pin => {
+    if (!pin.target) return { ...pin, target: null, distance: null };
+    const p = world(pin), q = world(pin.target);
+    assigned++;
+    return { ...pin, target: pin.target, distance: Math.hypot(p.x - q.x, p.y - q.y) };
+  });
+  return { capacitors, eligible: pins.length, assigned, unresolved: pins.length - assigned };
 }

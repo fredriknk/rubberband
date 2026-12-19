@@ -1,12 +1,13 @@
 """Export a .kicad_pcb to Rubberband's board JSON. Run with KiCad's own Python.
 
 usage: python export.py NAME OUT.json BOARD.kicad_pcb [start_name=OTHER.kicad_pcb ...]
-                       [--schematic ROOT.kicad_sch]
+                       [--schematic ROOT.kicad_sch] [--circuit CIRCUIT.json]
 Extra boards must hold the same footprints; only their positions are read.
 """
 import argparse
 import json
 from math import cos, radians, sin
+from pathlib import Path
 import sys
 import pcbnew
 from areas import ANTENNA_MARGIN, area_name, area_side, area_warnings, bans_parts, bounds, classify_areas, corners, overlaps, polygon, restricts_parts
@@ -48,7 +49,7 @@ def rings(shape):
         yield [{"x": r(ring.CPoint(j).x), "y": r(ring.CPoint(j).y)} for j in range(ring.PointCount())]
 
 
-def local(f, clearance, layers=()):
+def local(f, clearance, layers=(), pad_ids=None):
     """Geometry in the part's own frame. Moves f, so read its pose first."""
     f.SetOrientationDegrees(0)
     f.SetPosition(pcbnew.VECTOR2I(0, 0))
@@ -56,10 +57,12 @@ def local(f, clearance, layers=()):
     for p in f.Pads():
         b, c = p.GetBoundingBox(), p.GetPosition()
         pads.append({"num": p.GetNumber(), "net": p.GetNetname(), "x": r(c.x), "y": r(c.y), "w": r(b.GetWidth()), "h": r(b.GetHeight())})
+        if pad_ids is not None and (uid := p.m_Uuid.AsString()) in pad_ids:
+            pads[-1]["id"] = uid
         if layers:
             pads[-1]["copper"] = {str(layer): list(rings(pad_polygon(p, layer))) for layer in layers
                                   if p.GetAttribute() != pcbnew.PAD_ATTRIB_NPTH and p.IsOnLayer(layer)}
-        if p.HasDrilledHole():
+        if p.HasHole():
             through.append(through_box(p, b, c))
     for z in f.Zones():
         # An antenna keep-out that belongs to the part bans parts on both sides of the board.
@@ -216,17 +219,23 @@ def repeats(paths, parts):
     return [found for found in kinds.values() if len(found) > 1]
 
 
-def main(name, out, src, *extra, schematic=None, constraint_path=None):
+def main(name, out, src, *extra, schematic=None, constraint_path=None, circuit=None):
+    if circuit and Path(circuit).resolve() == Path(out).resolve():
+        raise ValueError("board and circuit outputs must be different files")
     b = pcbnew.LoadBoard(src)
     if b is None:
         raise ValueError(f"could not load {src}")
-    path = constraint_path or find(src)
-    constraints = load(path) if path else None
+    constraint_file = constraint_path or find(src)
+    constraints = load(constraint_file) if constraint_file else None
     edge, holes = outline(b)
     clearance = r(b.GetDesignSettings().m_CopperEdgeClearance)
     layers = list(b.GetEnabledLayers().CuStack())
     clearances = net_clearances(b)
     graphics = copper_keepouts(b)
+    if circuit:
+        from circuit import canonical, extract, pcb_source, rule_keepouts
+        pcb = pcb_source(src)
+        keepouts = list(rule_keepouts(b))
     owned, unowned, ambiguous = classify_areas(b, constraints)
     default_owned = classify_areas(b)[0] if (constraints or {}).get("keepoutOwners") else owned
     owner_by_id = {z.m_Uuid.AsString(): f for f, z in owned}
@@ -253,7 +262,7 @@ def main(name, out, src, *extra, schematic=None, constraint_path=None):
         ps = pose(f)
         key = f.m_Uuid.AsString()
         source = pcbnew.FOOTPRINT(f) if f.Zones() or key in antenna_zones else None
-        pads, body, through, connector = local(f, clearance, layers)
+        pads, body, through, connector = local(f, clearance, layers, pcb[1].get(key, set()) if circuit else None)
         if body is None:
             continue  # logo or text-only footprint
         human.append(ps)
@@ -302,7 +311,15 @@ def main(name, out, src, *extra, schematic=None, constraint_path=None):
     if copies := repeats(paths, parts):
         data["repeats"] = copies
     if schematic:
-        data["schematic"] = hints(schematic, parts, paths)
+        try:
+            data["schematic"] = hints(schematic, parts, paths)
+        except (OSError, ValueError, IndexError):
+            if not circuit:
+                raise
+    if circuit:
+        facts = extract(b, data, paths, src, schematic, constraint_file, pcb, keepouts, graphics)
+        with open(circuit, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(canonical(facts) + "\n")
     with open(out, "w", encoding="utf-8") as fh:
         json.dump(data, fh, separators=(",", ":"), ensure_ascii=False)
     print(name, len(parts), "parts", len(edge), "outline points")
@@ -316,8 +333,10 @@ if __name__ == "__main__":
     parser.add_argument("extra", nargs="*")
     parser.add_argument("--schematic")
     parser.add_argument("--constraints")
+    parser.add_argument("--circuit")
     args = parser.parse_intermixed_args()
     try:
-        main(args.name, args.out, args.src, *args.extra, schematic=args.schematic, constraint_path=args.constraints)
+        main(args.name, args.out, args.src, *args.extra, schematic=args.schematic,
+             constraint_path=args.constraints, circuit=args.circuit)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"error: {error}\n")

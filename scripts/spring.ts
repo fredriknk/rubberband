@@ -7,11 +7,11 @@ import type { Estimate, RoutingMargin } from '../src/engine/router.ts';
 import { Sim } from '../src/engine/sim.ts';
 import type { SimParams } from '../src/engine/sim.ts';
 import type { Board, Pose } from '../src/engine/types.ts';
-import { loadBoard } from './board.ts';
+import { intentFlags, loadBoard, routingConstraints } from './board.ts';
 import { CORES, Pool, simSettings } from './pool.ts';
 import { scramble } from './scramble.ts';
 import { compareRoutes, describeFaults, isFaultFree } from './ranking.ts';
-import { createRouting, routingFlags, saveBest } from './routing.ts';
+import { constraintsFile, createRouting, routingFlags, saveBest } from './routing.ts';
 import type { RoutingResult } from './routing.ts';
 import { screen } from './runs.ts';
 import type { Job } from './runs.ts';
@@ -79,8 +79,9 @@ async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
     tries: { type: 'string', default: '8' }, rounds: { type: 'string', default: '4' }, keep: { type: 'string', default: '3' },
     pin: { type: 'string', default: '' }, jobs: { type: 'string', default: String(Math.min(8, CORES)) },
-    set: { type: 'string', multiple: true, default: [] }, fast: { type: 'boolean' }, ...routingFlags,
+    set: { type: 'string', multiple: true, default: [] }, fast: { type: 'boolean' }, ...routingFlags, ...intentFlags,
   } });
+  if (Object.keys(intentFlags).some(key => Object.hasOwn(values, key))) throw new Error('spring.ts does not support reviewed intent; use route-score.ts');
   if (positionals.length !== 3) throw new Error('usage: spring.ts BOARD.json BOARD.kicad_pcb OUTDIR [--tries N --rounds N --keep K --pin PREFIXES --jobs N --set key=value --fast]');
   const number = (key: 'tries' | 'rounds' | 'keep' | 'jobs', min = 1) => {
     const n = Number(values[key]);
@@ -97,8 +98,10 @@ async function main() {
     throw new Error('routing outputs would overwrite the input board');
   }
   if (!existsSync(wasmPath)) throw new Error('run npm run build:router first');
-  const routing = createRouting(out, reference, values);
-  const { board, pinned, compiled } = loadBoard(source, routing.constraints, values.pin.split(',').filter(Boolean));
+  const constraints = constraintsFile(reference, values);
+  const { board, pinned, compiled } = loadBoard(source, constraints, values.pin.split(',').filter(Boolean));
+  const limits = routingConstraints(out, board, constraints, [source, reference]);
+  const routing = createRouting(out, reference, { ...values, constraints: limits });
   if (compiled.lockedGroups.length) throw new Error('spring.ts cannot move locked groups; use route-score.ts');
   const settings = simSettings(values.set.join(','));
 
