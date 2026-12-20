@@ -3,7 +3,7 @@
 **Status** — Steps 1 to 8 are built and opt-in. See the [guide](guide.md#analyze-and-review-design-intent) for how to use them and the [results](results.md#design-intent) for what they gain. Not built or not tried yet:
 
 - Reading datasheets, the last part of step 3.
-- A run with a real model. The tests use recorded replies.
+- A model that beats the circuit rules. A local Qwen [found some pins they miss and added wrong ones](results.md#suggested-capacitor-owners).
 - The coarse-to-fine initializer in step 5. It depended on group moves helping, and they [did not](results.md#moving-groups).
 - Steering the router for pairs, impedance and net spacing. Only widths and isolation guide it. The rest is checked on the finished board.
 

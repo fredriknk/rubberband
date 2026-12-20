@@ -232,7 +232,18 @@ How often the suggested supply pin matches the label:
 | Schematic hints | 21 | 30 |
 | `intent.ts analyze`, without a model | **31** | **39** |
 
-The analysis was improved on the development boards, so only the holdout column is a fair test. There it gave 33 suggestions a confidence of at least 0.5, and 32 were right. No model has been tried on these boards yet.
+The analysis was improved on the development boards, so only the holdout column is a fair test. There it gave 33 suggestions a confidence of at least 0.5, and 32 were right.
+
+A local Qwen4 35B-A3B on its own thinking level then answered all 85 neighbourhood questions, about one to two minutes each. Its suggestions are merged with those from the circuit, so a capacitor can end up with several candidate pins:
+
+| Holdout, 48 capacitors | Without a model | With Qwen |
+| --- | ---: | ---: |
+| One suggestion, the right pin | 39 | 16 |
+| Several suggestions, one of them right | 0 | 27 |
+| Wrong or no suggestion | 9 | 5 |
+| Most confident suggestion at 0.5 or above: right / wrong | 32 / 1 | 36 / 8 |
+
+The model found the connector pins on Open LCC that the circuit rules miss, but it gave each of the mixer's five op-amp capacitors to another op-amp, all at 0.5. On the development boards it offered a second, wrong pin for 9 of 31 capacitors and got none wrong. More suggestions are correct, but the designer has many more choices to make, so the model stays optional.
 
 ### Placement and routing
 
