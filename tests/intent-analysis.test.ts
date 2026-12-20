@@ -303,6 +303,20 @@ test('interactive review shows evidence and question consequences and accepts an
   assert.equal(reviewed.claims[0].decision, 'accepted');
 });
 
+test('a model suggestion for an existing relationship joins it instead of competing with it', async () => {
+  const circuit = design(), base = (await analyzeIntent(circuit, noneProvider, assert.fail, assert.fail)).proposal;
+  const owner = ownerOf(base, 'c7')!;
+  const reply = { ...modelOwner('same-pin', owner.target.pad, owner.target.partId), priority: 'strong' };
+  const warnings: string[] = [];
+  const { proposal } = await analyzeIntent(circuit, replayProvider({ responses: {}, fallback: { claims: [reply] } }), w => warnings.push(w), () => {});
+  const owners = proposal.claims.filter(c => c.kind === 'decoupling' && c.capacitor.partId === 'c7');
+  assert.equal(owners.length, 1);
+  assert.equal(owners[0].priority, owner.priority);
+  assert.match(owners[0].note ?? '', /same relationship gave priority "strong"/);
+  assert.ok(owners[0].evidence.some(e => e.source === 'model'));
+  assert.ok(!warnings.some(w => /Conflicting/.test(w)));
+});
+
 test('malformed and oversized replies warn after one retry and leave circuit proposals intact', async () => {
   const circuit = design(), deterministic = (await analyzeIntent(circuit, noneProvider, assert.fail, assert.fail)).proposal.claims;
   for (const [bad, diagnostic] of [['{broken', /malformed claim JSON/], ['x'.repeat(MAX_RESPONSE_BYTES + 1), /byte limit/]] as const) {

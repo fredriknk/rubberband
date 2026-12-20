@@ -199,8 +199,13 @@ function reconcile(proposal: Intent, model: Claim[], circuit: Circuit, warn: (s:
     if (c.kind === 'group' && c.parent) c.parent = IDs.get(c.parent) ?? c.parent;
     const same = bySubject.get(subject(c)) ?? [];
     const exact = byRelationship.get(relationship(c)) ?? [];
-    const duplicate = exact.find(p => canonicalDigest(settings(p)) === canonicalDigest(settings(c)));
+    // The same relationship stays one suggestion. Its first source keeps its settings, and other values become a note.
+    const duplicate = exact[0];
     if (duplicate) {
+      const first = settings(duplicate), other = settings(c) as Record<string, unknown>;
+      const differs = Object.keys(other).filter(k => canonicalDigest(other[k] ?? null) !== canonicalDigest((first as Record<string, unknown>)[k] ?? null));
+      if (differs.length) appendNote(duplicate, 'Another suggestion for the same relationship gave ' +
+        differs.map(k => k + ' ' + JSON.stringify(other[k])).join(', ') + '.');
       duplicate.evidence = evidence([...duplicate.evidence, ...c.evidence]);
       IDs.set(c.id, duplicate.id);
       continue;
